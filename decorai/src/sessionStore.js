@@ -131,3 +131,23 @@ export function imageStillLoads(url) {
         img.src = url;
     });
 }
+
+/**
+ * Whether opening the app should put the last session straight back.
+ *
+ * On /design and /result, yes: that's a refresh, or a checkout returning to
+ * the page it left. On the home page, only when the visit is a return trip
+ * that lands there: the sign-up confirmation email (auth tokens in the hash,
+ * or a ?code= to exchange) or a checkout result (?payment= / ?subscription=).
+ * A plain visit to / gets the home screen; the session is offered there
+ * instead (main.js, offerResume). Anywhere else, never.
+ * @param {string} routeName
+ * @param {{ hash?: string, search?: string }} url as the page opened
+ */
+export function shouldRestoreOnLoad(routeName, { hash = '', search = '' } = {}) {
+    if (routeName === 'design' || routeName === 'result') return true;
+    if (routeName !== 'home') return false;
+    const fromAuth = /[#&](access_token|refresh_token|type)=/.test(hash) || /[?&]code=/.test(search);
+    const fromCheckout = /[?&](payment|subscription)=/.test(search);
+    return fromAuth || fromCheckout;
+}

@@ -5,12 +5,13 @@
   "type": "module",
   "scripts": {
     "dev:client": "vite",
-    "dev:server": "node server.js",
+    "dev:server": "node --watch server.js",
     "dev": "concurrently \"npm run dev:client\" \"npm run dev:server\"",
     "build": "vite build",
     "test": "node --test test/unit/*.test.mjs",
     "test:e2e": "playwright test",
     "setup:stripe-prices": "node scripts/setup-stripe-prices.mjs",
+    "thumbnails:styles": "node scripts/make-style-thumbnails.mjs",
     "preview": "vite preview",
     "start": "node server.js"
   },

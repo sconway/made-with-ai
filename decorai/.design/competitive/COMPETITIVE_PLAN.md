@@ -133,13 +133,13 @@ requires manual work.
 
 | | DecorAIt | Typical competitor |
 | --- | --- | --- |
-| Styles | 10 | 30+ |
-| Colour palette control | none | common |
+| Styles | 34 (2026-11-21) | 30+ |
+| Color palette control | 12 presets + your own colors (2026-11-21) | common |
 | Budget constraint | none | common |
 | Region masking ("change only the walls") | none | common |
 | "Keep my sofa" / preserve-object | none | common |
-| Reference-image style transfer | none | emerging |
-| Seed / variations / upscale exposed | upscale exists internally only | common |
+| Reference-image style transfer | "Match a photo" (2026-11-22) | emerging |
+| Seed / variations / upscale exposed | Another take + 2× Upscale per version (2026-11-21) | common |
 
 Quick Edit exists but is a narrow path, not general region control.
 
@@ -280,9 +280,30 @@ affordable.
     Reuses the Phase-1 segmentation masks, so it is cheap once 5 exists.
 11. **Preserve-object.** Invert the same masks: "keep my sofa, change everything else."
     Directly answers the most common real-world constraint.
-12. **Control surface.** Expand to 30+ styles; add a colour palette picker, a budget
+12. **Control surface.** Expand to 30+ styles; add a color palette picker, a budget
     slider that filters Phase-1 product matches, reference-image style transfer, and
     expose variations + the existing real-esrgan upscale per result.
+    *Variations and upscale done 2026-11-21:* an empty refine box offers
+    **Another take**, which re-runs what made the version on screen (same
+    starting image, prompt and route; `src/variations.js`), and an **Upscale**
+    pill on the result makes that version 2× HD in place, so Save downloads
+    the HD image (`lib/upscale.js`, pinned real-esrgan version, account only,
+    spends no free design).
+    *Styles and palette done 2026-11-21:* 34 styles in four groups
+    (`src/styleCatalog.js`), each tile a photo of the sample room in that style
+    (`npm run thumbnails:styles`), eight popular ones
+    before "All styles"; a Colors section with 12 presets and up to three
+    colors of your own (`src/palettes.js`), sent as named colors for the
+    furniture, fabrics and decor with the walls kept. The staging model keeps
+    only the 9 styles its enum names faithfully and no palette runs; the rest
+    go to the prompt model.
+    *Reference photo done 2026-11-22:* "Match a photo" is the last style tile.
+    The photo (made 1024px, `src/referenceStyle.js`) becomes the style "Your
+    photo" and goes to the model as a second image, told to take its look and
+    not its room, layout or architecture: Nano Banana's `image_input` on the
+    free tier, `image[]` on the premium edit (`lib/editImages.js`). Another
+    take sends the same photo again; a typed change doesn't need it. Only the
+    budget slider remains, and it needs Phase 1 matching.
 
 Fixes 2.5 and the quality half of 2.8.
 

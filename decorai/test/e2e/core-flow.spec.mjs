@@ -419,11 +419,12 @@ test('ideas fill the refine box without running anything, and the button says wh
   await generateOnce(page);
   const box = page.locator('#refinement-input');
   const button = page.locator('#regenerate-btn');
-  await expect(button).toHaveText(/New version/);
+  // Empty box: another take of the version on screen (src/variations.js).
+  await expect(button).toHaveText(/Another take/);
 
   await page.locator('.refine-idea[data-key="warmer"]').click();
   await page.locator('.refine-idea[data-key="plants"]').click();
-  await expect(box).toHaveValue('Use warmer, cosier colours. Add a few more plants.');
+  await expect(box).toHaveValue('Use warmer, cozier colors. Add a few more plants.');
   await expect(page.locator('.refine-idea[data-key="warmer"]')).toHaveAttribute('aria-pressed', 'true');
   await expect(button).toHaveText(/Apply change/);
 
@@ -1222,4 +1223,542 @@ test('a landscape phone gets the plan most of the screen, and a shorter header',
   for (const p of await smallTargets(p2)) small.push(`results: ${p}`);
   expect(small).toEqual([]);
   await home.close();
+});
+
+test('opening the home page shows home, with the last design offered, not reopened', async ({ page }) => {
+  const seen = await mockBackend(page);
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(1600, 1200) });
+  await page.locator('#generate-btn').click();
+  await expect(page.locator('#design-carousel .generated-image').first()).toHaveAttribute('src', RESULT_URL, { timeout: 30_000 });
+  await page.waitForTimeout(500); // the session is saved in the background
+
+  // Typing the address, or following a link to the site: home, not the result.
+  await page.goto('/');
+  await expect(page.locator('.upload-promise')).toBeVisible();
+  const resume = page.locator('#upload-resume');
+  await expect(resume).toBeVisible();
+  await expect(resume).toContainText('1 version');
+  await page.waitForTimeout(300);
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.locator('#results-section')).toBeHidden();
+
+  // One tap puts it back.
+  await resume.click();
+  await expect(page.locator('#results-section')).toBeVisible();
+  await expect(page).toHaveURL(/\/result/);
+
+  // A checkout coming back to the home page still lands on the design.
+  await page.goto('/?payment=cancelled');
+  await expect(page.locator('#results-section')).toBeVisible();
+  await expect(resume).toBeHidden();
+
+  // A new photo replaces the offer.
+  await page.goto('/');
+  await expect(resume).toBeVisible();
+  await page.locator('#room-upload').setInputFiles({ name: 'room2.png', mimeType: 'image/png', buffer: roomPhotoPng(1200, 900) });
+  await expect(page.locator('#wizard-container')).toBeVisible();
+  await expect(resume).toBeHidden();
+  expect(seen.predictions.length).toBe(1);
+});
+
+/**
+ * Boxes inside the results screen that scroll up and down on their own, or
+ * clip their content: each would be a scrollbar beside the page's.
+ */
+function innerScrollers(page) {
+  return page.evaluate(() => {
+    const out = [];
+    for (const el of document.querySelectorAll('#results-section *')) {
+      if (el.offsetParent === null) continue;
+      const s = getComputedStyle(el);
+      if (!/(auto|scroll|hidden)/.test(s.overflowY) || el.scrollHeight <= el.clientHeight + 1) continue;
+      // A box whose own content fits but whose padding a child's focus ring or
+      // shadow pokes past isn't a scroller; anything taller than 4px is.
+      if (el.scrollHeight - el.clientHeight <= 4) continue;
+      out.push(`${el.tagName.toLowerCase()}${el.id ? `#${el.id}` : ''}.${String(el.className).split(' ')[0]} ${el.scrollHeight}/${el.clientHeight}`);
+    }
+    return out;
+  });
+}
+
+/** Results with nine entries: the original and eight versions, each its own image. */
+async function resultsWithVersions(page, count, backend = {}) {
+  await signIn(page);
+  await mockBackend(page, { subscribed: true, ...backend });
+  let v = 0;
+  await page.route(/\/replicate\/poll/, (route) => route.fulfill({ json: { id: 'pred_test_1', status: 'succeeded', output: [`${RESULT_URL}?v=${++v}`], savedDesignId: null } }));
+  await page.route(/replicate\.delivery\/test\/result\.png\?v=/, (route) => route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: roomPhotoPng(800, 600) }));
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  await page.locator('#generate-btn').click();
+  const thumbs = page.locator('#design-history-strip .design-history-thumb');
+  await expect(thumbs).toHaveCount(2, { timeout: 30_000 });
+  for (let n = 2; n <= count; n++) {
+    await page.locator('#refinement-input').fill(`Change ${n}`);
+    await page.locator('#regenerate-btn').click();
+    await expect(thumbs).toHaveCount(n + 1, { timeout: 30_000 });
+  }
+  await page.locator('#refinement-input').fill('');
+  return thumbs;
+}
+
+test('results scroll as one page: versions fold behind "+N more", the refine box never scrolls empty', async ({ browser }) => {
+  test.setTimeout(120_000);
+  for (const [name, options] of [
+    ['desktop', { viewport: { width: 1280, height: 720 } }],
+    ['iPad landscape', { viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true }],
+  ]) {
+    const context = await browser.newContext({ ...options, reducedMotion: 'reduce' });
+    const page = await context.newPage();
+    const thumbs = await resultsWithVersions(page, 8);
+    const more = page.locator('#design-history-strip .design-history-more');
+
+    // Two rows: the original, the newest four, and "+4 more".
+    await expect(more, name).toBeVisible();
+    await expect(more, name).toHaveText(/\+4\s*more/);
+    await expect(more, name).toHaveAttribute('aria-expanded', 'false');
+    await expect(thumbs.filter({ visible: true }), name).toHaveText(['Original', 'v5', 'v6', 'v7', 'v8']);
+    expect(await innerScrollers(page), `${name}: nothing scrolls inside the results`).toEqual([]);
+
+    // Opened in place, then folded again.
+    await more.click();
+    await expect(more, name).toHaveAttribute('aria-expanded', 'true');
+    await expect(more, name).toHaveText('Show fewer');
+    await expect(more, name).toBeFocused();
+    await expect(thumbs.filter({ visible: true }), name).toHaveCount(9);
+    expect(await innerScrollers(page), `${name}: opened, still one scroll`).toEqual([]);
+    await more.click();
+    await expect(thumbs.filter({ visible: true }), name).toHaveCount(5);
+
+    // An older version picked from the opened list stays in view once folded.
+    await more.click();
+    await thumbs.nth(2).click();
+    await more.click();
+    await expect(thumbs.filter({ visible: true }), name).toHaveText(['Original', 'v2', 'v6', 'v7', 'v8']);
+    await context.close();
+  }
+
+  // On a phone the versions are one sideways strip: nothing folds.
+  const context = await browser.newContext(phone);
+  const page = await context.newPage();
+  const thumbs = await resultsWithVersions(page, 7);
+  await expect(page.locator('#design-history-strip .design-history-more')).toBeHidden();
+  await expect(thumbs.filter({ visible: true })).toHaveCount(8);
+  expect(await innerScrollers(page), 'phone').toEqual([]);
+  await context.close();
+});
+
+test('desktop results are as tall as their content: no blank space below, and no scroll when it fits', async ({ browser }) => {
+  test.setTimeout(90_000);
+  const height = (page) => page.evaluate(() => ({ doc: document.scrollingElement.scrollHeight, vh: innerHeight }));
+  // Original and four versions (two rows), no Shop this look: the panel is
+  // the tallest it gets without folding.
+  const context = await browser.newContext({ viewport: { width: 1440, height: 1020 }, reducedMotion: 'reduce' });
+  const page = await context.newPage();
+  await resultsWithVersions(page, 4, { shop: { enabled: false } });
+  expect(await height(page), 'fits a 1440x1020 window').toEqual({ doc: 1020, vh: 1020 });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect.poll(() => height(page), 'fits a 1440x900 window too').toEqual({ doc: 900, vh: 900 });
+
+  // Shorter than the panel: the page scrolls by the panel's overflow and no
+  // more. (The grid used to add a blank 1fr row as tall as 380px.)
+  await page.setViewportSize({ width: 1440, height: 700 });
+  await expect.poll(() => page.evaluate(() => document.scrollingElement.scrollHeight)).toBeLessThan(900);
+  const panelBottom = await page.evaluate(() => {
+    const b = document.querySelector('#results-section .results-actions').getBoundingClientRect();
+    return Math.round(b.bottom + scrollY);
+  });
+  const { doc } = await height(page);
+  // Below the last button: the empty Shop row's gap (16) and main's padding (32).
+  expect(doc - panelBottom, 'no blank space below the panel').toBeLessThanOrEqual(48);
+
+  // Scrolled, the title and photo don't move at all: only the panel beside
+  // them scrolls. (The photo used to scroll up 108px before sticking.)
+  const left = () => page.evaluate(() => ['.results-header', '.results-display']
+    .map((s) => Math.round(document.querySelector(`#results-section ${s}`).getBoundingClientRect().top)));
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const before = await left();
+  await page.evaluate(() => window.scrollTo(0, document.scrollingElement.scrollHeight));
+  expect(await page.evaluate(() => scrollY), 'the page did scroll').toBeGreaterThan(0);
+  expect(await left(), 'the title and photo stay where they were').toEqual(before);
+  const overlap = await page.evaluate(() => document.querySelector('header').getBoundingClientRect().bottom - document.querySelector('#results-section .results-display').getBoundingClientRect().top);
+  expect(overlap, 'the header covers none of the photo').toBeLessThanOrEqual(0);
+
+  // Floor Plan covers the results entirely, even scrolled to Shop this look.
+  await page.locator('#layout-editor-btn').click();
+  await expect(page.locator('#layout-editor-screen')).toBeVisible();
+  const leaks = await page.evaluate(() => {
+    const out = [];
+    for (let x = 10; x < innerWidth; x += 60) {
+      for (let y = 10; y < innerHeight; y += 60) {
+        const el = document.elementFromPoint(x, y);
+        if (el && !el.closest('#layout-editor-screen')) out.push(`${x},${y}: ${el.className || el.tagName}`);
+      }
+    }
+    return out;
+  });
+  expect(leaks, 'nothing from the results shows over the editor').toEqual([]);
+  await context.close();
+});
+
+test('on phones and iPads the versions stay clear of the tools, and the photo keeps its size whichever version is picked', async ({ browser }) => {
+  test.setTimeout(120_000);
+  const box = (page, sel) => page.locator(sel).evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    return { left: Math.round(b.left), right: Math.round(b.right), top: Math.round(b.top), bottom: Math.round(b.bottom) };
+  });
+  for (const [name, options] of [
+    ['phone 375', { ...phone, viewport: { width: 375, height: 812 } }],
+    ['phone 430', { ...phone, viewport: { width: 430, height: 932 } }],
+    ['iPad portrait', { viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce' }],
+    ['iPad landscape', { viewport: { width: 1180, height: 820 }, hasTouch: true, isMobile: true, reducedMotion: 'reduce' }],
+  ]) {
+    const context = await browser.newContext(options);
+    const page = await context.newPage();
+    const thumbs = await resultsWithVersions(page, 3);
+    await page.waitForTimeout(300);
+
+    // The strip and the tools beside it don't overlap (they shared one cell
+    // and the strip ran under "Edit one thing").
+    const strip = await box(page, '#design-history-strip');
+    const tools = await box(page, '#results-section .results-header-actions');
+    const besideEachOther = strip.bottom > tools.top && strip.top < tools.bottom;
+    if (besideEachOther) expect(strip.right, `${name}: versions end before the tools`).toBeLessThanOrEqual(tools.left);
+
+    // Picking an older version shows the "builds on" note without resizing
+    // the photo (it was a new row that took ~60px from the photo).
+    const before = await box(page, '#results-section .results-display');
+    // Taps: a mouse click in touch emulation turns Chrome's pointer to fine,
+    // which drops the 44px touch sizes and moves everything.
+    await thumbs.nth(1).tap();
+    await expect(page.locator('#refinement-base'), name).toBeVisible();
+    // Polled: on iPad the frame is refitted when the version's image loads.
+    await expect.poll(() => box(page, '#results-section .results-display'), { message: `${name}: same photo size on an older version`, timeout: 3000 }).toEqual(before);
+    await page.locator('#refinement-base-latest').tap();
+    await expect(page.locator('#refinement-base'), name).toBeHidden();
+    await expect.poll(() => box(page, '#results-section .results-display'), { message: `${name}: and back on the latest`, timeout: 3000 }).toEqual(before);
+    await context.close();
+  }
+});
+
+/**
+ * Results where each version is its own image, a slightly different width
+ * (v1 808px, v2 816px…), so a request's input image says which one it was.
+ */
+async function distinctVersions(page) {
+  let v = 0;
+  await page.route(/\/replicate\/poll/, (route) => route.fulfill({ json: { id: 'pred_test_1', status: 'succeeded', output: [`${RESULT_URL}?v=${++v}`], savedDesignId: null } }));
+  await page.route(/replicate\.delivery\/test\/result\.png\?v=/, (route) => {
+    const n = Number(new URL(route.request().url()).searchParams.get('v'));
+    return route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: roomPhotoPng(800 + n * 8, 600) });
+  });
+}
+
+/** Width of the image a prediction was sent (its data URI decoded in the page). */
+function sentImageWidth(page, prediction) {
+  const image = prediction.input.image_input?.[0] || prediction.input.image;
+  return page.evaluate((src) => new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img.naturalWidth);
+    img.onerror = () => resolve(-1);
+    img.src = src;
+  }), image);
+}
+
+test('Another take re-runs what made the version on screen, from the image it started from', async ({ page }) => {
+  test.setTimeout(90_000);
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true });
+  await distinctVersions(page);
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  await page.locator('#generate-btn').click();
+  const thumbs = page.locator('#design-history-strip .design-history-thumb');
+  await expect(thumbs).toHaveCount(2, { timeout: 30_000 });
+  const button = page.locator('#regenerate-btn');
+
+  // v2: a typed change to v1.
+  await page.locator('#refinement-input').fill('Add a few more plants.');
+  await expect(button).toHaveText(/Apply change/);
+  await button.click();
+  await expect(thumbs).toHaveCount(3, { timeout: 30_000 });
+  expect(await sentImageWidth(page, seen.predictions.at(-1)), 'the change was made to v1').toBe(808);
+
+  // Another take of v2: the same instruction, on v1 again — not on v2.
+  await expect(button).toHaveText(/Another take/);
+  await button.click();
+  await expect(thumbs).toHaveCount(4, { timeout: 30_000 });
+  const take = seen.predictions.at(-1);
+  expect(take.input.prompt, 'the same instruction').toBe('Add a few more plants.');
+  expect(await sentImageWidth(page, take), 'started from v1, as v2 did').toBe(808);
+  await expect(thumbs.last()).toHaveAttribute('aria-pressed', 'true');
+
+  // A take of v1 starts from the original photo, with v1's prompt.
+  await thumbs.nth(1).click();
+  await expect(button).toHaveText(/Another take/);
+  await button.click();
+  await expect(thumbs).toHaveCount(5, { timeout: 30_000 });
+  const fromOriginal = seen.predictions.at(-1);
+  expect(fromOriginal.input.prompt || '').toBe(seen.predictions[0].input.prompt || '');
+  const originalWidth = await sentImageWidth(page, seen.predictions[0]);
+  expect(await sentImageWidth(page, fromOriginal), 'started from the original photo').toBe(originalWidth);
+
+  // The original itself has no take: the button makes a new version.
+  await thumbs.first().click();
+  await expect(button).toHaveText(/New version/);
+});
+
+test('Upscale makes the version on screen HD in place, and the original has no Upscale', async ({ page }) => {
+  test.setTimeout(60_000);
+  const HD_URL = 'https://replicate.delivery/test/result-hd.png';
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true });
+  // An upscale's poll answers with one URL (real-esrgan's output is a string).
+  await page.route(/\/replicate\/poll/, (route) => {
+    const last = seen.predictions.at(-1);
+    const upscale = /real-esrgan/.test(last?.version || '');
+    return route.fulfill({ json: { id: 'pred_test_1', status: 'succeeded', output: upscale ? HD_URL : [RESULT_URL], savedDesignId: null } });
+  });
+  await page.route(HD_URL, (route) => route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: roomPhotoPng(2048, 1536) }));
+  await generateOnce(page);
+
+  const upscale = page.locator('#results-upscale-btn');
+  await expect(upscale).toBeVisible();
+  await expect(upscale).toHaveText('Upscale');
+  await expect(upscale).toHaveAccessibleName('Upscale v1 to HD');
+  const before = seen.predictions.length;
+  await upscale.click();
+  await expect(upscale).toHaveText('HD', { timeout: 15_000 });
+  await expect(upscale).toBeDisabled();
+  await expect(upscale).toHaveAccessibleName('v1 is in HD');
+
+  // One request: the pinned model, 2x, the version's image as a data URI.
+  expect(seen.predictions.length).toBe(before + 1);
+  const sent = seen.predictions.at(-1);
+  expect(sent.version).toMatch(/^nightmareai\/real-esrgan:[0-9a-f]{64}$/);
+  expect(sent.input.scale).toBe(2);
+  expect(sent.input.image).toMatch(/^data:image\//);
+
+  // The same version, now the HD image: on screen (what Save downloads) and in the strip.
+  await expect(page.locator('#design-carousel .generated-image').first()).toHaveAttribute('src', HD_URL);
+  const thumbs = page.locator('#design-history-strip .design-history-thumb');
+  await expect(thumbs).toHaveCount(2);
+  await expect(thumbs.last().locator('img')).toHaveAttribute('src', HD_URL);
+
+  // Nothing to upscale on the original photo.
+  await thumbs.first().click();
+  await expect(upscale).toBeHidden();
+  await thumbs.last().click();
+  await expect(upscale).toHaveText('HD');
+});
+
+/** Upload the test photo and wait for the configure screen. */
+async function toConfigure(page) {
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  await expect(page.locator('#wizard-container')).toBeVisible();
+}
+
+/** Open a configure section if it's a collapsed row (narrow screens). */
+async function openSection(page, id) {
+  const toggle = page.locator(`#configure-${id} .configure-section-toggle`);
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+}
+
+/** Generate from the configure screen; the request the model was sent. */
+async function generateFromConfigure(page, seen) {
+  const before = seen.predictions.length;
+  await page.locator('#generate-btn').click();
+  await expect(page.locator('#design-carousel .generated-image').first()).toHaveAttribute('src', RESULT_URL, { timeout: 30_000 });
+  expect(seen.predictions.length).toBe(before + 1);
+  return seen.predictions.at(-1);
+}
+
+test('34 styles: the popular eight first, all of them under headings, and a chosen one stays in view', async ({ page }) => {
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true });
+  // Any photo will do: the files are made by scripts/make-style-thumbnails.mjs.
+  await page.route('**/styles/*.jpg', (route) => route.fulfill({ path: 'public/samples/apartment-japandi-after.jpg' }));
+  await toConfigure(page);
+  await openSection(page, 'style');
+  // The catalogue's tiles; "Match a photo" (its own test) is always last.
+  const tiles = page.locator('#style-options .style-option:not(.style-option-reference)');
+  const more = page.locator('#style-more-btn');
+  await expect(tiles).toHaveCount(8);
+  await expect(more).toHaveText('All 34 styles');
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+  // Each tile shows the sample room in that style, not a color strip.
+  await expect(page.locator('label[for="style-japandi"] .style-photo img')).toHaveAttribute('src', '/styles/japandi.jpg');
+  await expect(page.locator('#style-options .style-swatches')).toHaveCount(0);
+
+  await more.click();
+  await expect(tiles).toHaveCount(34);
+  await expect(page.locator('#style-options .style-group-title')).toHaveText(['Modern & minimal', 'Natural & cozy', 'Classic & elegant', 'Bold & eclectic', 'From a photo']);
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  await page.locator('label[for="style-dark-academia"]').click();
+  await expect(page.locator('#configure-style [data-section-value]')).toHaveText('Dark Academia');
+
+  // Back to the short list: the chosen style is still there, and chosen.
+  await more.click();
+  await expect(tiles).toHaveCount(9);
+  await expect(page.locator('#style-dark-academia')).toBeChecked();
+  // "From the style" under Colors shows that style's colors.
+  await openSection(page, 'palette');
+  await expect(page.locator('label[for="palette-style"] .style-swatches > span').first()).toHaveCSS('background-color', 'rgb(47, 42, 38)');
+
+  // The staging model has no "Dark Academia": the prompt model draws it.
+  const sent = await generateFromConfigure(page, seen);
+  expect(sent.version).toBe('google/nano-banana');
+  expect(sent.input.prompt).toContain('dark academia style with deep wood bookshelves');
+  expect(sent.input.prompt).not.toContain('Color palette');
+  await expect.poll(() => seen.designSaves.at(-1)?.metadata?.styleName).toBe('Dark Academia');
+});
+
+test('a color palette is sent with the style, and moves a run to the model that reads it', async ({ page }) => {
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true });
+
+  // Scandinavian, no palette: the staging model draws it (it has that style).
+  await toConfigure(page);
+  await openSection(page, 'style');
+  await page.locator('label[for="style-scandinavian"]').click();
+  await expect(page.locator('#configure-palette [data-section-value]')).toHaveText('From the style');
+  const plain = await generateFromConfigure(page, seen);
+  expect(plain.version).toMatch(/^proplabs\/virtual-staging:/);
+  expect(JSON.stringify(plain.input)).not.toContain('Color palette');
+
+  // The same with Navy & brass: the prompt model, told the colors and to keep the walls.
+  await toConfigure(page);
+  await openSection(page, 'style');
+  await page.locator('label[for="style-scandinavian"]').click();
+  await openSection(page, 'palette');
+  await page.locator('label[for="palette-navy-brass"]').click();
+  await expect(page.locator('#configure-palette [data-section-value]')).toHaveText('Navy & brass');
+  const navy = await generateFromConfigure(page, seen);
+  expect(navy.version).toBe('google/nano-banana');
+  expect(navy.input.prompt).toContain('Style: Scandinavian hygge style');
+  expect(navy.input.prompt).toContain('Color palette for the furniture, fabrics and decor: navy blue, warm white, brass and walnut. Keep the walls, floor and ceiling their current colors.');
+  await expect.poll(() => seen.designSaves.at(-1)?.metadata?.palette?.name).toBe('Navy & brass');
+});
+
+test('your own colors: up to three, each named, sent with its code', async ({ page }) => {
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true });
+  await toConfigure(page);
+  await openSection(page, 'palette');
+  await page.locator('label[for="palette-custom"]').click();
+  const names = page.locator('#custom-palette-list .custom-palette-name');
+  const add = page.locator('#custom-palette-add');
+  await expect(names).toHaveText(['sage green']);
+  await add.click();
+  await add.click();
+  await expect(names).toHaveText(['sage green', 'navy blue', 'terracotta']);
+  await expect(add).toBeHidden();
+  await expect(page.locator('#configure-palette [data-section-value]')).toHaveText('sage green, navy blue, terracotta');
+
+  // Change one, remove one.
+  await page.locator('.custom-palette-input').first().fill('#e8c4c0');
+  await expect(names.first()).toHaveText('blush pink');
+  await page.getByRole('button', { name: 'Remove navy blue' }).click();
+  await expect(names).toHaveText(['blush pink', 'terracotta']);
+  await expect(add).toBeVisible();
+
+  const sent = await generateFromConfigure(page, seen);
+  expect(sent.version).toBe('google/nano-banana');
+  expect(sent.input.prompt).toContain('decor: blush pink (#e8c4c0) and terracotta (#c2643f).');
+});
+
+test('match a photo: the photo becomes a style, goes to the model second, and Another take sends it again', async ({ page }) => {
+  test.setTimeout(90_000);
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true });
+  await distinctVersions(page);
+  await toConfigure(page);
+  await openSection(page, 'style');
+
+  // Before a photo: a button at the end of the styles, not a style to arrow onto.
+  const add = page.locator('#reference-photo-add');
+  await expect(add).toHaveText('Match a photo');
+  await expect(page.locator('#style-options .style-option').last()).toContainText('Match a photo');
+  await expect(page.locator(`#style-from-photo`)).toHaveCount(0);
+
+  // A file that isn't a photo says so, and nothing changes.
+  await page.locator('#reference-photo-input').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hi') });
+  await expect(page.locator('#reference-photo-problem')).toHaveText(/isn’t a photo/);
+  await expect(page.locator('#configure-style [data-section-value]')).not.toHaveText('Your photo');
+
+  // A big photo is made small and chosen as the style.
+  await page.locator('#reference-photo-input').setInputFiles({ name: 'liked.png', mimeType: 'image/png', buffer: roomPhotoPng(3000, 2000) });
+  await expect(page.locator('#reference-photo-problem')).toBeHidden();
+  const chosen = page.locator('#style-from-photo');
+  await expect(chosen).toBeChecked();
+  await expect(page.locator('label[for="style-from-photo"] .style-name')).toHaveText('Your photo');
+  const tileSrc = await page.locator('label[for="style-from-photo"] img').getAttribute('src');
+  expect(tileSrc).toMatch(/^data:image\/jpeg;base64,/);
+  const size = await page.evaluate((src) => new Promise((ok) => { const i = new Image(); i.onload = () => ok([i.naturalWidth, i.naturalHeight]); i.src = src; }), tileSrc);
+  expect(size, 'brought down to 1024 on the long side').toEqual([1024, 683]);
+  await expect(page.locator('#configure-style [data-section-value]')).toHaveText('Your photo');
+  await openSection(page, 'palette');
+  await expect(page.locator('label[for="palette-style"] .style-name')).toHaveText('From your photo');
+  await expect(page.locator('#configure-palette [data-section-value]')).toHaveText('From your photo');
+
+  // Picking another style and back keeps the photo.
+  await openSection(page, 'style');
+  await page.locator('label[for="style-japandi"]').click();
+  await expect(page.locator('#configure-style [data-section-value]')).toHaveText('Japandi');
+  await page.locator('label[for="style-from-photo"]').click();
+  await expect(chosen).toBeChecked();
+
+  // The room first, the photo second, on the model that reads both.
+  const thumbs = page.locator('#design-history-strip .design-history-thumb');
+  await page.locator('#generate-btn').click();
+  await expect(thumbs).toHaveCount(2, { timeout: 30_000 });
+  const sent = seen.predictions.at(-1);
+  expect(sent.version).toBe('google/nano-banana');
+  expect(sent.input.image_input).toHaveLength(2);
+  expect(sent.input.image_input[1]).toBe(tileSrc);
+  expect(sent.input.prompt).toContain('the interior design style of the second image (the reference photo)');
+  expect(sent.input.prompt).toContain('do not copy its room, layout, walls, windows, floor or architecture');
+  await expect.poll(() => seen.designSaves.length).toBeGreaterThan(0);
+  const meta = seen.designSaves.at(-1).metadata;
+  expect(meta.styleName).toBe('Your photo');
+  expect(meta.shop.style, 'a store can\'t search for "Your photo"').toBeNull();
+
+  // Another take sends the same photo again.
+  const button = page.locator('#regenerate-btn');
+  await expect(button).toHaveText(/Another take/);
+  await button.click();
+  await expect(thumbs).toHaveCount(3, { timeout: 30_000 });
+  expect(seen.predictions.at(-1).input.image_input).toEqual([sent.input.image_input[0], tileSrc]);
+
+  // A typed change edits the result: the look is in it already, no photo.
+  await page.locator('#refinement-input').fill('Add a few more plants.');
+  await button.click();
+  await expect(thumbs).toHaveCount(4, { timeout: 30_000 });
+  expect(seen.predictions.at(-1).input.image_input).toHaveLength(1);
+});
+
+test('match a photo on the premium model: both images go to the edit', async ({ page }) => {
+  test.setTimeout(90_000);
+  await signIn(page);
+  await mockBackend(page, { subscribed: true });
+  const edits = [];
+  await page.route(/\/openai\/image-edit/, async (route) => {
+    edits.push(route.request().postDataJSON());
+    await route.fulfill({ json: { imageUrls: [RESULT_URL], savedDesignId: null } });
+  });
+  await toConfigure(page);
+  await openSection(page, 'style');
+  await page.locator('#reference-photo-input').setInputFiles({ name: 'liked.png', mimeType: 'image/png', buffer: roomPhotoPng(800, 600) });
+  await expect(page.locator('#style-from-photo')).toBeChecked();
+  const toggle = page.locator('#default-model-toggle');
+  await toggle.scrollIntoViewIfNeeded();
+  await page.locator('label:has(#default-model-toggle)').click();
+  await expect(toggle).toBeChecked();
+  await page.locator('#generate-btn').click();
+  await expect.poll(() => edits.length, { timeout: 30_000 }).toBe(1);
+  expect(edits[0].referenceBase64).toMatch(/^data:image\/(jpeg|png);base64,/);
+  expect(edits[0].prompt).toContain('the second image (the reference photo)');
 });

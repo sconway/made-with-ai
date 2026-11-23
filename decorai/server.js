@@ -23,6 +23,8 @@ import {
 } from './lib/shares.js';
 import { createQuota } from './lib/quota.js';
 import { createFreeDailyCap } from './lib/freeDailyCap.js';
+import { UPSCALE_MODEL, isUpscale, upscaleInput } from './lib/upscale.js';
+import { editImageParts } from './lib/editImages.js';
 import { createGenerationEvents, parseModelCosts, modelLabel } from './lib/generationEvents.js';
 import { isReturnPath } from './src/upgrade.js';
 import { parseShopConfig } from './src/shop.js';
@@ -226,7 +228,7 @@ const DEFAULT_REPLICATE_MODELS = [
   'stability-ai/stable-diffusion-xl-base-1.0',
   'proplabs/virtual-staging:635d607efc6e3a6016ef6d655327cd35f3d792e84b8f110688b04498c6e94cfb',
   'lllyasviel/sd-controlnet-depth',
-  'nightmareai/real-esrgan',
+  UPSCALE_MODEL, // the result's HD button (lib/upscale.js)
   'google/nano-banana',
   'bria/eraser',
 ];
@@ -1126,7 +1128,10 @@ app.post('/replicate/predictions', genIpLimiter, genUserLimiter, async (req, res
         });
       }
       console.log(`[anon] Granted a pre-signup generation to device ${anonDeviceId.slice(0, 8)}…`);
-    } else {
+    } else if (!isUpscale(requestedVersion)) {
+      // An upscale isn't a design: it doesn't spend one of today's free
+      // designs. It's cheap, signed-in only (not on the anonymous list), and
+      // bounded by the per-user rate limit like everything else here.
       freeSlot = await reserveFreeDailyGeneration(user.id);
       if (!freeSlot.ok) {
         // No `limit` field on purpose: the client reads that as the monthly
@@ -1145,6 +1150,8 @@ app.post('/replicate/predictions', genIpLimiter, genUserLimiter, async (req, res
     // key as an input field so they can make sub-calls. Inject it server-side
     // — never expose it to the browser.
     const forwardBody = { ...req.body };
+    // Only the image comes from the browser; the factor is ours.
+    if (isUpscale(requestedVersion)) forwardBody.input = upscaleInput(forwardBody.input);
     if (typeof forwardBody.version === 'string' &&
         forwardBody.version.startsWith('proplabs/virtual-staging') &&
         forwardBody.input && typeof forwardBody.input === 'object') {
@@ -1243,18 +1250,17 @@ app.post('/openai/image-edit', genIpLimiter, genUserLimiter, async (req, res) =>
       return res.status(500).json({ error: 'Server OpenAI key not configured' });
     }
 
-    const { imageBase64, prompt, savePrompt, size, quality, sourceType, metadata, skipSave } = req.body || {};
+    const { imageBase64, referenceBase64, prompt, savePrompt, size, quality, sourceType, metadata, skipSave } = req.body || {};
     if (!imageBase64 || !prompt) {
       await slot.refund();
       return res.status(400).json({ error: 'imageBase64 and prompt are required' });
     }
-
-    // Strip data URI prefix if present
-    const match = String(imageBase64).match(/^data:(image\/[a-zA-Z+.-]+);base64,(.*)$/);
-    const mime = match ? match[1] : 'image/png';
-    const b64 = match ? match[2] : imageBase64;
-    const buf = Buffer.from(b64, 'base64');
-    const ext = mime.includes('jpeg') ? 'jpg' : mime.split('/')[1] || 'png';
+    // The room, and "Your photo" second when there is one (lib/editImages.js).
+    const parts = editImageParts(imageBase64, referenceBase64);
+    if (parts.error) {
+      await slot.refund();
+      return res.status(400).json({ error: parts.error });
+    }
 
     const form = new FormData();
     form.append('model', 'gpt-image-2');
@@ -1262,9 +1268,11 @@ app.post('/openai/image-edit', genIpLimiter, genUserLimiter, async (req, res) =>
     form.append('n', '1');
     form.append('size', size || 'auto');
     if (quality) form.append('quality', quality);
-    form.append('image', new Blob([buf], { type: mime }), `input.${ext}`);
+    for (const img of parts.images) {
+      form.append(parts.field, new Blob([img.buf], { type: img.mime }), img.filename);
+    }
 
-    console.log(`[openai] image-edit size=${size || '1024x1024'}`);
+    console.log(`[openai] image-edit size=${size || '1024x1024'} images=${parts.images.length}`);
 
     sentAt = Date.now();
     const response = await fetch('https://api.openai.com/v1/images/edits', {

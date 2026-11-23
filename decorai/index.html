@@ -149,6 +149,17 @@
                             </div>
                             <p class="upload-drop-hint">or drop a photo anywhere on this page</p>
 
+                            <!-- Shown when this device has a design in progress
+                                 (main.js, offerResume). -->
+                            <button type="button" id="upload-resume" class="upload-resume" hidden>
+                                <img id="upload-resume-thumb" src="" alt="" width="64" height="48">
+                                <span class="upload-resume-text">
+                                    <span class="upload-resume-title">Continue your last design</span>
+                                    <span class="upload-resume-meta" id="upload-resume-meta"></span>
+                                </span>
+                                <i data-feather="arrow-right" aria-hidden="true"></i>
+                            </button>
+
                             <!-- A file that isn't a photo, or a camera that won't open. -->
                             <div id="upload-problem" class="upload-problem" role="alert" hidden>
                                 <i data-feather="alert-circle" aria-hidden="true"></i>
@@ -289,9 +300,35 @@
                                     <i data-feather="chevron-down" class="configure-section-chevron" aria-hidden="true"></i>
                                 </button>
                                 <div class="configure-section-body" id="configure-style-body">
-                                    <p class="selection-hint">Pick the look you're after.</p>
-                                    <div class="style-options-grid" id="style-options-grid">
+                                    <p class="selection-hint">Pick the look you're after, or match a photo of a room you like.</p>
+                                    <div id="style-options" role="radiogroup" aria-label="Style">
+                                        <!-- Populated by JavaScript (src/styleCatalog.js; "Your photo": src/referenceStyle.js) -->
+                                    </div>
+                                    <input type="file" id="reference-photo-input" accept="image/*" hidden>
+                                    <p class="reference-photo-problem" id="reference-photo-problem" role="alert" hidden></p>
+                                    <button type="button" class="style-more-btn" id="style-more-btn" aria-expanded="false" aria-controls="style-options"></button>
+                                </div>
+                            </section>
+
+                            <!-- Colors (src/palettes.js): for the furniture,
+                                 fabrics and decor. "From the style" adds nothing. -->
+                            <section class="configure-section" id="configure-palette" data-section="palette">
+                                <button type="button" class="configure-section-toggle" aria-expanded="true" aria-controls="configure-palette-body">
+                                    <span class="configure-section-title">Colors</span>
+                                    <span class="configure-section-value" data-section-value></span>
+                                    <i data-feather="chevron-down" class="configure-section-chevron" aria-hidden="true"></i>
+                                </button>
+                                <div class="configure-section-body" id="configure-palette-body">
+                                    <p class="selection-hint">Optional — used for furniture, fabrics and decor. Walls and floors stay as they are.</p>
+                                    <div class="style-options-grid palette-options-grid" id="palette-options-grid" role="radiogroup" aria-label="Colors">
                                         <!-- Populated by JavaScript -->
+                                    </div>
+                                    <div class="custom-palette" id="custom-palette" hidden>
+                                        <ul class="custom-palette-list" id="custom-palette-list"></ul>
+                                        <button type="button" class="secondary-btn custom-palette-add" id="custom-palette-add">
+                                            <i data-feather="plus" aria-hidden="true"></i>
+                                            <span>Add a color</span>
+                                        </button>
                                     </div>
                                 </div>
                             </section>
@@ -415,6 +452,10 @@
                         <!-- Thumbnails inserted by JavaScript -->
                     </div>
                 </div>
+                <!-- The title and the photo. On a desktop they are the left
+                     column, which stays still while the panel beside it
+                     scrolls; elsewhere this box is display: contents. -->
+                <div class="results-stage">
                 <div class="results-header">
                     <div class="results-header-text">
                         <h2>Your <em>design</em></h2>
@@ -448,7 +489,15 @@
                     <div class="design-carousel" id="design-carousel">
                         <!-- Design variants will be inserted here by JavaScript -->
                     </div>
+                    <!-- Upscale the version on screen to HD (2x), in place. On the
+                         photo, top right; main.js updateUpscaleButton() sets its
+                         state: Upscale / Upscaling… / HD. -->
+                    <button type="button" class="results-upscale-btn" id="results-upscale-btn" data-state="idle" hidden>
+                        <i data-feather="maximize-2" aria-hidden="true"></i>
+                        <span>Upscale</span>
+                    </button>
                 </div>
+                </div><!-- /.results-stage -->
                 <!-- The next step after a result: say what to change. Ideas fill
                      the box rather than running, so they can be combined and
                      edited first. Each run adds a version; none are lost. -->
@@ -460,19 +509,27 @@
                         </label>
                         <p class="refinement-hint">Describe it, or start from an idea. Each change makes a new version, and earlier ones stay above.</p>
                     </div>
-                    <p class="refinement-base" id="refinement-base" hidden>
-                        <span></span>
-                        <button type="button" class="refinement-base-latest" id="refinement-base-latest">Use the latest</button>
-                    </p>
-                    <div class="refine-ideas" role="group" aria-label="Ideas to start from">
-                        <button type="button" class="refine-idea" data-key="warmer" data-idea="Use warmer, cosier colours." aria-pressed="false">Warmer</button>
-                        <button type="button" class="refine-idea" data-key="brighter" data-idea="Make it lighter and brighter." aria-pressed="false">Brighter</button>
-                        <button type="button" class="refine-idea" data-key="plants" data-idea="Add a few more plants." aria-pressed="false">More plants</button>
-                        <button type="button" class="refine-idea" data-key="art" data-idea="Add art to the walls." aria-pressed="false">Wall art</button>
-                        <button type="button" class="refine-idea" data-key="rug" data-idea="Swap the rug for a different one." aria-pressed="false">New rug</button>
-                        <button type="button" class="refine-idea" data-key="minimal" data-idea="Pare it back to fewer, simpler pieces." aria-pressed="false">Simpler</button>
-                        <button type="button" class="refine-idea" data-key="accent" data-idea="Add one bold accent colour." aria-pressed="false">Bold accent</button>
-                        <button type="button" class="refine-idea" data-key="lighting" data-idea="Change the light fixtures." aria-pressed="false">New lighting</button>
+                    <!-- Which version the next change builds on, then the ideas. On
+                         phones and iPad portrait they share one row (the note as a
+                         short pill), so the photo above doesn't shrink when an
+                         older version is picked. Elsewhere this box is
+                         display: contents. -->
+                    <div class="refine-top">
+                        <p class="refinement-base" id="refinement-base" hidden>
+                            <span class="refinement-base-text"></span>
+                            <span class="refinement-base-short" aria-hidden="true"></span>
+                            <button type="button" class="refinement-base-latest" id="refinement-base-latest">Use the latest</button>
+                        </p>
+                        <div class="refine-ideas" role="group" aria-label="Ideas to start from">
+                            <button type="button" class="refine-idea" data-key="warmer" data-idea="Use warmer, cozier colors." aria-pressed="false">Warmer</button>
+                            <button type="button" class="refine-idea" data-key="brighter" data-idea="Make it lighter and brighter." aria-pressed="false">Brighter</button>
+                            <button type="button" class="refine-idea" data-key="plants" data-idea="Add a few more plants." aria-pressed="false">More plants</button>
+                            <button type="button" class="refine-idea" data-key="art" data-idea="Add art to the walls." aria-pressed="false">Wall art</button>
+                            <button type="button" class="refine-idea" data-key="rug" data-idea="Swap the rug for a different one." aria-pressed="false">New rug</button>
+                            <button type="button" class="refine-idea" data-key="minimal" data-idea="Pare it back to fewer, simpler pieces." aria-pressed="false">Simpler</button>
+                            <button type="button" class="refine-idea" data-key="accent" data-idea="Add one bold accent color." aria-pressed="false">Bold accent</button>
+                            <button type="button" class="refine-idea" data-key="lighting" data-idea="Change the light fixtures." aria-pressed="false">New lighting</button>
+                        </div>
                     </div>
 
                     <textarea

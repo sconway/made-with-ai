@@ -9,6 +9,7 @@ import {
     setAuthParam,
     current as currentRoute,
     isApplying as routeIsApplying,
+    parse as parseRoute,
 } from './router.js';
 import { initSheets, trapFocus } from './sheets.js';
 import { initWaitState, waitStateMarkup } from './waitState.js';
@@ -18,6 +19,7 @@ import { placeholderMarkup, watchImage } from './placeholders.js';
 import { useSavedEmpty, emptyStateElement } from './emptyStates.js';
 import { MaskEditor, compositeMaskedResult, compositeRegionEdit, buildRegionMarkup, buildRegionLookup } from './maskEditor.js';
 import { normalizeRoomPhoto, looksLikeImageFile } from './roomPhoto.js';
+import { REFERENCE_STYLE, REFERENCE_STYLE_ID, REFERENCE_MAX_EDGE, isReferenceStyle, hasReferenceStyle, runImages, dominantColors } from './referenceStyle.js';
 import {
     SAMPLE_ROOMS, pickDroppedFile, dragLooksWrong, notAPhoto, couldNotOpen, sampleFailed,
     cameraProblem, PROBLEM_ACTION_LABELS,
@@ -29,6 +31,13 @@ import {
     describeGate, formatPrice, saveUpgradeReturn, takeUpgradeReturn, DEFAULT_SUBSCRIPTION, DEFAULT_SAVED_DESIGNS,
 } from './upgrade.js';
 import { buildShopList, hasAffiliateLinks, shopHint } from './shop.js';
+import { foldedHistoryIds, HISTORY_GRID_CELLS } from './historyFold.js';
+import { variationMeta, variationBase, isHd } from './variations.js';
+import { DESIGN_STYLES, popularStyles, stylesByGroup, findStyle, mapPromptToProplabsStyle, proplabsCanExpressStyle, FURNISH_EMPTY_ROOM_PROMPT, styleThumbnail } from './styleCatalog.js';
+import {
+    PRESET_PALETTES, STYLE_PALETTE_ID, CUSTOM_PALETTE_ID, MAX_CUSTOM_COLORS, nextCustomColor,
+    resolvePalette, paletteClause, paletteSummary, nameForHex, normaliseHex, hasPaletteClause,
+} from './palettes.js';
 import {
     LIBRARY_TABS, TAB_LABELS, normaliseTab, shouldShowSearch, filterLibraryItems, designsStatus, emptyState,
 } from './library.js';
@@ -43,7 +52,17 @@ import {
     toDurableImage,
     imageStillLoads,
     MAX_STORED_VERSIONS,
+    shouldRestoreOnLoad,
 } from './sessionStore.js';
+
+// The URL the page opened on, before the router redirects (a /result with
+// nothing loaded goes home) or sign-in strips its tokens from the hash:
+// restoreRedesignSession() decides from where the visit actually landed.
+const LANDING_URL = {
+    route: parseRoute(window.location.pathname).name,
+    hash: window.location.hash,
+    search: window.location.search,
+};
 
 // Same-origin API routes (Vite dev proxies /api to the backend; production serves both).
 const PROXY_SERVER_URL = '';
@@ -87,6 +106,7 @@ const designCarousel = document.getElementById('design-carousel');
 const backToOptionsBtn = document.getElementById('back-to-options-btn');
 const regenerateBtn = document.getElementById('regenerate-btn');
 const saveDesignBtn = document.getElementById('save-design-btn');
+const upscaleBtn = document.getElementById('results-upscale-btn');
 const refinementInput = document.getElementById('refinement-input');
 
 // ===== REGION EDITING =====
@@ -400,6 +420,19 @@ function fitResultsEditor() {
 function fitResultsPhoto() {
     const section = resultsSection;
     if (!section || section.classList.contains('hidden')) return;
+    // Measured with transitions off: anything transitioning (the grid's rows,
+    // the header's size; under reduced motion, everything, for 0.01ms) still
+    // reports its old size right after a change, so the fit decided on the
+    // previous layout and came out differently from one version to the next.
+    section.classList.add('re-fitting');
+    try {
+        fitResultsPhotoNow(section);
+    } finally {
+        section.classList.remove('re-fitting');
+    }
+}
+
+function fitResultsPhotoNow(section) {
     for (const v of ['--re-image-row', '--re-composer-row', '--re-panel-w']) section.style.removeProperty(v);
     section.classList.remove('re-header-top', 're-roomy');
     const mode = getComputedStyle(section).getPropertyValue('--re-fit').trim();
@@ -679,7 +712,7 @@ function regionPrompt(instruction) {
         + 'part of the room; it was drawn on top of the photo to show which thing the instruction is about. '
         + `${regionIntent(instruction, 'the highlighted target')} ${REGION_FRAME} `
         + 'Remove the marker completely: the result must contain no magenta tint or outline anywhere, '
-        + 'and the target must show its real colours wherever it is not being changed.';
+        + 'and the target must show its real colors wherever it is not being changed.';
 }
 
 /**
@@ -701,7 +734,7 @@ function regionRemovalPrompt(instruction, target) {
  * what "everything" means, or the walls and floor go too.
  */
 function regionKeepBody(ask, target) {
-    return `Keep ${target} exactly as it is: the same position, size, shape, colours and texture. `
+    return `Keep ${target} exactly as it is: the same position, size, shape, colors and texture. `
         + `Apply this instruction to the rest of the photo only: "${ask}". `
         + `Words like "this", "these", "it" or "here" refer to ${target}, so "everything else" and "the rest" mean everything except ${target}. `
         + (REMOVAL.test(ask)
@@ -885,9 +918,26 @@ function trackGenerationFailed(kind, error) {
 }
 
 let selectedHistoryId = null; // explicit user pick; null = use the latest entry
+let historyExpanded = false; // "+N more" opened in the versions grid
+let upscalingId = null; // the version being upscaled, while it runs
 let selectedRoomItems = new Set(); // Track selected room items
 let furnishedOption = null; // Track furnished room option - no default selection
 let selectedDesignStyle = null; // Track selected interior design style (null = no style change requested)
+// "Your photo" (src/referenceStyle.js): the room whose look to match, as a
+// small JPEG data URL, and four colors from it for the Colors section.
+let referencePhoto = null;
+let referencePhotoColors = [];
+
+/** The chosen style: a catalogue style, or "Your photo" once one is picked. */
+function currentStyleObj() {
+    if (selectedDesignStyle === REFERENCE_STYLE_ID) return referencePhoto ? REFERENCE_STYLE : null;
+    return findStyle(selectedDesignStyle);
+}
+// Colors (src/palettes.js): "From the style", a preset id, or "custom".
+let selectedPaletteId = STYLE_PALETTE_ID;
+let customPaletteHexes = [];
+// "All styles" opened on the configure screen (otherwise only the popular ones).
+let allStylesShown = false;
 let isRoomActuallyEmpty = true; // Track if the uploaded room is actually empty
 
 // Cached feng shui analyses keyed by image source (data URI or URL).
@@ -981,69 +1031,9 @@ const roomItems = [
     { id: 'clock', name: 'Clock', icon: 'clock', category: 'decor' }
 ];
 
-// Interior design style options (shown as a selectable grid)
-const interiorDesignStyles = [
-    {
-        id: 'modern-minimalist',
-        name: 'Minimalist',
-        icon: 'minus-square',
-        promptText: 'modern minimalist style with clean lines, neutral colors, uncluttered surfaces, and simple functional furniture'
-    },
-    {
-        id: 'scandinavian',
-        name: 'Scandinavian',
-        icon: 'feather',
-        promptText: 'Scandinavian hygge style with light wood, cozy textures, soft neutrals, and warm natural elements'
-    },
-    {
-        id: 'industrial',
-        name: 'Industrial',
-        icon: 'tool',
-        promptText: 'industrial style with exposed metal accents, raw concrete surfaces, dark tones, and urban loft aesthetics'
-    },
-    {
-        id: 'bohemian',
-        name: 'Bohemian',
-        icon: 'sun',
-        promptText: 'bohemian boho style with rich jewel tones, layered patterned textiles, eclectic global-inspired decor, and abundant plants'
-    },
-    {
-        id: 'mid-century',
-        name: 'Mid-Century',
-        icon: 'watch',
-        promptText: 'mid-century modern style with organic curved furniture, warm walnut wood, tapered legs, and retro 1950s–60s design elements'
-    },
-    {
-        id: 'traditional',
-        name: 'Traditional',
-        icon: 'columns',
-        promptText: 'traditional classic style with rich dark wood furniture, ornate details, warm jewel-tone fabrics, and timeless elegant decor'
-    },
-    {
-        id: 'coastal',
-        name: 'Coastal',
-        icon: 'anchor',
-        promptText: 'coastal beach house style with light blues, sandy neutrals, natural rattan and driftwood textures, and airy breezy atmosphere'
-    },
-    {
-        id: 'farmhouse',
-        name: 'Farmhouse',
-        icon: 'home',
-        promptText: 'modern farmhouse style with shiplap walls, distressed wood, vintage-inspired furniture, cozy textiles, and rustic charm'
-    },
-    {
-        id: 'art-deco',
-        name: 'Art Deco',
-        icon: 'star',
-        promptText: 'Art Deco style with bold geometric patterns, gold and brass accents, jewel tones, luxurious velvet fabrics, and glamorous drama'
-    },
-    {
-        id: 'japandi',
-        name: 'Japandi',
-        icon: 'circle',
-        promptText: 'Japandi style blending Japanese wabi-sabi minimalism with Scandinavian coziness using natural materials, muted earthy tones, and serene simplicity'
-    }
-];
+// Interior design styles (src/styleCatalog.js): the grid on the configure
+// screen, and what each one tells the model.
+const interiorDesignStyles = DESIGN_STYLES;
 
 // AI prompt templates for different room types - simplified for clarity
 const aiPrompts = {
@@ -2345,6 +2335,7 @@ async function onGenerationSuccess(imageUrl, saveMeta = {}) {
         model: saveMeta.model || null,
         sourceType: saveMeta.sourceType || 'room-design',
         metadata: saveMeta.metadata && typeof saveMeta.metadata === 'object' ? saveMeta.metadata : {},
+        variation: saveMeta.variation || null,
     });
     await autoSaveGeneratedDesign(imageUrl, saveMeta);
     libraryState.items.designs = null; // the library re-reads it next time
@@ -2410,7 +2401,7 @@ function formatDesignDate(iso) {
 function getDesignStyleLabel(design) {
     const styleText = design?.metadata?.style?.trim();
     if (styleText) {
-        const match = interiorDesignStyles.find(s => s.promptText === styleText);
+        const match = [...interiorDesignStyles, REFERENCE_STYLE].find(s => s.promptText === styleText);
         return match?.name || styleText;
     }
     const stylePrompt = design?.metadata?.stylePrompt?.trim();
@@ -2444,6 +2435,12 @@ function buildDesignPreviewRows(design) {
     const styleLabel = getDesignStyleLabel(design);
     if (styleLabel) {
         rows.push({ label: 'Style', value: styleLabel });
+    }
+
+    // Colors asked for (src/palettes.js); none means the style's own.
+    const paletteName = design?.metadata?.palette?.name;
+    if (typeof paletteName === 'string' && paletteName.trim()) {
+        rows.push({ label: 'Colors', value: paletteName.trim() });
     }
 
     return rows;
@@ -3722,6 +3719,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     await initializeApp();
 
     // Populate design style grids on load
+    initStyleAndPaletteControls();
     populateDesignStyles();
 
     // Event Listeners (Add null checks for safety)
@@ -3741,6 +3739,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (generateBtn) generateBtn.addEventListener('click', generateDesigns);
     if (backToOptionsBtn) backToOptionsBtn.addEventListener('click', goBackToPreview);
     if (regenerateBtn) regenerateBtn.addEventListener('click', regenerateDesigns);
+    upscaleBtn?.addEventListener('click', upscaleSelectedVersion);
+    // Whether a version is HD already depends on its size, known once it loads.
+    designCarousel?.addEventListener('load', (e) => {
+        if (e.target instanceof HTMLImageElement && e.target.classList.contains('generated-image')) updateUpscaleButton();
+    }, true);
     if (saveDesignBtn) saveDesignBtn.addEventListener('click', saveCurrentDesign);
     document.getElementById('share-design-btn')?.addEventListener('click', shareCurrentDesign);
     initShareDialog({
@@ -4312,8 +4315,12 @@ function configureIsCollapsible() {
 function configureSectionSummary(section) {
     switch (section) {
         case 'style': {
-            const style = interiorDesignStyles.find(s => s.id === selectedDesignStyle);
+            const style = currentStyleObj();
             return style ? style.name : 'Any';
+        }
+        case 'palette': {
+            const palette = currentPalette();
+            return !palette && isReferenceStyle(currentStyleObj()) ? 'From your photo' : paletteSummary(palette);
         }
         case 'approach':
             return {
@@ -4707,6 +4714,7 @@ async function loadRoomPhotoFile(file, source) {
 /** Make an already-normalised photo the current room and open the configure view. */
 async function acceptRoomPhoto(photo, source) {
     hideUploadProblem();
+    hideResumeOffer();
     clearFengShuiCache();
     currentUploadedImage = photo;
     if (roomPreview) roomPreview.src = currentUploadedImage;
@@ -5103,39 +5111,361 @@ function populateRoomItems() {
     feather.replace();
 }
 
-// Populate the design style grid (wizard-pane-4)
+// ── Style and colors on the configure screen ─────────────────────────────
+// Styles: src/styleCatalog.js. Colors: src/palettes.js.
+
+/** "Your colors" before any are picked: a spread of hues that says "any". */
+const ANY_COLORS_HINT = ['#e86a5e', '#f2c14e', '#3ba6a0', '#5b6ee1'];
+
+/** A row of color blocks, for a palette tile (decoration only). */
+function swatchStrip(hexes) {
+    const strip = document.createElement('span');
+    strip.className = 'style-swatches';
+    strip.setAttribute('aria-hidden', 'true');
+    hexes.forEach((hex) => {
+        const chip = document.createElement('span');
+        chip.style.background = hex;
+        strip.appendChild(chip);
+    });
+    return strip;
+}
+
+/**
+ * A style's photo: the sample room furnished in that style. The name is the
+ * label, so the picture is decoration. If the file is missing the tile keeps
+ * a plain frame rather than a broken image.
+ */
+function stylePhoto(id) {
+    const frame = document.createElement('span');
+    frame.className = 'style-photo';
+    frame.setAttribute('aria-hidden', 'true');
+    const img = document.createElement('img');
+    img.src = styleThumbnail(id);
+    img.alt = '';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.width = 400;
+    img.height = 225;
+    img.addEventListener('error', () => img.remove(), { once: true });
+    frame.appendChild(img);
+    return frame;
+}
+
+/**
+ * One radio tile: a photo (styles) or a color strip (palettes), and a name.
+ * Its radio's id is `${idPrefix}-${value}`.
+ */
+function swatchTile({ group, idPrefix, value, name, hexes, photo, checked, onPick }) {
+    const el = document.createElement('div');
+    el.className = 'style-option';
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = group;
+    input.id = `${idPrefix}-${value}`;
+    input.value = value;
+    input.checked = checked;
+    input.addEventListener('change', () => { if (input.checked) onPick(value); });
+    const label = document.createElement('label');
+    label.htmlFor = input.id;
+    label.className = photo ? 'style-label style-label--photo' : 'style-label';
+    label.appendChild(photo || swatchStrip(hexes));
+    const text = document.createElement('span');
+    text.className = 'style-name';
+    text.textContent = name;
+    label.appendChild(text);
+    el.append(input, label);
+    return el;
+}
+
+function pickDesignStyle(id) {
+    selectedDesignStyle = id;
+    renderPaletteOptions(); // "From the style" shows this style's colors
+    updateConfigureSummaries();
+}
+
+/**
+ * The style tiles: the popular ones (plus the chosen one, if it isn't), or
+ * every style under its heading once "All styles" is opened.
+ */
 function populateDesignStyles() {
-    const grid = document.getElementById('style-options-grid');
-    if (!grid) return;
+    const wrap = document.getElementById('style-options');
+    const moreBtn = document.getElementById('style-more-btn');
+    if (!wrap) return;
+    wrap.innerHTML = '';
+    const tile = (style) => swatchTile({
+        group: 'design-style',
+        idPrefix: 'style',
+        value: style.id,
+        name: style.name,
+        photo: stylePhoto(style.id),
+        checked: style.id === selectedDesignStyle,
+        onPick: pickDesignStyle,
+    });
+    const grid = (styles) => {
+        const g = document.createElement('div');
+        g.className = 'style-options-grid';
+        styles.forEach((style) => g.appendChild(tile(style)));
+        return g;
+    };
 
-    grid.innerHTML = '';
-
-    interiorDesignStyles.forEach(style => {
-        const inputId = `style-${style.id}`;
-        const el = document.createElement('div');
-        el.className = 'style-option';
-
-        el.innerHTML = `
-            <input type="radio" id="${inputId}" name="design-style" value="${style.id}" ${style.id === selectedDesignStyle ? 'checked' : ''}>
-            <label for="${inputId}" class="style-label">
-                <div class="style-thumbnail">
-                    <i data-feather="${style.icon}"></i>
-                </div>
-                <span class="style-name">${style.name}</span>
-            </label>
-        `;
-
-        el.querySelector('input[type="radio"]').addEventListener('change', (e) => {
-            if (e.target.checked) {
-                selectedDesignStyle = style.id;
-                updateConfigureSummaries();
-            }
+    if (allStylesShown) {
+        stylesByGroup().forEach((group) => {
+            const heading = document.createElement('h4');
+            heading.className = 'style-group-title';
+            heading.textContent = group.name;
+            wrap.append(heading, grid(group.styles));
         });
+        const heading = document.createElement('h4');
+        heading.className = 'style-group-title';
+        heading.textContent = 'From a photo';
+        const own = document.createElement('div');
+        own.className = 'style-options-grid';
+        own.appendChild(referenceTile());
+        wrap.append(heading, own);
+    } else {
+        const shown = popularStyles();
+        const chosen = findStyle(selectedDesignStyle);
+        if (chosen && !shown.includes(chosen)) shown.push(chosen);
+        const g = grid(shown);
+        g.appendChild(referenceTile());
+        wrap.appendChild(g);
+    }
 
+    if (moreBtn) {
+        moreBtn.textContent = allStylesShown ? 'Fewer styles' : `All ${interiorDesignStyles.length} styles`;
+        moreBtn.setAttribute('aria-expanded', String(allStylesShown));
+    }
+    renderPaletteOptions();
+}
+
+// ── "Your photo" (src/referenceStyle.js) ──────────────────────────────────
+
+const UPLOAD_ICON = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>';
+
+/**
+ * The last style tile. Before a photo is picked it's a button that opens the
+ * picker (not a radio, so arrowing through the styles never opens a dialog).
+ * After, it's a style like the others, showing the photo; clicking it once
+ * chosen picks a different photo.
+ */
+function referenceTile() {
+    if (!referencePhoto) {
+        const el = document.createElement('div');
+        el.className = 'style-option style-option-reference';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.id = 'reference-photo-add';
+        btn.className = 'style-label style-label--photo style-reference-add';
+        btn.innerHTML = `<span class="style-photo style-photo--empty" aria-hidden="true">${UPLOAD_ICON}</span><span class="style-name">Match a photo</span>`;
+        btn.addEventListener('click', chooseReferencePhoto);
+        el.appendChild(btn);
+        return el;
+    }
+    const frame = document.createElement('span');
+    frame.className = 'style-photo';
+    frame.setAttribute('aria-hidden', 'true');
+    const img = document.createElement('img');
+    img.src = referencePhoto;
+    img.alt = '';
+    frame.appendChild(img);
+    const chosen = selectedDesignStyle === REFERENCE_STYLE_ID;
+    const el = swatchTile({
+        group: 'design-style',
+        idPrefix: 'style',
+        value: REFERENCE_STYLE_ID,
+        name: REFERENCE_STYLE.name,
+        photo: frame,
+        checked: chosen,
+        onPick: pickDesignStyle,
+    });
+    el.classList.add('style-option-reference');
+    const input = el.querySelector('input');
+    const label = el.querySelector('label');
+    label.title = 'Matches this photo’s look. Click again to choose another photo.';
+    // Already chosen: a click (or Enter) picks another photo.
+    label.addEventListener('click', (e) => {
+        if (input.checked) { e.preventDefault(); chooseReferencePhoto(); }
+    });
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' && input.checked) { e.preventDefault(); chooseReferencePhoto(); }
+    });
+    return el;
+}
+
+function chooseReferencePhoto() {
+    const input = document.getElementById('reference-photo-input');
+    if (!input) return;
+    input.value = '';
+    input.click();
+}
+
+function showReferenceProblem(text) {
+    const box = document.getElementById('reference-photo-problem');
+    if (!box) return;
+    box.textContent = text;
+    box.hidden = !text;
+}
+
+/** Four colors from the photo, for "From the style" under Colors. */
+async function referenceColors(dataUrl) {
+    try {
+        const img = new Image();
+        img.src = dataUrl;
+        await img.decode();
+        const canvas = document.createElement('canvas');
+        canvas.width = 32;
+        canvas.height = 32;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, 32, 32);
+        return dominantColors(ctx.getImageData(0, 0, 32, 32).data);
+    } catch (_) {
+        return [];
+    }
+}
+
+/** A picked reference photo: made small, then chosen as the style. */
+async function loadReferencePhoto(file) {
+    showReferenceProblem('');
+    if (!looksLikeImageFile(file)) {
+        showReferenceProblem('That file isn’t a photo. Try a JPEG or PNG.');
+        return;
+    }
+    let photo;
+    try {
+        photo = await normalizeRoomPhoto(file, { maxEdge: REFERENCE_MAX_EDGE });
+    } catch (err) {
+        console.warn('Could not open the reference photo:', err);
+        showReferenceProblem('That photo couldn’t be opened. Try a JPEG or PNG.');
+        return;
+    }
+    referencePhoto = photo;
+    referencePhotoColors = await referenceColors(photo);
+    track('reference_photo_added', {});
+    selectedDesignStyle = REFERENCE_STYLE_ID;
+    populateDesignStyles();
+    updateConfigureSummaries();
+    document.getElementById(`style-${REFERENCE_STYLE_ID}`)?.focus({ preventScroll: true });
+}
+
+/** The colors asked for, or null for "From the style". */
+function currentPalette() {
+    return resolvePalette(selectedPaletteId, customPaletteHexes);
+}
+
+function pickPalette(id) {
+    selectedPaletteId = id;
+    if (id === CUSTOM_PALETTE_ID && !customPaletteHexes.length) customPaletteHexes = [nextCustomColor()];
+    renderCustomPalette();
+    updateConfigureSummaries();
+}
+
+/** The Colors tiles: "From the style", the presets, and "Your colors". */
+function renderPaletteOptions() {
+    const grid = document.getElementById('palette-options-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    const style = currentStyleObj();
+    const fromPhoto = isReferenceStyle(style);
+    const tiles = [
+        {
+            value: STYLE_PALETTE_ID,
+            name: fromPhoto ? 'From your photo' : 'From the style',
+            hexes: (fromPhoto ? referencePhotoColors.length && referencePhotoColors : style?.swatches)
+                || ['#e8e4dc', '#c9c2b6', '#8f877b', '#4a453f'],
+        },
+        ...PRESET_PALETTES.map((p) => ({ value: p.id, name: p.name, hexes: p.colors.map((c) => c.hex) })),
+        {
+            value: CUSTOM_PALETTE_ID,
+            name: 'Your colors',
+            hexes: customPaletteHexes.length ? customPaletteHexes : ANY_COLORS_HINT,
+        },
+    ];
+    tiles.forEach((t) => {
+        const el = swatchTile({ group: 'design-palette', idPrefix: 'palette', ...t, checked: t.value === selectedPaletteId, onPick: pickPalette });
+        if (t.value === CUSTOM_PALETTE_ID) el.classList.add('palette-option-custom');
         grid.appendChild(el);
     });
+    renderCustomPalette();
+}
 
+/** The colors under "Your colors": a picker, its name, and Remove for each. */
+function renderCustomPalette() {
+    const panel = document.getElementById('custom-palette');
+    const list = document.getElementById('custom-palette-list');
+    const addBtn = document.getElementById('custom-palette-add');
+    if (!panel || !list) return;
+    const open = selectedPaletteId === CUSTOM_PALETTE_ID;
+    panel.hidden = !open;
+    if (!open) return;
+    list.innerHTML = '';
+    customPaletteHexes.forEach((hex, i) => {
+        const li = document.createElement('li');
+        li.className = 'custom-palette-color';
+        const input = document.createElement('input');
+        input.type = 'color';
+        input.value = hex;
+        input.className = 'custom-palette-input';
+        input.setAttribute('aria-label', `Color ${i + 1}`);
+        const name = document.createElement('span');
+        name.className = 'custom-palette-name';
+        name.textContent = nameForHex(hex);
+        input.addEventListener('input', () => {
+            const next = normaliseHex(input.value);
+            if (!next) return;
+            customPaletteHexes[i] = next;
+            name.textContent = nameForHex(next);
+            syncCustomTile();
+            updateConfigureSummaries();
+        });
+        li.append(input, name);
+        if (customPaletteHexes.length > 1) {
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.className = 'custom-palette-remove';
+            remove.setAttribute('aria-label', `Remove ${nameForHex(hex)}`);
+            remove.innerHTML = '<i data-feather="x" aria-hidden="true"></i>';
+            remove.addEventListener('click', () => {
+                customPaletteHexes.splice(i, 1);
+                renderCustomPalette();
+                syncCustomTile();
+                updateConfigureSummaries();
+                document.getElementById('custom-palette-add')?.focus();
+            });
+            li.appendChild(remove);
+        }
+        list.appendChild(li);
+    });
+    if (addBtn) addBtn.hidden = customPaletteHexes.length >= MAX_CUSTOM_COLORS;
     feather.replace();
+}
+
+/** Redraw the "Your colors" tile's strip after a color changes. */
+function syncCustomTile() {
+    const strip = document.querySelector('.palette-option-custom .style-swatches');
+    if (!strip) return;
+    strip.replaceWith(swatchStrip(customPaletteHexes.length ? customPaletteHexes : ANY_COLORS_HINT));
+}
+
+/** Wire "All styles" and "Add a color" (once). */
+function initStyleAndPaletteControls() {
+    document.getElementById('reference-photo-input')?.addEventListener('change', (e) => {
+        const file = e.target.files?.[0];
+        if (file) loadReferencePhoto(file);
+    });
+    document.getElementById('style-more-btn')?.addEventListener('click', () => {
+        allStylesShown = !allStylesShown;
+        populateDesignStyles();
+        track('styles_expanded', { open: allStylesShown });
+    });
+    document.getElementById('custom-palette-add')?.addEventListener('click', () => {
+        if (customPaletteHexes.length >= MAX_CUSTOM_COLORS) return;
+        customPaletteHexes.push(nextCustomColor(customPaletteHexes));
+        renderCustomPalette();
+        syncCustomTile();
+        updateConfigureSummaries();
+        const inputs = document.querySelectorAll('.custom-palette-input');
+        inputs[inputs.length - 1]?.focus();
+    });
 }
 
 // Stub — section visibility managed by wizard navigation
@@ -5176,10 +5506,14 @@ function generatePromptsWithItems(basePrompt, style) {
     // When the user hasn't picked a style, force the model to preserve the room's existing style/materials/colors.
     // When they have picked one, append it as an explicit "Style: ..." instruction.
     const hasStyle = !!(style && String(style).trim());
-    const styleClause = hasStyle
+    // A chosen palette (src/palettes.js) follows the style: colors for the
+    // furniture, fabrics and decor, never the walls.
+    const palette = currentPalette();
+    const styleClause = (hasStyle
         ? ` Style: ${style}.`
-        : ' Preserve the existing style, materials, colors, and finishes of the room exactly as they appear in the original image. Do not restyle.';
-    const styleNegatives = hasStyle
+        : ' Preserve the existing style, materials, colors, and finishes of the room exactly as they appear in the original image. Do not restyle.')
+        + paletteClause(palette);
+    const styleNegatives = hasStyle || palette
         ? ''
         : ', restyled, different style, changed style, different materials, different colors, different finishes, repainted, redecorated';
 
@@ -5217,7 +5551,7 @@ function generatePromptsWithItems(basePrompt, style) {
             // doing nothing on a first visit until the visitor found the grid.
             // NOTE: no room-kind words (bedroom, office, …) in this text;
             // mapPromptToProplabsRoom reads the prompt for them.
-            result.positivePrompt = `Edit the image: furnish this empty room so it looks complete and lived-in. Choose a sensible set of furniture and decor for the room's size and layout, and place it naturally. Do not change anything else. Keep every wall, the floor, the ceiling, the windows, the doors, the lighting, the wall colors, the floor color, the materials, and the camera perspective exactly as they appear in the original image.${styleClause}`;
+            result.positivePrompt = `${FURNISH_EMPTY_ROOM_PROMPT}${styleClause}`;
             result.negativePrompt = `${baseNegativePrompt}, modified walls, modified floor, modified ceiling, modified windows, modified doors, changed perspective, architectural change, structural change, different room, empty room without furniture`;
         } else {
             const selectedItems = roomItems.filter(item => selectedRoomItems.has(item.id));
@@ -5615,49 +5949,7 @@ function mapPromptToProplabsRoom(prompt) {
     return 'Living Room';
 }
 
-// Map free-form prompt text to proplabs/virtual-staging's `furniture_style`
-// enum. Anything unrecognised falls through to the model's default.
-function mapPromptToProplabsStyle(prompt) {
-    const text = (prompt || '').toLowerCase();
-    // Order matters — longer/more-specific names first.
-    if (/mid-?century/.test(text)) return 'Mid-Century Modern';
-    if (/scandinavian oasis/.test(text)) return 'Scandinavian Oasis';
-    if (/scandinavian/.test(text)) return 'Scandinavian';
-    if (/transitional luxury/.test(text)) return 'Transitional Luxury';
-    if (/transitional/.test(text)) return 'Transitional';
-    if (/modern organic/.test(text)) return 'Modern Organic';
-    if (/b&w modern|black and white modern/.test(text)) return 'B&W Modern';
-    if (/nyc modern|new york modern/.test(text)) return 'NYC Modern';
-    if (/farmhouse hacienda/.test(text)) return 'Farmhouse Hacienda';
-    if (/farmhouse/.test(text)) return 'Farmhouse';
-    if (/metro industrial/.test(text)) return 'Metro Industrial';
-    if (/urban industrial|industrial/.test(text)) return 'Urban Industrial';
-    if (/coastal|beach/.test(text)) return 'Coastal';
-    if (/traditional/.test(text)) return 'Traditional';
-    if (/rustic/.test(text)) return 'Rustic';
-    if (/modern/.test(text)) return 'Modern';
-    return 'Default (AI decides)';
-}
-
-const PROPLABS_STYLE_FALLBACK = 'Default (AI decides)';
-
-// Does proplabs/virtual-staging's `furniture_style` enum have a faithful slot
-// for this style? Its vocabulary doesn't line up with ours: Bohemian and Art
-// Deco have no equivalent at all, Japandi collapses onto "Scandinavian", and
-// Minimalist lands on "Modern" because its prompt text contains the word.
-// Sending those through the enum silently generates a *different* style than
-// the one the user tapped, so they route to the prompt-capable model instead.
-function proplabsCanExpressStyle(styleObj) {
-    if (!styleObj) return true; // no style picked → nothing to lose
-    const mapped = mapPromptToProplabsStyle(styleObj.promptText);
-    if (mapped === PROPLABS_STYLE_FALLBACK) return false;
-    // The enum name must actually contain the style we showed the user —
-    // "Mid-Century" → "Mid-Century Modern" is faithful, "Japandi" →
-    // "Scandinavian" is not.
-    const ours = styleObj.name.toLowerCase().replace(/[^a-z]/g, '');
-    const theirs = mapped.toLowerCase().replace(/[^a-z]/g, '');
-    return theirs.includes(ours);
-}
+// mapPromptToProplabsStyle and proplabsCanExpressStyle: src/styleCatalog.js.
 
 /**
  * Decide whether a free (non-premium) run can use proplabs/virtual-staging.
@@ -5666,13 +5958,17 @@ function proplabsCanExpressStyle(styleObj) {
  * `furniture_style` enum (see the inputData branch in
  * generateImageWithControlNet). Everything else the user told us is dropped on
  * the floor: selected items have no field at all, refinement text has nowhere
- * to go, and several styles have no faithful enum value.
+ * to go, a color palette has no field either, and most styles have no
+ * faithful enum value.
  *
  * Returns the reason to route elsewhere, or null to keep proplabs.
  */
-function freeRouteAwayFromProplabs({ styleObj, itemCount, refinementText, addToFurnished = false }) {
+function freeRouteAwayFromProplabs({ styleObj, itemCount, refinementText, addToFurnished = false, palette = false, reference = false }) {
     if (refinementText) return 'refinement';
+    // A second image to read: only the instruction models take one.
+    if (reference) return 'reference';
     if (itemCount > 0) return 'items';
+    if (palette) return 'palette';
     // "Add to it" on a furnished room is an instruction (keep what's there,
     // add a little). The staging model can't be told that — it would restage.
     if (addToFurnished) return 'add-to-furnished';
@@ -5900,32 +6196,35 @@ window.__decoraitGenerateRoomRender = async function (guideBase64, opts = {}) {
     return result.imageUrl;
 };
 
-// Helper: Upscale image using Replicate (optional)
+// Upscale (the HD button on a result). Pinned to a version: it isn't an
+// "official" Replicate model, so the bare name isn't accepted. Must match
+// UPSCALE_MODEL in server.js, which also caps the factor at 2.
+const UPSCALE_MODEL_VERSION =
+    'nightmareai/real-esrgan:b3ef194191d13140337468c916c2c5b96dd0cb06dffc032a022a31807f6a5ea8';
+
+/** Upscale an image 2x. Returns the upscaled image's URL. */
 async function upscaleImageWithReplicate(imageUrl) {
-    const UPSCALE_MODEL_VERSION = "nightmareai/real-esrgan";
-    const response = await fetch(REPLICATE_API_URL, {
+    const response = await fetchWithRetry(REPLICATE_API_URL, {
         method: 'POST',
         headers: {
-            'Content-Type': 'application/json'
+            'Content-Type': 'application/json',
+            ...(currentSession ? { Authorization: `Bearer ${currentSession.access_token}` } : {}),
         },
-        body: JSON.stringify({
-            version: UPSCALE_MODEL_VERSION,
-            input: {
-                image: imageUrl
-            }
-        })
-    });
+        body: JSON.stringify({ version: UPSCALE_MODEL_VERSION, input: { image: imageUrl, scale: 2 } }),
+    }, 2, 2000);
     if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
-        throw new Error(`Upscale failed: ${errorData.detail || response.status}`);
+        const err = new Error(`Upscale failed: ${errorData.error || errorData.detail || response.status}`);
+        err.status = response.status;
+        throw err;
     }
     const prediction = await response.json();
-    if (!prediction.urls || !prediction.urls.get) {
-        throw new Error('Replicate did not return a polling URL for upscaling.');
-    }
-    // Poll for completion
-    const result = await pollReplicatePrediction(prediction.urls.get);
-    return result.imageUrl; // URL to upscaled image
+    if (!prediction.urls?.get) throw new Error('Replicate did not return a polling URL for upscaling.');
+    // Never saved server-side: an upscale replaces a version on screen only.
+    const result = await pollReplicatePrediction(prediction.urls.get, null);
+    const out = Array.isArray(result.imageUrls) ? result.imageUrls[0] : result.imageUrls;
+    if (!out) throw new Error('The upscale returned no image.');
+    return out;
 }
 
 // New function using Replicate API
@@ -5985,7 +6284,7 @@ async function generateDesigns(options = {}) {
     // it…) is another take of that edit on the same area — its mask went
     // with the old card, but the design kept the region.
     const priorRegionDesign = generatedDesigns?.[0];
-    const repeatRegion = !options.regionRemove && !fengShuiApply && !quickEditApply
+    const repeatRegion = !options.regionRemove && !fengShuiApply && !quickEditApply && !options.variationOf
         && resultsSection && !resultsSection.classList.contains('hidden')
         && priorRegionDesign && !priorRegionDesign.loading && priorRegionDesign.region
         && !refinementInput?.value?.trim()
@@ -6086,10 +6385,14 @@ async function generateDesigns(options = {}) {
     // for targeted edits ("make the walls blue") where proplabs — which has no
     // free-form prompt — would ignore the instruction and just re-stage furniture.
     let nanoEditPrompt = null;
-    // Why we left proplabs: 'quick-edit' | 'refinement' | 'items' | 'style' |
-    // 'feng-shui'. Drives the saved design's sourceType and the console trace;
+    // Why we left proplabs: 'quick-edit' | 'refinement' | 'reference' |
+    // 'items' | 'palette' | 'add-to-furnished' | 'style' | 'feng-shui'. Drives the saved design's sourceType and the console trace;
     // null means the run stayed on the default staging model.
     let nanoRouteReason = null;
+    // "Your photo": the reference sent as the second image, when the prompt
+    // asks for its look. A take or a plain regenerate uses the one that made
+    // the version, which may not be the photo on the Style tile now.
+    let runReference = null;
 
     if (regionRemoveApply) {
         basePrompt = '';
@@ -6144,7 +6447,7 @@ async function generateDesigns(options = {}) {
         }
 
         basePrompt = aiPrompts[currentRoomType];
-        const styleObj = selectedDesignStyle ? interiorDesignStyles.find(s => s.id === selectedDesignStyle) : null;
+        const styleObj = currentStyleObj();
         style = styleObj ? styleObj.promptText : '';
         description = designDescriptions[currentRoomType][0]; // Use first description
         prompts = generatePromptsWithItems(basePrompt, style);
@@ -6163,7 +6466,16 @@ async function generateDesigns(options = {}) {
             return;
         }
 
-        if (isResultsRegenerate) {
+        if (isResultsRegenerate && options.variationOf) {
+            // Another take of the version on screen: what made it, again
+            // (src/variations.js). Its starting image is set further down.
+            const made = options.variationOf.meta;
+            fullPrompt = made.prompt;
+            runReference = made.variation.reference || null;
+            negativePrompt = made.variation.negativePrompt || prompts.negativePrompt;
+            nanoRouteReason = made.variation.route || null;
+            if (nanoRouteReason) nanoEditPrompt = fullPrompt;
+        } else if (isResultsRegenerate) {
             negativePrompt = priorDesign.negativePrompt || prompts.negativePrompt;
             if (refinementText) {
                 // A refine edits the CURRENT image, which already carries every
@@ -6187,11 +6499,14 @@ async function generateDesigns(options = {}) {
                 // again. Re-check the route so a plain "Regenerate" doesn't
                 // downgrade to the enum model when items or style need more.
                 fullPrompt = priorDesign.prompt || prompts.positivePrompt;
+                runReference = priorDesign.referencePhoto || null;
                 nanoRouteReason = freeRouteAwayFromProplabs({
                     styleObj,
                     itemCount: selectedRoomItems.size,
                     refinementText: '',
                     addToFurnished: isAddToFurnishedRun(),
+                    palette: hasPaletteClause(fullPrompt),
+                    reference: hasReferenceStyle(fullPrompt),
                 });
                 if (nanoRouteReason) nanoEditPrompt = fullPrompt;
             }
@@ -6200,18 +6515,29 @@ async function generateDesigns(options = {}) {
                 ? buildRefinementPrompt(prompts.positivePrompt, refinementText)
                 : prompts.positivePrompt;
             // First run from the configure screen. proplabs/virtual-staging
-            // drops selected items entirely and mistranslates four of our ten
-            // styles, so route to the prompt-capable model whenever there is
-            // anything for it to lose. A bare restyle with a cleanly-mapping
+            // drops selected items and colors entirely and can't draw most of
+            // our styles, so route to the prompt-capable model whenever there
+            // is anything for it to lose. A bare restyle with a cleanly-mapping
             // style stays on proplabs, which is purpose-built for staging.
             nanoRouteReason = freeRouteAwayFromProplabs({
                 styleObj,
                 itemCount: selectedRoomItems.size,
                 refinementText,
                 addToFurnished: isAddToFurnishedRun(),
+                palette: hasPaletteClause(fullPrompt),
+                reference: hasReferenceStyle(fullPrompt),
             });
             if (nanoRouteReason) nanoEditPrompt = fullPrompt;
             negativePrompt = prompts.negativePrompt;
+        }
+    }
+
+    if (hasReferenceStyle(nanoEditPrompt || fullPrompt)) {
+        runReference = runReference || referencePhoto;
+        if (!runReference) {
+            // Only after a refresh: the photo isn't kept on the device.
+            showAlertDialog('Choose your photo again under Style to match its look.');
+            return;
         }
     }
 
@@ -6266,11 +6592,19 @@ async function generateDesigns(options = {}) {
     // When regenerating from the results screen, chain off whichever history
     // entry the user has selected (defaults to the most recent generation).
     // On the first run, the strip is empty and we use the original upload.
+    // The version this run starts from, remembered on the result so it can be
+    // taken again. A take starts where the version it's a take of did.
+    const takeBase = options.variationOf ? variationBase(designHistory, options.variationOf) : null;
+    const runBase = takeBase
+        || (isCurrentlyOnResults ? getSelectedHistoryEntry() : designHistory.find((h) => h.isOriginal))
+        || null;
     const sourceImage = region
         ? region.source
         : specialApply
             ? options.imageSource
-            : (isCurrentlyOnResults ? getBaseImageForNextGeneration() : currentUploadedImage);
+            : takeBase
+                ? takeBase.imageUrl
+                : (isCurrentlyOnResults ? getBaseImageForNextGeneration() : currentUploadedImage);
 
     // Stash inputs on the design up front so the premium fallback handler
     // can reuse them even if the default chain throws before we'd normally
@@ -6280,6 +6614,7 @@ async function generateDesigns(options = {}) {
     initialDesign.region = region;
     initialDesign.nanoPrompt = nanoEditPrompt;
     initialDesign.route = nanoRouteReason;
+    initialDesign.referencePhoto = runReference;
 
     initialDesign.negativePrompt = negativePrompt;
 
@@ -6327,6 +6662,7 @@ async function generateDesigns(options = {}) {
         } else if (usePremium) {
             // Premium path — counts against quota. Endpoint reserves a slot.
             const premiumResult = await callPremiumImageEdit(regionEdit?.image || modelInputImage, fullPrompt, {
+                referenceImage: runReference,
                 sourceType: designSourceType,
                 metadata: { style, roomType: currentRoomType, masked: !!region, ...shopMetadata() },
                 // A masked run is composited client-side, so the server's
@@ -6343,6 +6679,7 @@ async function generateDesigns(options = {}) {
             // Used for Quick Edit and for refining a generated result with text.
             // Free to the user; never counts against quota.
             const nanoResult = await generateQuickEditWithNanoBanana(regionEdit?.image || modelInputImage, nanoEditPrompt, {
+                referenceImage: runReference,
                 skipSave: !!region,
                 regionPrompt: regionEdit?.prompt,
             });
@@ -6389,6 +6726,11 @@ async function generateDesigns(options = {}) {
                 sourceType: designSourceType,
                 metadata: { style, roomType: currentRoomType, ...shopMetadata() },
                 savedDesignId,
+                // Whole-image runs only: a region edit's mask isn't kept, and
+                // feng shui's prompt comes from its analysis.
+                variation: region || specialApply
+                    ? null
+                    : variationMeta({ base: runBase, route: nanoRouteReason, negativePrompt, reference: runReference }),
             });
         }
 
@@ -6637,7 +6979,7 @@ async function retryImageGeneration() {
 
         // Generate new prompts for retry
         const basePrompt = aiPrompts[currentRoomType];
-        const styleObj = selectedDesignStyle ? interiorDesignStyles.find(s => s.id === selectedDesignStyle) : null;
+        const styleObj = currentStyleObj();
         const style = styleObj ? styleObj.promptText : '';
         const prompts = generatePromptsWithItems(basePrompt, style);
 
@@ -6686,6 +7028,8 @@ async function retryImageGeneration() {
                 itemCount: selectedRoomItems.size,
                 refinementText: '',
                 addToFurnished: isAddToFurnishedRun(),
+                palette: hasPaletteClause(retryPrompt),
+                reference: hasReferenceStyle(retryPrompt),
             });
         // Retry on the model the failed run used. A typed instruction, a
         // region edit or an earlier instruction edit is free text that only
@@ -6700,6 +7044,7 @@ async function retryImageGeneration() {
 
         if (retryNanoPrompt) {
             const nanoResult = await generateQuickEditWithNanoBanana(retryEdit?.image || retryInput, retryNanoPrompt, {
+                referenceImage: design.referencePhoto || referencePhoto,
                 skipSave: !!design.region,
                 regionPrompt: retryEdit?.prompt,
             });
@@ -7013,6 +7358,8 @@ async function callPremiumImageEdit(sourceImage, prompt, saveOptions = {}) {
             },
             body: JSON.stringify({
                 imageBase64: imageInput,
+                // "Your photo", sent second (server.js appends both images).
+                ...(saveOptions.referenceImage && hasReferenceStyle(prompt) ? { referenceBase64: saveOptions.referenceImage } : {}),
                 ...(skipSave ? { skipSave: true } : {}),
                 prompt: apiPrompt,
                 savePrompt: prompt,
@@ -7264,6 +7611,7 @@ async function regenerateWithPremiumModel(designIndex) {
         // Upgrading a region edit keeps it a region edit.
         const { input, edit } = await regionModelInput(design, design.prompt);
         const premiumResult = await callPremiumImageEdit(edit?.image || input, design.prompt, {
+            referenceImage: design.referencePhoto || referencePhoto,
             sourceType: 'room-design',
             skipSave: !!design.region,
             regionPrompt: edit?.prompt,
@@ -7369,6 +7717,9 @@ function displayDesigns(designs) {
     // updateDesignCard (which sets `dataset.bound` to prevent duplicates).
     // Don't bind here — doing so would double-fire the handler on click,
     // triggering two billable premium generations per click.
+
+    // Hidden while a result loads; back once it's there.
+    updateUpscaleButton();
 }
 
 // ===== DESIGN HISTORY =====
@@ -7377,6 +7728,7 @@ function displayDesigns(designs) {
 function resetDesignHistory() {
     designHistory = [];
     selectedHistoryId = null;
+    historyExpanded = false;
     renderDesignHistory();
 }
 
@@ -7462,13 +7814,19 @@ function persistRedesignSession() {
  * This is what carries a visitor's first design across the signup email
  * round-trip, a Stripe checkout return, or a plain refresh.
  */
-async function restoreRedesignSession() {
-    // Only when the page opened on the redesign flow — a deep link to the
-    // floor plan, library or upgrade page should open that, not a result.
-    if (!['home', 'design', 'result'].includes(currentRoute().name)) return;
+async function restoreRedesignSession({ force = false } = {}) {
+    // On load, only a refresh of /design or /result, or a return trip (the
+    // sign-up email, a checkout) puts the session straight back. A plain visit
+    // to the home page gets the home page, with the session offered there; a
+    // deep link to the floor plan, library or upgrade page opens that.
+    if (!force && !shouldRestoreOnLoad(LANDING_URL.route, LANDING_URL)) {
+        if (currentRoute().name === 'home') offerResume();
+        return;
+    }
     const saved = await loadRedesignSession();
     // The visitor may have added a photo while the store was being read.
     if (!saved || currentUploadedImage) return;
+    hideResumeOffer();
 
     const checks = await Promise.all((saved.versions || []).map(v => imageStillLoads(v?.imageUrl)));
     const versions = (saved.versions || []).filter((_, i) => checks[i]);
@@ -7510,6 +7868,36 @@ async function restoreRedesignSession() {
     }
 }
 
+/**
+ * The home page with a session stored: "Continue your last design", with a
+ * thumbnail of the latest version (or the photo, if nothing was generated).
+ */
+async function offerResume() {
+    const btn = document.getElementById('upload-resume');
+    if (!btn) return;
+    const saved = await loadRedesignSession();
+    if (!saved || currentUploadedImage || !isHomeVisible()) return;
+    const latest = saved.versions?.[saved.versions.length - 1]?.imageUrl;
+    const thumb = document.getElementById('upload-resume-thumb');
+    if (thumb) thumb.src = latest && latest.startsWith('data:') ? latest : saved.original;
+    const count = saved.versions?.length || 0;
+    const meta = document.getElementById('upload-resume-meta');
+    if (meta) meta.textContent = count ? `${count} ${count === 1 ? 'version' : 'versions'}` : 'Not redesigned yet';
+    btn.hidden = false;
+    if (!btn.dataset.wired) {
+        btn.dataset.wired = 'true';
+        btn.addEventListener('click', () => {
+            track('session_resumed', { versions: count });
+            restoreRedesignSession({ force: true });
+        });
+    }
+}
+
+function hideResumeOffer() {
+    const btn = document.getElementById('upload-resume');
+    if (btn) btn.hidden = true;
+}
+
 // ── Shop this look (src/shop.js) ─────────────────────────────────────────────
 
 /**
@@ -7518,12 +7906,19 @@ async function restoreRedesignSession() {
  * list matches the version on screen, after a refresh or from the library.
  */
 function shopMetadata() {
-    const styleObj = selectedDesignStyle ? interiorDesignStyles.find(s => s.id === selectedDesignStyle) : null;
+    const styleObj = currentStyleObj();
     // "Keep what's there" rearranges the room; any picks left over aren't in it.
     const items = currentRoomType === 'furnished' && furnishedOption === 'keep-existing'
         ? []
         : roomItems.filter(item => selectedRoomItems.has(item.id)).map(item => item.id);
-    return { styleName: styleObj?.name || null, shop: { style: styleObj?.name || null, items } };
+    const palette = currentPalette();
+    return {
+        styleName: styleObj?.name || null,
+        // The colors asked for, if any (src/palettes.js): the library shows them.
+        palette: palette ? { id: palette.id, name: paletteSummary(palette), colors: palette.colors } : null,
+        // "Your photo" isn't a style a store can search for.
+        shop: { style: isReferenceStyle(styleObj) ? null : styleObj?.name || null, items },
+    };
 }
 
 /** The design whose list was last reported as shown, so it's counted once. */
@@ -7664,15 +8059,17 @@ function renderDesignHistory() {
         strip.innerHTML = '';
         updateRefinementBase();
         renderShopLook();
+        updateUpscaleButton();
         return;
     }
 
     container.classList.remove('hidden');
     const activeId = getSelectedHistoryEntry()?.id;
+    const folded = historyExpanded ? new Set() : foldedHistoryIds(designHistory, activeId);
 
     strip.innerHTML = designHistory.map(entry => `
         <button type="button"
-                class="design-history-thumb${entry.id === activeId ? ' active' : ''}"
+                class="design-history-thumb${entry.id === activeId ? ' active' : ''}${folded.has(entry.id) ? ' is-folded' : ''}"
                 data-history-id="${entry.id}"
                 role="listitem"
                 aria-pressed="${entry.id === activeId}"
@@ -7680,7 +8077,12 @@ function renderDesignHistory() {
             <img src="${entry.imageUrl}" alt="">
             <span class="design-history-thumb-label">${entry.label}</span>
         </button>
-    `).join('');
+    `).join('') + (folded.size || historyExpanded && designHistory.length > HISTORY_GRID_CELLS ? `
+        <button type="button" class="design-history-more" role="listitem" aria-expanded="${historyExpanded}">
+            ${historyExpanded
+                ? '<span class="design-history-more-label">Show fewer</span>'
+                : `<span class="design-history-more-count">+${folded.size}</span><span class="design-history-more-label">more</span>`}
+        </button>` : '');
     updateRefinementBase();
     renderShopLook();
 
@@ -7690,6 +8092,29 @@ function renderDesignHistory() {
             selectHistoryEntry(id);
         });
     });
+    revealActiveThumb(strip);
+    updateRefinementState();
+    updateUpscaleButton();
+    strip.querySelector('.design-history-more')?.addEventListener('click', () => {
+        historyExpanded = !historyExpanded;
+        renderDesignHistory();
+        // Keep focus on the toggle, which was redrawn.
+        strip.querySelector('.design-history-more')?.focus();
+    });
+}
+
+/**
+ * Where the versions are one sideways strip (phones), scroll it so the
+ * version on screen shows: the newest is at the far end, past the edge once
+ * there are a few.
+ */
+function revealActiveThumb(strip) {
+    const active = strip.querySelector('.design-history-thumb.active');
+    if (!active || strip.scrollWidth <= strip.clientWidth) return;
+    const s = strip.getBoundingClientRect();
+    const a = active.getBoundingClientRect();
+    if (a.left < s.left) strip.scrollLeft -= s.left - a.left + 4;
+    else if (a.right > s.right) strip.scrollLeft += a.right - s.right + 4;
 }
 
 /** User clicked a thumbnail: swap the visible design + remember as next base. */
@@ -7712,6 +8137,81 @@ function selectHistoryEntry(id) {
 
     renderDesignHistory();
     updateResultsFengShuiButtonState();
+}
+
+// ── Upscale: the version on screen in HD ────────────────────────────────────
+
+/**
+ * The HD button on the photo: Upscale for a generated version, HD (done) once
+ * it is, Upscaling… while it runs. Hidden on the original photo and while a
+ * result is loading.
+ */
+function updateUpscaleButton() {
+    if (!upscaleBtn) return;
+    const entry = getSelectedHistoryEntry();
+    const loading = !!generatedDesigns?.[0]?.loading;
+    const img = document.querySelector('.design-card .design-image.generated-image');
+    const size = img?.complete && img.naturalWidth ? { width: img.naturalWidth, height: img.naturalHeight } : {};
+    upscaleBtn.hidden = !entry || entry.isOriginal || loading || designHistory.length < 2;
+    if (upscaleBtn.hidden) return;
+    const busy = upscalingId === entry.id;
+    const done = !busy && isHd(entry, size);
+    upscaleBtn.dataset.state = busy ? 'busy' : done ? 'done' : 'idle';
+    upscaleBtn.disabled = busy || done || (!!upscalingId && !busy);
+    upscaleBtn.setAttribute('aria-busy', String(busy));
+    const label = upscaleBtn.querySelector('span');
+    if (label) label.textContent = busy ? 'Upscaling…' : done ? 'HD' : 'Upscale';
+    upscaleBtn.setAttribute('aria-label', busy
+        ? `Upscaling ${entry.label} to HD`
+        : done ? `${entry.label} is in HD` : `Upscale ${entry.label} to HD`);
+    upscaleBtn.title = done ? 'In HD: Save downloads it at full size' : busy ? '' : 'Sharpen this version to twice the size';
+}
+
+/** Upscale the version on screen 2x, in place: same version, sharper image. */
+async function upscaleSelectedVersion() {
+    const entry = getSelectedHistoryEntry();
+    if (!entry || entry.isOriginal || upscalingId || isHd(entry)) return;
+    // An account, not the pre-signup run: upscales aren't on the anonymous list.
+    if (!currentUser || !currentSession) {
+        setPendingGatedAction(() => upscaleSelectedVersion());
+        showAuthModal('signup');
+        return;
+    }
+    if (!requireEmailConfirmedForFeature('upscaling')) return;
+
+    upscalingId = entry.id;
+    updateUpscaleButton();
+    track('upscale_started', { version: entry.label });
+    const startedAt = Date.now();
+    try {
+        // A provider URL expires after an hour; the copy kept for this
+        // device's session doesn't.
+        const input = durableImageCache.get(entry.imageUrl) || entry.imageUrl;
+        const hdUrl = await upscaleImageWithReplicate(await toDataUri(input));
+        const wasLatest = designHistory[designHistory.length - 1]?.id === entry.id;
+        entry.imageUrl = hdUrl;
+        entry.meta = { ...(entry.meta || {}), hd: true };
+        if (wasLatest) {
+            lastGeneratedImageUrl = hdUrl;
+            if (generatedDesigns?.[0] && !generatedDesigns[0].loading) generatedDesigns[0].imageUrl = hdUrl;
+        }
+        if (getSelectedHistoryEntry()?.id === entry.id) {
+            const shown = document.querySelector('.design-card .design-image.generated-image');
+            if (shown) shown.src = hdUrl;
+        }
+        track('upscale_succeeded', { version: entry.label, duration_ms: Date.now() - startedAt });
+        showToastMessage(`${entry.label} is in HD now. Save downloads it at full size.`, 'success');
+        persistRedesignSession();
+    } catch (err) {
+        console.warn('Upscale failed:', err);
+        track('upscale_failed', { status: err?.status || 0 });
+        showToastMessage(err?.status === 429
+            ? 'Too many requests just now. Try again in a few minutes.'
+            : 'That version couldn’t be upscaled. Try again.', 'error');
+    } finally {
+        upscalingId = null;
+        renderDesignHistory();
+    }
 }
 
 function hideHintArrows(card) {
@@ -7772,8 +8272,22 @@ function goBackToPreview() {
 }
 
 function regenerateDesigns() {
-    // Simply call the generate designs function again
+    // Typed text is a change to the version on screen. With the box empty,
+    // the button is Another take of that version when it can be taken again.
+    const entry = takeableVersion();
+    if (entry) {
+        track('variation_started', { version: entry.label });
+        generateDesigns({ variationOf: entry });
+        return;
+    }
     generateDesigns();
+}
+
+/** The version on screen, if the box is empty and it can be taken again. */
+function takeableVersion() {
+    if (refinementInput?.value?.trim()) return null;
+    const entry = getSelectedHistoryEntry();
+    return variationBase(designHistory, entry) ? entry : null;
 }
 
 // ── Refinement: the next step after a result ─────────────────────────────────
@@ -7811,7 +8325,9 @@ function updateRefinementState() {
         button.setAttribute('aria-pressed', String(text.includes(button.dataset.idea || '\u0000')));
     }
     const label = regenerateBtn?.querySelector('span');
-    if (label) label.textContent = text.trim() ? 'Apply change' : 'New version';
+    if (label) {
+        label.textContent = text.trim() ? 'Apply change' : takeableVersion() ? 'Another take' : 'New version';
+    }
 }
 
 /**
@@ -7826,12 +8342,16 @@ function updateRefinementBase() {
     const show = !!(selected && latest && selected.id !== latest.id);
     note.hidden = !show;
     if (!show) return;
-    const text = note.querySelector('span');
+    const text = note.querySelector('.refinement-base-text');
     if (text) {
         text.textContent = selected.isOriginal
             ? 'Your next change starts again from your original photo.'
             : `Your next change builds on ${selected.label}, not the latest.`;
     }
+    // The pill phones show in the ideas row (styles.css); the sentence above
+    // stays for screen readers.
+    const short = note.querySelector('.refinement-base-short');
+    if (short) short.textContent = selected.isOriginal ? 'From original' : `From ${selected.label}`;
 }
 
 function initRefinement() {
@@ -8329,7 +8849,7 @@ async function generateEraseWithBria(region) {
 }
 
 /** Run a free Quick Edit through Nano Banana. Returns the result image URL. */
-async function generateQuickEditWithNanoBanana(sourceImage, prompt, { skipSave = false, regionPrompt: wrapRegion = null } = {}) {
+async function generateQuickEditWithNanoBanana(sourceImage, prompt, { skipSave = false, regionPrompt: wrapRegion = null, referenceImage = null } = {}) {
     const imageInput = await toDataUri(sourceImage);
     // A region run wraps the instruction so the model can find the target
     // (see regionModelInput).
@@ -8344,7 +8864,8 @@ async function generateQuickEditWithNanoBanana(sourceImage, prompt, { skipSave =
             version: NANO_BANANA_MODEL,
             input: {
                 prompt: sentPrompt,
-                image_input: [imageInput],
+                // The room, then "Your photo" when the prompt asks for its look.
+                image_input: runImages(imageInput, referenceImage, prompt),
                 output_format: 'png',
             },
         }),

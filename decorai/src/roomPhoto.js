@@ -62,8 +62,8 @@ async function decodeBlob(blob) {
     }
 }
 
-function drawToJpeg(source, width, height) {
-    const scale = Math.min(1, ROOM_PHOTO_MAX_EDGE / Math.max(width, height));
+function drawToJpeg(source, width, height, maxEdge = ROOM_PHOTO_MAX_EDGE) {
+    const scale = Math.min(1, maxEdge / Math.max(width, height));
     const w = Math.max(1, Math.round(width * scale));
     const h = Math.max(1, Math.round(height * scale));
     const canvas = document.createElement('canvas');
@@ -80,23 +80,25 @@ function drawToJpeg(source, width, height) {
 
 /**
  * Turn a File/Blob, or an already-drawn canvas/video frame, into a JPEG data
- * URL no larger than ROOM_PHOTO_MAX_EDGE on its long edge.
- * Rejects if the browser cannot decode the image.
+ * URL no larger than maxEdge (ROOM_PHOTO_MAX_EDGE unless given) on its long
+ * edge. Rejects if the browser cannot decode the image.
+ * @param {File|Blob|HTMLCanvasElement} input
+ * @param {{ maxEdge?: number }} [options]
  */
-export async function normalizeRoomPhoto(input) {
+export async function normalizeRoomPhoto(input, { maxEdge = ROOM_PHOTO_MAX_EDGE } = {}) {
     if (input instanceof HTMLCanvasElement) {
         if (!input.width || !input.height) throw new Error('Empty image');
-        return drawToJpeg(input, input.width, input.height);
+        return drawToJpeg(input, input.width, input.height, maxEdge);
     }
 
     const decoded = await decodeBlob(input);
     try {
         if (!decoded.width || !decoded.height) throw new Error('Empty image');
-        const withinEdge = Math.max(decoded.width, decoded.height) <= ROOM_PHOTO_MAX_EDGE;
+        const withinEdge = Math.max(decoded.width, decoded.height) <= maxEdge;
         if (withinEdge && input.size <= PASSTHROUGH_MAX_BYTES && PASSTHROUGH_TYPES.has(input.type)) {
             return await readAsDataUrl(input);
         }
-        return drawToJpeg(decoded.source, decoded.width, decoded.height);
+        return drawToJpeg(decoded.source, decoded.width, decoded.height, maxEdge);
     } finally {
         decoded.release();
     }

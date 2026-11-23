@@ -12,10 +12,18 @@ Three workspaces share one shell, plus a set of AI tools that cut across them.
 **Redesign** (`/`, `/design`, `/result`) — the core flow.
 Upload or photograph a room (or drop one anywhere on the home page), or start
 from one of three sample rooms (`public/samples/`, from the marketing site). Room type is **detected, not asked**. Pick one of
-ten styles (Minimalist, Scandinavian, Industrial, Bohemian, Mid-Century,
-Traditional, Coastal, Farmhouse, Art Deco, Japandi), optionally choose which
+34 styles (`src/styleCatalog.js`: eight popular ones up front, the rest under
+four headings behind "All styles"; each tile is a photo of the sample
+apartment furnished in that style with the app's own prompt, made once by
+`npm run thumbnails:styles -- --run` into `public/styles/`) or match a photo
+of a room you like ("Match a photo", `src/referenceStyle.js`: the photo is
+sent second, and the model is told to take its look, not its walls or layout),
+optionally a color palette for the
+furniture, fabrics and decor (`src/palettes.js`: a preset or up to three
+colors of your own; walls and floors keep theirs), optionally choose which
 items to include, and for a furnished room say whether to rearrange, add to, or
-start over. Generate, then compare against the original with a drag divider,
+start over. The free staging model draws only the styles it has a faithful
+name for, with no palette; anything else goes to the model that reads prompts. Generate, then compare against the original with a drag divider,
 refine in plain language, and keep every version in the history strip.
 
 **Quick Edit** is a focused mode of the configure view for targeted changes
@@ -275,8 +283,12 @@ Before opening the app to the public, complete this checklist:
    refusal and falls back, and the app works the same with the policy enforced.
 5. **Keep the Replicate model allowlist current.** The proxy only runs the models in
    `REPLICATE_ALLOWED_MODELS` (default list in `server.js`). If you add a model, add its
-   version string there or via the env var — otherwise a user could otherwise invoke
-   arbitrary, expensive Replicate models on your account.
+   version string there or via the env var — otherwise a user could invoke
+   arbitrary, expensive Replicate models on your account. If you set the env var,
+   it replaces the default list, so it must include the pinned upscaler,
+   `UPSCALE_MODEL` in `lib/upscale.js` (`nightmareai/real-esrgan:<version>`),
+   or the result's Upscale button fails. Upscales are capped at 2× and don't
+   use a free design.
 6. **Tune the rate limits** (`RATE_LIMIT_*` in `render.yaml`) to your expected traffic.
    They are in-memory per-instance — if you scale to multiple instances, move the
    counters to a shared store (e.g. Redis).
@@ -325,7 +337,7 @@ lives in `public/` and is copied verbatim to `dist/` by Vite:
 
 | File | Purpose |
 | --- | --- |
-| `manifest.webmanifest` | Name, colours, icons, and three shortcuts (`/`, `/plan`, `/library/designs`) |
+| `manifest.webmanifest` | Name, colors, icons, and three shortcuts (`/`, `/plan`, `/library/designs`) |
 | `icon.svg` | Scalable brand mark — the source the PNGs are rendered from |
 | `icon-192.png`, `icon-512.png` | Standard icons |
 | `icon-maskable-512.png` | Android adaptive icon; mark sits inside the centre-80% safe zone |
@@ -390,9 +402,9 @@ Three things to know before editing CSS:
 - **Dark mode is defined but deliberately not shipped** — the
   `prefers-color-scheme` block is commented out, with the reason stated inline.
 - The **editor canvases are neutral, not warm**, on purpose: a drawing is read
-  for accuracy. Canvas colours are `--canvas-*` tokens, resolved from JS via
+  for accuracy. Canvas colors are `--canvas-*` tokens, resolved from JS via
   `buildCanvasPalette()` because SVG presentation attributes can't take
-  `var()`. The furniture catalogue's material colours are content, not theme,
+  `var()`. The furniture catalogue's material colors are content, not theme,
   and stay literal.
 
 **Known rough edges.** `floorPlanEditor.js` (~9.5k lines), `main.js` (~6k) and

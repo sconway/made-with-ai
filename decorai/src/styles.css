@@ -1326,6 +1326,9 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
   }
 }
 
+/* The title and photo, as one column on a desktop only (below). */
+.results-stage { display: contents; }
+
 .results-display {
   position: relative;
   min-height: 320px;
@@ -1404,6 +1407,33 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
   -webkit-overflow-scrolling: touch;
   scrollbar-width: thin;
 }
+
+/* "+N more" / "Show fewer": only in the grid layouts beside the photo, where
+   older versions fold away (historyFold.js). The sideways strip shows all. */
+.design-history-more {
+  display: none;
+  flex: 0 0 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 44px;
+  padding: var(--space-2);
+  background: var(--surface);
+  border: 1.5px dashed var(--border-default);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-out), color var(--duration-fast) var(--ease-out);
+}
+.design-history-more:hover { border-color: var(--brand-500); color: var(--brand-600); }
+.design-history-more-count { font-size: var(--text-lg); font-weight: 600; line-height: 1; color: var(--text-primary); }
+.design-history-more-label { font-size: var(--text-xs); }
+
+/* No scrollbar while the box is empty: the placeholder can run a few pixels
+   past a short box, and a scrollbar for hint text is noise. */
+.refinement-textarea:placeholder-shown { overflow-y: hidden; }
 
 .design-history-thumb {
   position: relative;
@@ -1612,6 +1642,10 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
   color: var(--text-primary);
 }
 .refinement-base[hidden] { display: none; }
+/* Wraps the note and the ideas only so phones and iPad portrait can put them
+   in one row (the phone block below); everywhere else it isn't a box. */
+.refine-top { display: contents; }
+.refinement-base-short { display: none; }
 .refinement-base-latest {
   padding: 0;
   border: 0;
@@ -2230,14 +2264,9 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
   }
 
   .style-label {
-    height: 80px;
-    padding: 10px 6px;
+    min-height: 76px;
+    padding: 8px 6px;
     gap: 6px;
-  }
-
-  .style-thumbnail {
-    width: 28px;
-    height: 28px;
   }
 
   .style-name {
@@ -2830,7 +2859,7 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
               box-shadow var(--duration-base) var(--ease-out),
               transform var(--duration-fast) var(--ease-out);
   background: var(--surface);
-  height: 100px;
+  min-height: 84px;
   box-sizing: border-box;
   justify-content: center;
   box-shadow: var(--shadow-xs);
@@ -2866,26 +2895,8 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
   width: 16px;
   height: 16px;
   border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--surface);
   background: var(--brand-600) url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='var(--color-bg-primary)' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'><polyline points='3.5,8.5 6.5,11.5 12.5,5'/></svg>") center/10px no-repeat;
-}
-
-.style-thumbnail {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius-sm);
-  background: var(--gray-100);
-  color: var(--text-secondary);
-  flex-shrink: 0;
-  transition: background-color var(--duration-base) var(--ease-out),
-              color var(--duration-base) var(--ease-out);
-}
-
-.style-option input[type="radio"]:checked + .style-label .style-thumbnail {
-  background: var(--brand-600);
-  color: var(--text-on-brand);
 }
 
 .style-name {
@@ -2901,6 +2912,171 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
   font-weight: var(--weight-semibold);
 }
 
+/* A style or palette's colors (src/styleCatalog.js, src/palettes.js). */
+.style-swatches {
+  display: flex;
+  align-self: stretch;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  outline: 1px solid color-mix(in srgb, var(--color-text-primary) 10%, transparent);
+  outline-offset: -1px;
+}
+.style-swatches > span { flex: 1 1 0; }
+
+/* A style's tile: the sample room furnished in that style. */
+.style-label.style-label--photo {
+  justify-content: flex-start;
+  gap: var(--space-2);
+  min-height: 0;
+  padding: var(--space-1) var(--space-1) var(--space-2);
+}
+.style-photo {
+  display: block;
+  align-self: stretch;
+  aspect-ratio: 4 / 3;
+  border-radius: calc(var(--radius-md) - 4px);
+  overflow: hidden;
+  background: var(--gray-100);
+}
+.style-photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+#style-options .style-options-grid {
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+}
+
+/* "Match a photo" (src/referenceStyle.js): before a photo is picked, a
+   button in the same frame as the styles, dashed to read as "add". */
+.style-reference-add {
+  width: 100%;
+  border-style: dashed;
+  font: inherit;
+  color: inherit;
+  text-align: center;
+}
+.style-photo--empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--brand-700);
+  background: var(--brand-50);
+}
+.style-reference-add:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+.reference-photo-problem {
+  margin: var(--space-2) 0 0;
+  color: var(--color-status-error);
+  font-size: var(--text-sm);
+}
+.reference-photo-problem[hidden] { display: none; }
+
+/* All styles: one grid per heading. */
+.style-group-title {
+  margin: var(--space-4) 0 var(--space-2);
+  color: var(--color-text-secondary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.style-group-title:first-child { margin-top: 0; }
+#style-options .style-options-grid { max-width: none; margin: 0; }
+
+.style-more-btn {
+  display: block;
+  min-height: 44px;
+  margin: var(--space-2) auto 0;
+  padding: var(--space-2) var(--space-4);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--brand-700);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+}
+.style-more-btn:hover { background: var(--brand-50); }
+.style-more-btn:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+
+/* Colors: the same tiles as the styles. */
+.palette-options-grid { max-width: none; margin: 0; }
+
+.custom-palette {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.custom-palette[hidden] { display: none; }
+.custom-palette-list {
+  display: contents;
+  list-style: none;
+}
+.custom-palette-color {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: var(--space-1);
+  border: 1.5px solid var(--border-subtle);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+}
+.custom-palette-input {
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+.custom-palette-input::-webkit-color-swatch-wrapper { padding: 0; }
+.custom-palette-input::-webkit-color-swatch {
+  border: 1px solid color-mix(in srgb, var(--color-text-primary) 15%, transparent);
+  border-radius: 50%;
+}
+.custom-palette-input::-moz-color-swatch {
+  border: 1px solid color-mix(in srgb, var(--color-text-primary) 15%, transparent);
+  border-radius: 50%;
+}
+.custom-palette-input:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+.custom-palette-name {
+  padding-right: var(--space-2);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+.custom-palette-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  margin-left: calc(-1 * var(--space-2));
+  border: 0;
+  border-radius: 50%;
+  background: none;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.custom-palette-remove:hover { background: var(--gray-100); color: var(--color-text-primary); }
+.custom-palette-remove:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+.custom-palette-remove svg { width: 16px; height: 16px; }
+.custom-palette-add {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 44px;
+}
+.custom-palette-add[hidden] { display: none; }
+.custom-palette-add svg { width: 16px; height: 16px; }
+
 @media (max-width: 480px) {
   .style-options-grid {
     grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
@@ -2908,13 +3084,8 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
   }
 
   .style-label {
-    padding: 12px 8px;
-    height: 80px;
-  }
-
-  .style-thumbnail {
-    width: 30px;
-    height: 30px;
+    padding: 8px 6px;
+    min-height: 76px;
   }
 
   .style-name {
@@ -8928,6 +9099,39 @@ body.woodworking-active .feedback-fab {
   .upload-drop-hint { display: none; }
 }
 
+/* "Continue your last design": a design in progress on this device. */
+.upload-resume:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  max-width: 22rem;
+  margin: var(--space-4) auto 0;
+  padding: var(--space-2);
+  padding-right: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--duration-base) var(--ease-out);
+}
+.upload-resume:hover { border-color: var(--border-strong); }
+.upload-resume img {
+  flex: none;
+  width: 64px;
+  height: 48px;
+  object-fit: cover;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+.upload-resume-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.upload-resume-title { font-size: var(--text-sm); font-weight: var(--weight-semibold); }
+.upload-resume-meta { font-size: var(--text-xs); color: var(--text-secondary); }
+.upload-resume > svg { flex: none; width: 18px; height: 18px; color: var(--text-secondary); }
+
 /* A file that isn't a photo, or a camera that won't open. */
 .upload-problem:not([hidden]) {
   display: flex;
@@ -9201,7 +9405,8 @@ body.woodworking-active .feedback-fab {
   .upload-content h2 { font-size: var(--font-size-4xl); }
   .upload-promise { margin: 0; }
   .upload-actions { justify-content: flex-start; margin-left: 0; }
-  .upload-problem:not([hidden]) { margin-left: 0; }
+  .upload-problem:not([hidden]),
+  .upload-resume:not([hidden]) { margin-left: 0; }
   .upload-samples { align-self: end; }
   .upload-proof { align-self: center; }
   /* The after takes most of the width: it's the point. */
@@ -9441,9 +9646,13 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
      share the row (title over Back/Save, history beside the tools). */
   #results-section {
     display: grid;
-    grid-template-columns: minmax(0, 1fr);
+    /* History and tools are columns of their own: sharing one cell, the
+       strip was given a guessed width (100% - 13rem) and ran under the tools
+       once they grew to 44px targets. */
+    grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: auto minmax(0, 1fr) auto auto;
-    grid-template-areas: "bar" "image" "tools" "composer";
+    grid-template-areas: "bar bar" "image image" "history tools" "composer composer";
+    column-gap: var(--space-2);
     box-sizing: border-box;
     height: calc(100dvh - var(--re-top, 72px));
     margin-top: 0;
@@ -9535,10 +9744,10 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   /* History and tools share one row under the image: history on the left,
      scrolling sideways if there are many versions; tools on the right. */
   #results-section .design-history {
-    grid-area: tools;
-    justify-self: start;
+    grid-area: history;
+    justify-self: stretch;
     align-self: center;
-    max-width: calc(100% - 13rem);
+    min-width: 0;
     margin: var(--space-2) 0 0;
   }
   #results-section .design-history-label { display: none; }
@@ -9564,6 +9773,10 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   }
   #results-section .feng-shui-action-btn { width: 40px; padding: 0; }
   #results-section .feng-shui-action-btn span { display: none; }
+  /* "Edit one thing" reads "Edit", leaving the versions room for three or
+     four thumbnails. (The full name stays for screen readers.) */
+  #results-section .region-select-btn span { font-size: 0; }
+  #results-section .region-select-btn span::after { content: 'Edit'; font-size: var(--text-sm); }
 
   /* The refine box, as a composer: text on top, Premium and Regenerate below. */
   #results-section .refinement-area {
@@ -9577,21 +9790,8 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
     box-shadow: var(--shadow-sm);
   }
   #results-section .refinement-header { display: none; }
-  #results-section .refine-ideas {
-    flex: 1 1 100%;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    margin: 0 calc(-1 * var(--space-3));
-    padding: 0 var(--space-3);
-    scrollbar-width: none;
-  }
-  #results-section .refine-ideas::-webkit-scrollbar { display: none; }
-  #results-section .refinement-base {
-    flex: 1 1 100%;
-    margin: 0;
-    padding: var(--space-1) var(--space-2);
-    font-size: var(--text-xs);
-  }
+  /* Full width plus the box's padding, which its negative margins reach into. */
+  #results-section .refine-top { flex: 1 1 calc(100% + 2 * var(--space-3)); }
   #results-section .refinement-textarea {
     flex: 1 1 100%;
     width: 100%;
@@ -9761,7 +9961,9 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
     #results-section {
       --re-fit: landscape;
       grid-template-columns: minmax(0, 1fr) var(--re-panel-w, 320px);
-      grid-template-rows: auto auto auto auto minmax(0, 1fr);
+      /* The refine box takes the spare height, but never less than its
+         content: squeezed, it clipped and scrolled inside itself. */
+      grid-template-rows: auto auto auto auto minmax(min-content, 1fr);
       grid-template-areas:
         "image bar"
         "image hint"
@@ -9780,13 +9982,17 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
     /* In the panel, the subtitle stays small enough not to crowd it. */
     #results-section:not(.re-header-top) .results-header-hint { font-size: var(--text-sm); }
     #results-section .refinement-area { display: flex; flex-direction: column; min-height: 0; }
-    /* History as a grid of labelled thumbnails, scrolling if there are many. */
+    /* History as a grid of labelled thumbnails: two rows, the rest behind
+       "+N more" (historyFold.js) rather than a scrollbar of its own. */
     #results-section .design-history-strip {
       flex-wrap: wrap;
-      max-height: 11.5rem;
-      overflow-x: hidden;
-      overflow-y: auto;
+      overflow: visible;
     }
+    #results-section .design-history-thumb.is-folded { display: none; }
+    #results-section .design-history-more { display: flex; width: calc((100% - 2 * var(--space-2)) / 3); }
+    /* Ideas are one sideways row here too, as on a phone: wrapped, they took
+       three rows of 44px chips and pushed the refine box off the screen.
+       (The block after this one, with the "builds on" pill.) */
     #results-section .design-history-thumb { width: calc((100% - 2 * var(--space-2)) / 3); }
     #results-section .results-header-actions { flex-direction: column; align-items: stretch; gap: var(--space-2); }
     #results-section .results-header-actions > .secondary-btn { width: 100%; }
@@ -9825,21 +10031,147 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
     #results-section .refinement-area {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
-      grid-template-rows: auto auto minmax(0, 1fr) auto;
-      grid-template-areas: "base base" "ideas ideas" "text premium" "text button";
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      grid-template-areas: "ideas ideas" "text premium" "text button";
       align-items: center;
       gap: var(--space-2) var(--space-3);
       padding: var(--space-3);
     }
     #results-section .refinement-header { display: none; }
-    #results-section .refinement-base { grid-area: base; margin: 0; }
-    #results-section .refine-ideas { grid-area: ideas; padding: 0; }
+    #results-section .refine-top { grid-area: ideas; }
     #results-section .refinement-textarea { grid-area: text; width: 100%; height: 5.5rem; min-height: 0; margin: 0; }
     /* With spare room, the text box fills the taller refine box. */
     #results-section.re-roomy .refinement-textarea { height: 100%; min-height: 5.5rem; }
     #results-section .refinement-area .model-pref-row { align-self: start; }
     #results-section .refinement-area .model-pref-row { grid-area: premium; padding: 0; }
     #results-section .refinement-footer { grid-area: button; padding: 0; }
+  }
+}
+
+/* ── Upscale: a pill on the photo, top right ───────────────────────────────
+   Over the image on every layout, so it costs no row: Upscale, then
+   Upscaling… while it runs, then a quiet HD badge. */
+.results-upscale-btn {
+  position: absolute;
+  top: var(--space-3);
+  right: var(--space-3);
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--color-text-inverse) 25%, transparent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--color-text-primary) 72%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: var(--color-text-inverse);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+.results-upscale-btn[hidden] { display: none; }
+.results-upscale-btn svg { width: 16px; height: 16px; }
+.results-upscale-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--color-text-primary) 88%, transparent); }
+.results-upscale-btn:focus-visible { outline: 2px solid var(--brand-500); outline-offset: 2px; }
+.results-upscale-btn[data-state="busy"] { cursor: progress; }
+.results-upscale-btn[data-state="busy"] svg { animation: upscale-pulse 1.2s var(--ease-out) infinite; }
+.results-upscale-btn[data-state="done"] {
+  cursor: default;
+  background: color-mix(in srgb, var(--color-text-primary) 55%, transparent);
+  letter-spacing: 0.04em;
+}
+.results-upscale-btn[data-state="done"] svg { display: none; }
+@keyframes upscale-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) {
+  .results-upscale-btn[data-state="busy"] svg { animation: none; }
+}
+/* Not while painting a region: the brush needs the whole photo. */
+#results-section.is-region-editing .results-upscale-btn { display: none; }
+@media (pointer: coarse) {
+  .results-upscale-btn { min-height: var(--tap-target-min, 2.75rem); }
+}
+
+/* While fitResultsPhoto measures (main.js): no transitions, so what it
+   measures is the layout it just set, not the one before. Images keep theirs
+   (the generated image fades in). */
+#results-section.re-fitting,
+#results-section.re-fitting *:not(img) {
+  transition: none !important;
+}
+
+/* ── Phones and iPads: which version the next change builds on ─────────────
+   The photo takes the height the controls leave. The note ("Your next change
+   builds on v1, not the latest") was a row of its own, so picking an older
+   version shrank the photo by ~60px and the latest grew it back. Now it's a
+   short pill at the start of the ideas row, which scrolls sideways past it:
+   no row appears, and the photo keeps its size. */
+@media (max-width: 1180px), (max-width: 1376px) and (pointer: coarse) {
+  /* The row runs to the refine box's edges, so ideas scroll out of sight
+     at the border rather than 12px inside it. */
+  #results-section .refine-top {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    min-width: 0;
+    margin-inline: calc(-1 * var(--space-3));
+    padding-left: var(--space-3);
+  }
+  #results-section .refine-top:has(> .refinement-base:not([hidden])) { padding-left: var(--space-3); }
+  #results-section .refine-top:has(> .refinement-base[hidden]) { padding-left: 0; }
+  #results-section .refine-ideas {
+    flex: 1 1 0;
+    min-width: 0;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 0 var(--space-3);
+    scrollbar-width: none;
+  }
+  #results-section .refine-top:has(> .refinement-base:not([hidden])) .refine-ideas { padding-left: 0; }
+  #results-section .refine-ideas::-webkit-scrollbar { display: none; }
+  #results-section .refine-idea { flex: 0 0 auto; }
+  #results-section .refinement-base {
+    flex: none;
+    flex-wrap: nowrap;
+    gap: var(--space-1);
+    margin: 0;
+    padding: 0 0 0 var(--space-3);
+    border-radius: var(--radius-pill);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+  #results-section .refinement-base-short { display: inline; font-weight: var(--weight-medium); }
+  #results-section .refinement-base-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  #results-section .refinement-base-latest {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--tap-target-min, 2.75rem);
+    padding: 0 var(--space-3);
+    font-size: 0;
+  }
+  #results-section .refinement-base-latest::after { content: 'Use latest'; font-size: var(--text-sm); }
+
+  /* iPad landscape: the panel's refine box has no padding of its own; its
+     rows carry a 16px gutter, so this row starts there too. */
+  @media (min-width: 768px) and (orientation: landscape) {
+    #results-section .refine-top {
+      margin: 0 0 var(--space-3);
+      padding-left: var(--space-4);
+    }
+    #results-section .refine-top:has(> .refinement-base[hidden]) { padding-left: 0; }
+    #results-section .refine-ideas { padding: 0 var(--space-4); }
+    #results-section .refine-top:has(> .refinement-base:not([hidden])) .refine-ideas { padding-left: 0; }
   }
 }
 
@@ -10590,29 +10922,44 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   #results-section {
     display: grid;
     grid-template-columns: minmax(0, 1fr) 380px;
-    grid-template-rows: auto auto auto auto auto 1fr;
+    /* The last row takes any height the photo has beyond the panel. It is
+       Shop this look's (the panel's last item), not an empty row of its
+       own, whose gap was 16px of blank page. */
+    grid-template-rows: auto auto auto 1fr;
     grid-template-areas:
-      "header header"
-      "image  history"
-      "image  composer"
-      "image  actions"
-      "image  shop"
-      "image  .";
+      "stage history"
+      "stage composer"
+      "stage actions"
+      "stage shop";
     gap: var(--space-4) var(--space-8);
     align-items: start;
   }
+  /* The title and photo stay still while the panel scrolls: sticky at the
+     place they already sit (below the app header, main's padding and this
+     section's margin, 24 + 24), so they never move. Sticking any higher
+     let them scroll up 108px first. */
+  #results-section .results-stage {
+    grid-area: stage;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+    position: sticky;
+    top: calc(var(--header-height) + var(--space-6) + var(--space-6));
+    min-width: 0;
+  }
   #results-section .results-header {
-    grid-area: header;
     align-items: center;
     margin: 0;
     padding: 0;
   }
   #results-section .results-display {
-    grid-area: image;
-    position: sticky;
-    top: var(--space-6);
+    position: relative;
     min-width: 0;
-    height: min(calc(100dvh - 15rem), 780px);
+    /* The screen less what sits above and below the photo: the app header,
+       main's padding (24 + 32), this section's margin (24), the results
+       header (60) and a row gap (16). 15rem in all was 10px short, so the
+       page always scrolled a little. */
+    height: min(calc(100dvh - var(--header-height) - 9.75rem), 780px);
     min-height: 360px;
   }
   #results-section .design-carousel { display: block; height: 100%; padding: 0; overflow: hidden; }
@@ -10630,26 +10977,63 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   #results-section .image-loader { inset: 0; height: auto; min-height: 0; }
 
   #results-section .design-history { grid-area: history; min-width: 0; margin: 0; }
+  /* Two rows, the rest behind "+N more" (historyFold.js): the page is the
+     only thing that scrolls. */
   #results-section .design-history-strip {
     flex-wrap: wrap;
-    max-height: 15rem;
-    overflow-x: hidden;
-    overflow-y: auto;
+    overflow: visible;
   }
+  #results-section .design-history-thumb.is-folded { display: none; }
+  #results-section .design-history-more { display: flex; width: calc((100% - 2 * var(--space-2)) / 3); }
   #results-section .design-history-thumb { width: calc((100% - 2 * var(--space-2)) / 3); }
-  #results-section .design-history-thumb img { height: auto; aspect-ratio: 4 / 3; }
+  #results-section .design-history-thumb img { height: auto; aspect-ratio: 16 / 10; }
 
-  #results-section .refinement-area { grid-area: composer; margin: 0; box-shadow: var(--shadow-sm); }
-  #results-section .refinement-header { padding: var(--space-4) var(--space-4) var(--space-3); }
+  /* Clipped for its rounded corners with overflow: clip, not hidden: hidden
+     makes it a scroll container, whose minimum height counts as 0, so the
+     grid sized the last 1fr row as if this one were empty and the page got
+     260-380px of blank space below the photo. */
+  #results-section .refinement-area { grid-area: composer; margin: 0; box-shadow: var(--shadow-sm); overflow: clip; }
+  #results-section .refinement-header { padding: var(--space-3) var(--space-4) var(--space-2); }
   #results-section .refinement-hint { display: none; }
-  #results-section .refinement-textarea { min-height: 4.5rem; height: 4.5rem; resize: vertical; }
-  /* As on iPad, a locked premium switch opens the options when tapped, so
-     its explanation and sign-in note don't need the room. */
-  #results-section .refinement-area .model-pref-row { margin-bottom: var(--space-2); }
+  /* Grows with what's typed (where field-sizing is supported), up to a
+     limit, rather than scrolling inside a two-line box. */
+  #results-section .refinement-textarea {
+    min-height: 4.5rem;
+    height: auto;
+    max-height: 12rem;
+    field-sizing: content;
+    resize: vertical;
+  }
+  /* The premium switch beside New version, plain as on iPad: one row, not a
+     boxed row of its own above the button. A locked switch opens the
+     options when tapped, so its explanation and sign-in note don't need
+     the room. */
+  #results-section .refinement-area {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  #results-section .refinement-area > *,
+  #results-section .refine-top > * { grid-column: 1 / -1; }
+  #results-section .refinement-area > .model-pref-row {
+    grid-column: 1;
+    margin: 0 0 var(--space-4) var(--space-4);
+  }
+  #results-section .refinement-area > .refinement-footer {
+    grid-column: 2;
+    padding: 0 var(--space-4) var(--space-4) var(--space-3);
+  }
+  #results-section .refinement-area .model-pref-toggle {
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-1) 0;
+    background: none;
+    border: 0;
+  }
+  #results-section .refinement-area .model-pref-track { margin-top: 0; }
   #results-section .refinement-area .model-pref-hint,
   #results-section .refinement-area .model-pref-upsell { display: none; }
-  #results-section .refinement-footer { padding-top: 0; }
-  #results-section #regenerate-btn { flex: 1; justify-content: center; }
+  #results-section #regenerate-btn { justify-content: center; }
 
   #results-section .results-actions {
     grid-area: actions;
@@ -11328,6 +11712,9 @@ button.library-card:active {
   #results-section .shop-look {
     grid-area: shop;
     position: static;
+    /* The phone sheet's 1900 still applies to a grid item, static or not:
+       it showed through the Floor Plan editor (1000). */
+    z-index: auto;
     width: auto;
     max-height: none;
     overflow: visible;
@@ -11965,4 +12352,11 @@ header,
     max-height: 55vh;
   }
   .wizard-upload-actions { grid-template-columns: 1fr; }
+}
+
+/* Style photos need the width: two to a row on phones. */
+@media (max-width: 520px) {
+  .configure-section-body #style-options .style-options-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }

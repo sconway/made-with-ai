@@ -19,6 +19,12 @@ export async function auditPage(page, { scope = 'body' } = {}) {
     const problems = [];
 
     const parse = (c) => {
+      // color-mix() computes to color(srgb r g b / a), channels 0–1.
+      const s = c && c.match(/color\(srgb ([^)]+)\)/);
+      if (s) {
+        const [r, g, b, a = 1] = s[1].split(/[ /]+/).filter(Boolean).map(Number);
+        return { r: r * 255, g: g * 255, b: b * 255, a };
+      }
       const m = c && c.match(/rgba?\(([^)]+)\)/);
       if (!m) return null;
       const [r, g, b, a = 1] = m[1].split(/[ ,/]+/).filter(Boolean).map(Number);
