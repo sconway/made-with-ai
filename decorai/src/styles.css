@@ -7939,7 +7939,8 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 /* Toast notifications */
 .toast {
   position: fixed;
-  bottom: 24px;
+  /* Above a sheet docked at the bottom (the piece menu on phones). */
+  bottom: calc(24px + var(--docked-sheet-h, 0px));
   left: 50%;
   transform: translateX(-50%) translateY(20px);
   background: var(--color-text-primary);
@@ -12456,4 +12457,127 @@ header,
   background: var(--color-accent-primary-subtle);
   box-shadow: -0.5rem 0 0 var(--color-accent-primary-subtle), 0.5rem 0 0 var(--color-accent-primary-subtle);
   border-radius: var(--border-radius-sm);
+}
+
+/* A piece's menu (Shop, Swap, Remove, Keep), beside its marker; the same
+   card as the region menu, which a piece edit goes on to use. */
+.piece-menu {
+  position: absolute;
+  z-index: 1450;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  width: min(272px, calc(100vw - 2 * var(--space-4)));
+  padding: var(--space-2);
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  animation: region-menu-in var(--duration-fast, 150ms) var(--ease-out, ease-out);
+}
+.piece-menu[hidden] { display: none; }
+@media (prefers-reduced-motion: reduce) { .piece-menu { animation: none; } }
+.piece-menu-title {
+  margin: 0;
+  padding: var(--space-1) var(--space-3) var(--space-2);
+  border-bottom: 1px solid var(--color-border-subtle);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+}
+.piece-menu-actions { display: flex; flex-direction: column; gap: 2px; }
+.piece-menu-btn {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 40px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium, 500);
+  text-align: left;
+  cursor: pointer;
+}
+.piece-menu-btn:hover:not(:disabled),
+.piece-menu-btn[aria-expanded="true"] { background: var(--color-bg-tertiary); }
+.piece-menu-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.piece-menu-btn svg { width: 16px; height: 16px; flex: none; }
+.piece-menu-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-1) var(--space-1);
+  border-top: 1px solid var(--color-border-subtle);
+}
+.piece-menu-form[hidden] { display: none; }
+.piece-menu-label { font-size: var(--text-sm); color: var(--color-text-secondary); padding: 0 var(--space-2); }
+.piece-menu-ideas { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.piece-menu-ideas[hidden] { display: none; }
+.piece-menu-idea {
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-primary);
+  border-radius: 999px;
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: var(--text-xs, 0.75rem);
+  cursor: pointer;
+}
+.piece-menu-idea:hover:not(:disabled) { border-color: var(--color-accent-primary); }
+.piece-menu-idea:disabled { opacity: 0.5; cursor: not-allowed; }
+.piece-menu-row { display: flex; gap: var(--space-1); }
+.piece-menu-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-canvas);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-size: max(16px, 1rem);   /* ≥16px: stops iOS zooming on focus */
+}
+.piece-menu-input:focus { outline: none; border-color: var(--color-accent-primary); box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12); }
+.piece-menu-apply {
+  min-height: 38px;
+  padding: 0 var(--space-3);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: var(--color-accent-primary);
+  color: var(--color-text-on-brand, #fff);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-medium, 500);
+  cursor: pointer;
+}
+.piece-menu-apply:disabled { opacity: 0.5; cursor: not-allowed; }
+.piece-menu :focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: 1px; }
+
+/* Phones: a sheet at the bottom, like the region menu. */
+.piece-menu.is-docked {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: auto;
+  padding: var(--space-3) var(--space-4) max(var(--space-3), var(--safe-bottom, 0px));
+  border-width: 1px 0 0;
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+}
+.piece-menu.is-docked .piece-menu-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+@media (pointer: coarse) {
+  .piece-menu-btn,
+  .piece-menu-apply,
+  .piece-menu-input { min-height: var(--tap-target-min, 44px); }
+  .piece-menu-idea { min-height: var(--tap-target-min, 44px); }
 }

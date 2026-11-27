@@ -279,6 +279,16 @@ says "similar pieces, not the exact ones" (item 8). Events: `shop_pieces_found`,
 `shop_piece_marker`, and `shop_shown` gains `from_image`. Next: item 6 against
 one feed, using these descriptions as the query, if the clicks justify it.
 
+*Change this piece done 2026-11-27 (items 10 and 11 from a tap):* the model
+also returns each piece's box, and a marker opens Shop · Swap… · Remove ·
+Change the rest…. The box (grown a little) is painted into the region editor
+and the run goes the way "Edit one thing" does: Swap is a region change
+("Replace the cream boucle sofa with …", composited so only the changed
+object is kept), Remove is the eraser, and Change the rest is a keep run with
+the piece named (no exact paste-back, since a box holds wall and floor too).
+Event: `shop_piece_action`. A brush is still there for anything the model
+didn't list or boxed badly.
+
 Fixes 2.1. Opens the affiliate revenue line that makes the Phase-0 free tier
 affordable.
 

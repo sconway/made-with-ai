@@ -119,9 +119,11 @@ AI floor-plan import.
   what's in it (`POST /api/shop/pieces`, `src/shopPieces.js`; `gpt-4o-mini` at
   low detail by default, `SHOP_PIECES_MODEL` to change, limited per IP by
   `RATE_LIMIT_SHOP_PIECES_MAX_PER_IP`). Each piece gets a numbered row and a
-  matching marker on the picture's "after" side; picking a marker points to
-  its row. The answer is saved with the version, so each version is asked
-  about once. Until it comes, or without an OpenAI key, the list is the items
+  matching marker on the picture's "after" side. A marker opens the piece's
+  menu: Shop points to its row; Swap… (one-tap ideas, or your own words),
+  Remove and Change the rest… paint the piece's box into "Edit one thing"
+  and run the same region edit, with the piece already named. The answer is
+  saved with the version, so each version is asked about once. Until it comes, or without an OpenAI key, the list is the items
   picked, or a few pieces that carry the style. Either way the links are
   store searches for similar pieces, and the list says so. Retailers default to Amazon,
   Wayfair and Target (`SHOP_RETAILERS`). Affiliate IDs are optional settings:

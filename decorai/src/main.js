@@ -31,7 +31,7 @@ import {
     describeGate, formatPrice, saveUpgradeReturn, takeUpgradeReturn, DEFAULT_SUBSCRIPTION, DEFAULT_SAVED_DESIGNS,
 } from './upgrade.js';
 import { buildShopList, hasAffiliateLinks, shopHint } from './shop.js';
-import { buildPieceList, parsePieces, PIECES_HINT, imageContentRect, markerPosition } from './shopPieces.js';
+import { buildPieceList, parsePieces, PIECES_HINT, imageContentRect, markerPosition, pieceEditBox, boxStrokes, swapIdeas, swapInstruction } from './shopPieces.js';
 import { sheetContent, imagePdf } from './designSheet.js';
 import { drawDesignSheet } from './designSheetCanvas.js';
 import { loadImage } from './shareImage.js';
@@ -620,7 +620,9 @@ function suggestPremiumForEmptyRoom(design) {
 async function applyRegion(design, imageUrl) {
     const r = design?.region;
     if (!r || !imageUrl) return imageUrl;
-    if (r.mode === 'keep') return compositeMaskedResult(r.source, imageUrl, r.composite);
+    // A shop piece's keep has no exact mask (its box holds wall and floor
+    // too): the model, told what to keep by name, keeps it.
+    if (r.mode === 'keep') return r.composite ? compositeMaskedResult(r.source, imageUrl, r.composite) : imageUrl;
     if (r.mode === 'remove') {
         // The eraser returns a downscaled copy of the whole photo. Keep what it
         // erased (the object, plus the shadow it cast just past the strokes)
@@ -6360,7 +6362,9 @@ async function generateDesigns(options = {}) {
         // What the user painted — the anchor for "which change to keep".
         stroke: strokeMask,
         // "Keep this": the feathered inverse used to restore the kept area.
-        composite: !options.regionRemove && options.regionMode === 'keep'
+        // Not for a shop piece: its area is a box, and pasting the box back
+        // would keep the old wall and floor around the piece too.
+        composite: !options.regionRemove && options.regionMode === 'keep' && !options.regionTarget
             ? regionEditor.toCompositeMaskDataUrl('keep')
             : null,
         // "Remove this": what the eraser model gets (white = erase).
@@ -6369,6 +6373,8 @@ async function generateDesigns(options = {}) {
         // whatever history entry happens to be selected.
         source: regionEditor.sourceSrc,
     } : null);
+    // A shop piece is already named: no need to ask what the strokes are on.
+    if (region && !repeatRegion && options.regionTarget) region.targetLookup = Promise.resolve(options.regionTarget);
     if ((regionRemoveApply || options.regionScope) && !region) {
         showToastMessage('Brush over the item you want to edit first.', 'info');
         return;
@@ -8071,6 +8077,7 @@ function renderPieceMarkers() {
     const pieces = entry && !entry.isOriginal && appConfig?.shop?.enabled !== false ? entry.meta?.pieces : null;
     let layer = container.querySelector('.piece-markers');
     if (!img || !pieces?.length) {
+        if (layer) closePieceMenu();
         layer?.remove();
         return;
     }
@@ -8086,6 +8093,7 @@ function renderPieceMarkers() {
         container.appendChild(layer);
     }
     if (layer.dataset.for !== entry.id) {
+        closePieceMenu();
         layer.dataset.for = entry.id;
         layer.replaceChildren(...pieces.map((piece, i) => {
             const btn = document.createElement('button');
@@ -8093,10 +8101,13 @@ function renderPieceMarkers() {
             btn.className = 'piece-marker';
             btn.textContent = String(i + 1);
             btn.title = piece.description;
-            btn.setAttribute('aria-label', `Shop ${piece.description}`);
+            btn.setAttribute('aria-label', `${sentenceCase(piece.description)}: shop or change it`);
+            btn.setAttribute('aria-haspopup', 'dialog');
+            btn.setAttribute('aria-expanded', 'false');
+            btn.setAttribute('aria-controls', 'piece-menu');
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
-                showPieceRow(i + 1);
+                togglePieceMenu(i + 1, btn);
             });
             return btn;
         }));
@@ -8141,7 +8152,231 @@ function showPieceRow(n) {
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     row.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
     row.querySelector('a')?.focus({ preventScroll: true });
+}
+
+const sentenceCase = (s) => String(s || '').charAt(0).toUpperCase() + String(s || '').slice(1);
+
+// ── A piece's menu: Shop, Swap, Remove, Keep ────────────────────────────────
+
+let pieceMenu = null;
+/** Which piece the menu is open for: its number on the list. */
+let pieceMenuFor = null;
+
+function pieceAt(n) {
+    const entry = getSelectedHistoryEntry();
+    return entry && !entry.isOriginal ? entry.meta?.pieces?.[n - 1] || null : null;
+}
+
+function buildPieceMenu() {
+    const el = document.createElement('div');
+    el.className = 'piece-menu';
+    el.id = 'piece-menu';
+    el.hidden = true;
+    el.setAttribute('role', 'dialog');
+    el.setAttribute('aria-labelledby', 'piece-menu-title');
+    el.innerHTML = `
+        <p class="piece-menu-title" id="piece-menu-title"></p>
+        <div class="piece-menu-actions">
+            <button type="button" class="piece-menu-btn" data-act="shop"><i data-feather="shopping-bag"></i><span>Shop</span></button>
+            <button type="button" class="piece-menu-btn" data-act="swap" aria-expanded="false"><i data-feather="refresh-cw"></i><span>Swap…</span></button>
+            <button type="button" class="piece-menu-btn" data-act="remove"><i data-feather="trash-2"></i><span>Remove</span></button>
+            <button type="button" class="piece-menu-btn" data-act="keep" aria-expanded="false"><i data-feather="lock"></i><span>Change the rest…</span></button>
+        </div>
+        <form class="piece-menu-form" hidden>
+            <label class="piece-menu-label" for="piece-menu-input"></label>
+            <div class="piece-menu-ideas"></div>
+            <div class="piece-menu-row">
+                <input type="text" id="piece-menu-input" class="piece-menu-input" maxlength="200" autocomplete="off">
+                <button type="submit" class="piece-menu-apply">Apply</button>
+            </div>
+        </form>`;
+    document.body.appendChild(el);
+
+    const form = el.querySelector('.piece-menu-form');
+    const input = el.querySelector('.piece-menu-input');
+    el.querySelector('[data-act="shop"]').addEventListener('click', () => {
+        const n = pieceMenuFor;
+        closePieceMenu();
+        showPieceRow(n);
+        track('shop_piece_action', { action: 'shop' });
+    });
+    el.querySelector('[data-act="remove"]').addEventListener('click', () => runPieceEdit(pieceMenuFor, 'remove'));
+    for (const mode of ['swap', 'keep']) {
+        el.querySelector(`[data-act="${mode}"]`).addEventListener('click', () => openPieceForm(mode));
+    }
+    form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const text = input.value.trim();
+        if (!text) { input.focus(); return; }
+        runPieceEdit(pieceMenuFor, form.dataset.mode, text);
+    });
+    el.addEventListener('keydown', (e) => {
+        if (e.key !== 'Escape') return;
+        e.stopPropagation();
+        if (!form.hidden) {
+            const opener = el.querySelector(`[data-act="${form.dataset.mode}"]`);
+            closePieceForm();
+            opener?.focus();
+        } else {
+            closePieceMenu({ restoreFocus: true });
+        }
+    });
+    // Anywhere else closes it (a marker toggles it itself).
+    document.addEventListener('pointerdown', (e) => {
+        if (el.hidden || el.contains(e.target) || e.target.closest?.('.piece-marker')) return;
+        closePieceMenu();
+    });
+    window.addEventListener('resize', () => closePieceMenu());
+    feather.replace();
+    return el;
+}
+
+function closePieceForm() {
+    if (!pieceMenu) return;
+    const form = pieceMenu.querySelector('.piece-menu-form');
+    form.hidden = true;
+    pieceMenu.querySelectorAll('[aria-expanded]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+    pieceMenu.querySelector('.piece-menu-input').value = '';
+    positionPieceMenu();
+}
+
+/** Swap… or Change the rest…: what to swap it for, or what to do around it. */
+function openPieceForm(mode) {
+    const piece = pieceAt(pieceMenuFor);
+    if (!piece || !pieceMenu) return;
+    const form = pieceMenu.querySelector('.piece-menu-form');
+    const label = pieceMenu.querySelector('.piece-menu-label');
+    const input = pieceMenu.querySelector('.piece-menu-input');
+    const ideas = pieceMenu.querySelector('.piece-menu-ideas');
+    form.dataset.mode = mode;
+    form.hidden = false;
+    pieceMenu.querySelectorAll('[data-act="swap"], [data-act="keep"]').forEach((b) => {
+        b.setAttribute('aria-expanded', String(b.dataset.act === mode));
+    });
+    ideas.replaceChildren();
+    if (mode === 'swap') {
+        label.textContent = `Swap the ${piece.type} for`;
+        const list = swapIdeas(piece);
+        input.placeholder = 'Or type your own';
+        for (const idea of list) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = 'piece-menu-idea';
+            chip.textContent = sentenceCase(idea);
+            chip.disabled = isDesignGenerationInProgress();
+            chip.addEventListener('click', () => runPieceEdit(pieceMenuFor, 'swap', idea));
+            ideas.appendChild(chip);
+        }
+    } else {
+        label.textContent = `Keep the ${piece.type}. Change the rest:`;
+        input.placeholder = 'e.g. make it Scandinavian, paint the walls sage';
+    }
+    ideas.hidden = !ideas.childElementCount;
+    positionPieceMenu();
+    input.focus({ preventScroll: true });
+}
+
+function togglePieceMenu(n, marker) {
+    if (pieceMenu && !pieceMenu.hidden && pieceMenuFor === n) {
+        closePieceMenu();
+        return;
+    }
+    const piece = pieceAt(n);
+    if (!piece) return;
+    pieceMenu ||= buildPieceMenu();
+    closePieceForm();
+    pieceMenuFor = n;
+    pieceMenu.querySelector('.piece-menu-title').textContent = sentenceCase(piece.description);
+    // One run at a time: Shop still works while a version is being made.
+    const busy = isDesignGenerationInProgress();
+    pieceMenu.querySelectorAll('[data-act="swap"], [data-act="remove"], [data-act="keep"], .piece-menu-apply')
+        .forEach((b) => { b.disabled = busy; });
+    document.querySelectorAll('.design-card .piece-marker').forEach((b) => {
+        b.setAttribute('aria-expanded', String(b === marker));
+    });
+    pieceMenu.hidden = false;
+    positionPieceMenu();
+    pieceMenu.querySelector('[data-act="shop"]').focus({ preventScroll: true });
     track('shop_piece_marker', { piece: n });
+}
+
+function closePieceMenu({ restoreFocus = false } = {}) {
+    if (!pieceMenu || pieceMenu.hidden) return;
+    const n = pieceMenuFor;
+    pieceMenu.hidden = true;
+    pieceMenuFor = null;
+    document.documentElement.style.removeProperty('--docked-sheet-h');
+    const markers = document.querySelectorAll('.design-card .piece-marker');
+    markers.forEach((b) => b.setAttribute('aria-expanded', 'false'));
+    if (restoreFocus && n) markers[n - 1]?.focus();
+}
+
+/**
+ * Beside its marker, on whichever side has room, in document coordinates so
+ * it scrolls with the page. Phones: a sheet at the bottom (CSS), in reach.
+ */
+function positionPieceMenu() {
+    if (!pieceMenu || pieceMenu.hidden || !pieceMenuFor) return;
+    const marker = document.querySelectorAll('.design-card .piece-marker')[pieceMenuFor - 1];
+    const docked = window.innerWidth < 640 || !marker;
+    pieceMenu.classList.toggle('is-docked', docked);
+    if (docked) {
+        pieceMenu.style.left = '';
+        pieceMenu.style.top = '';
+        // Toasts rise above the sheet instead of covering its buttons.
+        document.documentElement.style.setProperty('--docked-sheet-h', `${pieceMenu.offsetHeight}px`);
+        return;
+    }
+    document.documentElement.style.removeProperty('--docked-sheet-h');
+    const at = marker.getBoundingClientRect();
+    const m = pieceMenu.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const vh = window.innerHeight;
+    const gap = 12;
+    const edge = 8;
+    let left = at.right + gap;
+    if (left + m.width > vw - edge) left = at.left - gap - m.width;
+    left = Math.max(edge, Math.min(left, vw - edge - m.width));
+    const top = Math.max(edge, Math.min(at.top + at.height / 2 - m.height / 2, vh - edge - m.height));
+    pieceMenu.style.left = `${Math.round(left + window.scrollX)}px`;
+    pieceMenu.style.top = `${Math.round(top + window.scrollY)}px`;
+}
+
+/**
+ * Swap, Remove or Keep a piece: its box becomes the painted area of "Edit
+ * one thing" (src/maskEditor.js), and the run goes the way a brushed one
+ * does, with the piece named so nothing has to work out what it is. The
+ * box stays painted if a sign-up or token gate stops the run, so it can go
+ * on from there.
+ */
+function runPieceEdit(n, action, text = '') {
+    const piece = pieceAt(n);
+    if (!piece || isDesignGenerationInProgress()) return;
+    closePieceMenu();
+    if (!startRegionEditor('results')) return;
+    setResultsRegionUi(true);
+    const img = maskEditor.sourceImg;
+    const aspect = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 4 / 3;
+    maskEditor.paint(boxStrokes(pieceEditBox(piece, aspect), aspect));
+    track('shop_piece_action', { action });
+    if (action === 'remove') {
+        generateDesigns({ regionRemove: { scope: 'results' } });
+        return;
+    }
+    const usePremium = getEffectiveDefaultModelPref() === 'premium';
+    const swap = action === 'swap';
+    generateDesigns({
+        quickEdit: {
+            prompt: swap ? swapInstruction(piece, text) : text,
+            label: usePremium ? 'Quick edit (premium)' : 'Quick edit',
+            description: swap ? `The ${piece.type}, swapped for ${text}` : `Kept the ${piece.type}: ${text}`,
+        },
+        imageSource: maskEditor.sourceSrc,
+        usePremium,
+        regionScope: 'results',
+        regionMode: swap ? 'change' : 'keep',
+        regionTarget: `the ${piece.description}`,
+    });
 }
 
 /** Phones and tablets: the list is a sheet over the one-screen results view. */

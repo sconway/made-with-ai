@@ -686,7 +686,7 @@ test('Shop this look lists what is in the picture, with numbered markers on the 
   // A marker per piece, where the model said it is.
   const markers = page.locator('#design-carousel .piece-marker');
   await expect(markers).toHaveCount(3);
-  await expect(markers.first()).toHaveAttribute('aria-label', 'Shop cream boucle sofa');
+  await expect(markers.first()).toHaveAttribute('aria-label', 'Cream boucle sofa: shop or change it');
   const img = await page.locator('#design-carousel .generated-image').first().boundingBox();
   const dot = await markers.first().boundingBox();
   const fit = await page.locator('#design-carousel .generated-image').first().evaluate((el) => getComputedStyle(el).objectFit);
@@ -695,8 +695,19 @@ test('Shop this look lists what is in the picture, with numbered markers on the 
   expect(dot.x + dot.width / 2).toBeGreaterThan(img.x + img.width * 0.6);
   expect(dot.y + dot.height / 2).toBeGreaterThan(img.y + img.height * 0.5);
 
-  // Picking one points to its row.
+  // Picking one opens its menu; Shop points to its row.
   await markers.first().click();
+  const menu = page.locator('#piece-menu');
+  await expect(menu).toBeVisible();
+  await expect(menu.locator('.piece-menu-title')).toHaveText('Cream boucle sofa');
+  await expect(markers.first()).toHaveAttribute('aria-expanded', 'true');
+  await expect(menu.getByRole('button', { name: 'Shop' })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+  await expect(markers.first()).toBeFocused();
+  await markers.first().click();
+  await menu.getByRole('button', { name: 'Shop' }).click();
+  await expect(menu).toBeHidden();
   const row = page.locator('.shop-look-row[data-row="piece-1"]');
   await expect(row).toHaveClass(/is-highlighted/);
   await expect(row.locator('a').first()).toBeFocused();
@@ -723,10 +734,105 @@ test('on a phone a marker opens the Shop sheet at its piece', async ({ page }) =
   await expect(markers).toHaveCount(3);
   await expect(page.locator('#shop-look')).toBeHidden();
   await markers.nth(1).click();
+  // On a phone the menu is a sheet at the bottom, in reach.
+  const menu = page.locator('#piece-menu');
+  await expect(menu).toHaveClass(/is-docked/);
+  const box = await menu.boundingBox();
+  expect(box.y + box.height).toBeGreaterThan(844 - 2);
+  // The sign-up toast from the first design rises above it, not over it.
+  const toast = await page.locator('.toast.show').first().boundingBox();
+  if (toast) expect(toast.y + toast.height).toBeLessThanOrEqual(box.y);
+  await menu.getByRole('button', { name: 'Shop' }).click();
   await expect(page.locator('#shop-look')).toBeVisible();
   await expect(page.locator('.shop-look-row[data-row="piece-2"]')).toHaveClass(/is-highlighted/);
   await expect(page.locator('.shop-look-row[data-row="piece-2"] a').first()).toBeFocused();
   expect(seen.unmocked).toEqual([]);
+});
+
+test('a piece can be swapped, removed or kept from its marker, through the same region edit as Edit one thing', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true, pieces: PIECES });
+  let v = 0;
+  await page.route(/\/replicate\/poll/, (route) => route.fulfill({ json: { id: 'pred_test_1', status: 'succeeded', output: [`${RESULT_URL}?v=${++v}`], savedDesignId: null } }));
+  // Each "edit" is a different colour, so each result really changes the piece.
+  await page.route(/replicate\.delivery\/test\/result\.png\?v=/, (route) => {
+    const n = Number(new URL(route.request().url()).searchParams.get('v'));
+    route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: makePng(800, 600, () => [(n * 70) % 255, 120, 200 - n * 20]) });
+  });
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  await page.locator('#generate-btn').click();
+  const thumbs = page.locator('#design-history-strip .design-history-thumb');
+  await expect(thumbs).toHaveCount(2, { timeout: 30_000 });
+  const markers = page.locator('#design-carousel .piece-marker');
+  const menu = page.locator('#piece-menu');
+  await expect(markers).toHaveCount(3);
+  const lastPrediction = () => seen.predictions[seen.predictions.length - 1];
+
+  // Swap: a one-tap idea, sent as a region change naming the piece.
+  await markers.first().click();
+  await menu.getByRole('button', { name: 'Swap…' }).click();
+  await expect(menu.locator('.piece-menu-label')).toHaveText('Swap the sofa for');
+  await expect(menu.locator('.piece-menu-idea')).toHaveText(['A more modern sofa', 'A more vintage sofa', 'A bolder-colored sofa', 'A lighter-colored sofa']);
+  await expect(menu.locator('.piece-menu-input')).toBeFocused();
+  const before = seen.predictions.length;
+  await menu.locator('.piece-menu-idea').first().click();
+  await expect(thumbs).toHaveCount(3, { timeout: 30_000 });
+  expect(seen.predictions.length).toBe(before + 1);
+  const swap = lastPrediction();
+  expect(swap.version).toBe('google/nano-banana');
+  expect(swap.input.prompt).toContain('Replace the cream boucle sofa with a more modern sofa.');
+  // Painting the piece was a step of the run, not a mode left on.
+  await expect(page.locator('#results-section')).not.toHaveClass(/is-region-editing/);
+  await expect(page.locator('#design-carousel .mask-canvas')).toHaveCount(0);
+  // The new version has its own pieces.
+  await expect.poll(() => seen.pieceRequests.length).toBe(2);
+  await expect(markers).toHaveCount(3);
+
+  // Remove: the eraser gets a mask that covers the piece and nothing far from it.
+  await markers.nth(1).click();
+  await menu.getByRole('button', { name: 'Remove' }).click();
+  await expect(thumbs).toHaveCount(4, { timeout: 30_000 });
+  const erase = lastPrediction();
+  expect(erase.version).toBe('bria/eraser');
+  const lamp = PIECES[1];
+  const [atLamp, farAway] = await page.evaluate(async ({ mask, lamp }) => {
+    const img = new Image();
+    img.src = mask;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.naturalWidth;
+    c.height = img.naturalHeight;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const at = (x, y) => ctx.getImageData(Math.round(x * c.width), Math.round(y * c.height), 1, 1).data[0];
+    return [at(lamp.x, lamp.y), at(0.1, 0.1)];
+  }, { mask: erase.input.mask, lamp });
+  expect(atLamp, 'the lamp is erased').toBeGreaterThan(200);
+  expect(farAway, 'the rest of the room is kept').toBeLessThan(50);
+
+  // Keep: the piece is named and kept; the instruction goes to the rest.
+  await expect.poll(() => seen.pieceRequests.length).toBe(3);
+  // The rug is left of the divider, on the "before" side, where its marker
+  // is hidden: move the divider to show all of the version.
+  await page.locator('#design-carousel .compare-handle').focus();
+  await page.keyboard.press('Home');
+  await markers.nth(2).click();
+  await menu.getByRole('button', { name: 'Change the rest…' }).click();
+  await expect(menu.locator('.piece-menu-label')).toHaveText('Keep the rug. Change the rest:');
+  await expect(menu.locator('.piece-menu-ideas')).toBeHidden();
+  await menu.locator('.piece-menu-input').fill('paint the walls sage');
+  await menu.locator('.piece-menu-input').press('Enter');
+  await expect(thumbs).toHaveCount(5, { timeout: 30_000 });
+  const keep = lastPrediction();
+  expect(keep.version).toBe('google/nano-banana');
+  expect(keep.input.prompt).toContain('paint the walls sage');
+  expect(keep.input.prompt).toContain('round jute rug');
+
+  // The piece is already named, so nothing asks a model what was painted.
+  expect(seen.unmocked.filter((call) => !call.endsWith('/api/subscription/usage'))).toEqual([]);
 });
 
 test('when the picture can’t be read, Shop this look keeps the list from the style and asks once', async ({ page }) => {

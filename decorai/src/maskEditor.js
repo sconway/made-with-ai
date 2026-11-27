@@ -420,6 +420,20 @@ export class MaskEditor {
     setBrushSize(px) { this.brushSize = Math.max(BRUSH_MIN, Math.min(BRUSH_MAX, Number(px) || 48)); }
     setErasing(on) { this.erasing = !!on; }
 
+    /**
+     * Paint strokes given in the editor's own terms (points as fractions of
+     * the image, size as a fraction of its width), as if the user had drawn
+     * them: a shop piece's box (src/shopPieces.js boxStrokes).
+     */
+    paint(strokes) {
+        for (const s of strokes || []) {
+            if (!s?.points?.length || !(s.size > 0)) continue;
+            this.strokes.push({ erase: false, size: s.size, points: s.points.map((p) => ({ x: p.x, y: p.y })) });
+        }
+        this._redraw();
+        this.onChange?.();
+    }
+
     clear() {
         this.strokes = [];
         this._redraw();

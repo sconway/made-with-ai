@@ -7,7 +7,8 @@
  * with parsePieces(); the client keeps the result on the version, lists each
  * piece in Shop this look with buildPieceList(), and places a numbered marker
  * on the image with markerPosition(). The searches stay honest: "pieces like
- * these", never "this exact sofa".
+ * these", never "this exact sofa". Each piece can also be changed: its box
+ * becomes the painted area of "Edit one thing" (pieceEditBox, boxStrokes).
  *
  * Plain data, shared by server.js and main.js; unit-tested in
  * test/unit/shopPieces.test.mjs.
@@ -20,11 +21,12 @@ export const MAX_PIECES = 8;
 
 /** What the model is asked. */
 export const SHOP_PIECES_SYSTEM = `You list the furniture and decor in an interior design image so a shopper can search stores for similar pieces.
-Return ONLY JSON: {"pieces": [{"type": "armchair", "description": "cream boucle armchair with curved back", "x": 0.42, "y": 0.63}]}.
+Return ONLY JSON: {"pieces": [{"type": "armchair", "description": "cream boucle armchair with curved back", "x": 0.42, "y": 0.63, "box": [0.31, 0.48, 0.53, 0.79]}]}.
 List up to ${MAX_PIECES} of the most prominent pieces a person could buy: furniture, rugs, lighting, wall art, mirrors, curtains, large plants in planters, large decor. Not walls, floors, ceilings, windows, doors, radiators or anything built in.
 type: one or two plain words for what it is ("sofa", "floor lamp", "coffee table").
 description: 3 to 7 words a shopper would type into a store's search: color, material and shape, then the type. No brand names.
 x and y: the center of the piece as fractions of the image's width and height, from the top left (0 to 1).
+box: the piece's bounding box as [left, top, right, bottom] in the same fractions, tight around the whole piece including legs and base.
 Most prominent first. List each piece once; a set of matching chairs is one piece.`;
 
 const clean = (s, max) => String(s ?? '')
@@ -38,11 +40,27 @@ const unit = (n) => {
     return Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : null;
 };
 
+const round3 = (n) => Number(n.toFixed(3));
+
+/**
+ * A box the model gave, if it's usable: four numbers in order, some size, and
+ * around the piece's center (a box elsewhere is a box for something else).
+ */
+function parseBox(raw, x, y) {
+    if (!Array.isArray(raw) || raw.length !== 4) return null;
+    const [l, t, r, b] = raw.map(unit);
+    if ([l, t, r, b].some((v) => v === null)) return null;
+    if (r - l < 0.01 || b - t < 0.01) return null;
+    const slack = 0.05;
+    if (x < l - slack || x > r + slack || y < t - slack || y > b + slack) return null;
+    return [round3(l), round3(t), round3(r), round3(b)];
+}
+
 /**
  * The model's answer, made safe and small: known shape only, short plain
  * text, positions in 0..1, duplicates and empties dropped.
  * @param {unknown} raw parsed JSON from the model
- * @returns {Array<{ type: string, description: string, x: number, y: number }>}
+ * @returns {Array<{ type: string, description: string, x: number, y: number, box: number[]|null }>}
  */
 export function parsePieces(raw) {
     const list = Array.isArray(raw?.pieces) ? raw.pieces : [];
@@ -58,7 +76,7 @@ export function parsePieces(raw) {
         if (!description.includes(type.split(' ').pop())) description = `${description} ${type}`;
         if (seen.has(description)) continue;
         seen.add(description);
-        out.push({ type, description, x: Number(x.toFixed(3)), y: Number(y.toFixed(3)) });
+        out.push({ type, description, x: round3(x), y: round3(y), box: parseBox(p?.box, x, y) });
         if (out.length >= MAX_PIECES) break;
     }
     return out;
@@ -117,4 +135,82 @@ export function markerPosition(piece, content, boxW, boxH) {
     const py = content.top + piece.y * content.height;
     if (px < 0 || py < 0 || px > boxW || py > boxH) return null;
     return { left: (px / boxW) * 100, top: (py / boxH) * 100 };
+}
+
+// ── Editing a piece (Swap, Remove, Keep) ────────────────────────────────────
+// A piece's box becomes the painted area of the region editor
+// (src/maskEditor.js), so a piece edit runs exactly like "Edit one thing":
+// the same models, prompts and composite, which keeps every change the model
+// makes outside the piece off the result.
+
+/** Around a piece with no box (saved before boxes were asked for). */
+const FALLBACK_HALF = 0.1;
+
+/**
+ * The area to edit for a piece: its box grown a little (the model's boxes are
+ * loose, and a stroke that misses an edge leaves a sliver of the old piece),
+ * or a square-ish area around its center when there's no box.
+ * @param {{ x: number, y: number, box?: number[]|null }} piece
+ * @param {number} aspect  the image's width / height
+ * @returns {[number, number, number, number]} [left, top, right, bottom], 0..1
+ */
+export function pieceEditBox(piece, aspect = 1) {
+    let [l, t, r, b] = Array.isArray(piece?.box) ? piece.box
+        : [piece.x - FALLBACK_HALF, piece.y - FALLBACK_HALF * aspect, piece.x + FALLBACK_HALF, piece.y + FALLBACK_HALF * aspect];
+    const padX = Math.max(0.015, (r - l) * 0.08);
+    const padY = Math.max(0.015, (b - t) * 0.08);
+    const c = (v) => round3(Math.min(1, Math.max(0, v)));
+    return [c(l - padX), c(t - padY), c(r + padX), c(b + padY)];
+}
+
+/**
+ * Brush strokes that fill a box, in the region editor's terms: points as
+ * fractions of the image, size as a fraction of its width. Parallel strokes
+ * along the box's long side, each as thick as its band, so the box is covered
+ * without gaps (round caps take only the corners off).
+ * @param {[number, number, number, number]} box
+ * @param {number} aspect  the image's width / height
+ * @returns {Array<{ erase: false, size: number, points: Array<{ x: number, y: number }> }>}
+ */
+export function boxStrokes(box, aspect = 1) {
+    const [l, t, r, b] = box;
+    const w = r - l;                // fractions of the width
+    const h = (b - t) / aspect;     // the height, in fractions of the width
+    const wide = w >= h;
+    const short = wide ? h : w;
+    // Six bands: thin enough that the round caps miss only a sliver at the
+    // corners (the box is grown first), and each stroke has some length.
+    const bands = 6;
+    const size = short / bands;
+    const strokes = [];
+    for (let i = 0; i < bands; i++) {
+        const mid = (i + 0.5) * size;   // across the box, in width fractions
+        const half = size / 2;          // a round cap's reach, in width fractions
+        if (wide) {
+            const y = t + mid * aspect;
+            strokes.push({ erase: false, size, points: [{ x: l + half, y }, { x: Math.max(l + half, r - half), y }] });
+        } else {
+            const x = l + mid;
+            strokes.push({ erase: false, size, points: [{ x, y: t + half * aspect }, { x, y: Math.max(t + half * aspect, b - half * aspect) }] });
+        }
+    }
+    return strokes;
+}
+
+/** "a sofa", "throw pillows": a piece's type as the thing to swap in. */
+function aType(type) {
+    return /[^s]s$/.test(type) ? type : `${/^[aeiou]/.test(type) ? 'an' : 'a'} ${type}`;
+}
+
+/** One-tap ideas for Swap, as the replacement's description. */
+export function swapIdeas(piece) {
+    const type = piece?.type || 'piece';
+    return ['more modern', 'more vintage', 'bolder-colored', 'lighter-colored']
+        .map((m) => aType(`${m} ${type}`));
+}
+
+/** What the model is told for a Swap. */
+export function swapInstruction(piece, replacement) {
+    const want = String(replacement || '').trim().replace(/[.!\s]+$/, '');
+    return `Replace the ${piece.description} with ${want}. Keep it in the same place, at a similar size, in the room's lighting.`;
 }

@@ -1992,7 +1992,7 @@ app.post('/api/shop/pieces', shopPiecesLimiter, async (req, res) => {
           ] },
         ],
         response_format: { type: 'json_object' },
-        max_tokens: 600,
+        max_tokens: 900,
         temperature: 0,
       }),
     });
