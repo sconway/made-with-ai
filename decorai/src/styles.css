@@ -10777,14 +10777,17 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   width: auto;
   flex: none;
 }
-#results-section #share-design-btn {
+#results-section #share-design-btn,
+#results-section #sheet-design-btn {
   width: 40px;
   min-height: 40px;
   padding: 0;
 }
-#results-section #share-design-btn span {
+#results-section #share-design-btn span,
+#results-section #sheet-design-btn span {
   display: none;
 }
+#results-section #sheet-design-btn[aria-busy="true"] { opacity: 0.6; cursor: progress; }
 
 /* ── Share dialog ───────────────────────────────────────────────────────── */
 .share-modal-content {
@@ -12209,13 +12212,15 @@ img.img-pending {
   #results-section .results-header-actions > .secondary-btn,
   #results-section #regenerate-btn,
   #results-section #save-design-btn,
-  #results-section #share-design-btn {
+  #results-section #share-design-btn,
+  #results-section #sheet-design-btn {
     min-height: var(--tap-target-min);
   }
   #results-section #back-to-options-btn,
   #results-section .feng-shui-action-btn,
   #results-section .shop-look-btn,
-  #results-section #share-design-btn {
+  #results-section #share-design-btn,
+  #results-section #sheet-design-btn {
     min-width: var(--tap-target-min);
   }
   #results-section .model-pref-toggle { min-height: var(--tap-target-min); }
@@ -12359,4 +12364,96 @@ header,
   .configure-section-body #style-options .style-options-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* ============================================================
+   Shop what's in the picture (src/shopPieces.js): numbered markers on the
+   version, matching the numbered rows in Shop this look. They sit on the
+   "after" side of the compare divider only, under its handle.
+   ============================================================ */
+.piece-markers {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.compare-container .piece-markers {
+  clip-path: inset(0 0 0 var(--compare-position, 50%));
+}
+
+.image-reveal-container.reveal-loading .piece-markers,
+.image-reveal-container.masking .piece-markers,
+.piece-markers[hidden] {
+  display: none;
+}
+
+.piece-marker {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 2px solid var(--color-bg-primary);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--color-text-primary) 82%, transparent);
+  color: var(--color-bg-primary);
+  font-size: 0.75rem;
+  font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.28);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: transform 0.15s var(--ease-out), background-color 0.15s var(--ease-out);
+}
+
+.piece-marker[hidden] { display: none; }
+
+/* A bigger hit area than the dot, for fingers. */
+.piece-marker::after {
+  content: '';
+  position: absolute;
+  inset: -8px;
+  border-radius: 50%;
+}
+
+@media (hover: hover) {
+  .piece-marker:hover {
+    transform: translate(-50%, -50%) scale(1.12);
+    background: var(--color-accent-primary);
+  }
+}
+
+.piece-marker:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .piece-marker { transition: none; }
+}
+
+/* The matching numbers on the list. */
+.shop-look-num {
+  display: inline-grid;
+  place-items: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-right: 0.5rem;
+  border-radius: 50%;
+  background: var(--color-text-primary);
+  color: var(--color-bg-primary);
+  font-size: 0.6875rem;
+  font-weight: var(--font-weight-semibold);
+  font-variant-numeric: tabular-nums;
+  vertical-align: 0.0625rem;
+}
+
+.shop-look-row.is-highlighted {
+  background: var(--color-accent-primary-subtle);
+  box-shadow: -0.5rem 0 0 var(--color-accent-primary-subtle), 0.5rem 0 0 var(--color-accent-primary-subtle);
+  border-radius: var(--border-radius-sm);
 }

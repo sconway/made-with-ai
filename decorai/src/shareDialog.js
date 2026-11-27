@@ -199,7 +199,7 @@ async function shareImage() {
     } catch (err) {
         console.error('Share failed:', err);
         deps.reportError(err);
-        showError("We couldn't build the share image. Try Save Design instead.");
+        showError("We couldn't build the share image. Use Save to download the design instead.");
     } finally {
         btn.disabled = false;
     }
@@ -239,7 +239,7 @@ export async function openShareDialog({ before, after }) {
     } catch (err) {
         console.error('Could not build the share preview:', err);
         deps.reportError(err);
-        showError("We couldn't build the share image. Try Save Design instead.");
+        showError("We couldn't build the share image. Use Save to download the design instead.");
     } finally {
         $('share-preview-frame').removeAttribute('aria-busy');
     }

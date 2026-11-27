@@ -2,11 +2,11 @@
  * "Shop this look": retailer searches for the pieces in a design.
  *
  * This is the first step of "Shop this room" (.design/competitive/
- * COMPETITIVE_PLAN.md, phase 1). It doesn't look at the image. It uses what
- * the person chose (the style and the items they picked) and links to each
- * retailer's own search for them, so the results are honest: "pieces like
- * these", never "this exact sofa". Recognising pieces in the image can come
- * later, if these links get used.
+ * COMPETITIVE_PLAN.md, phase 1). This list uses what the person chose (the
+ * style and the items they picked) and links to each retailer's own search
+ * for them, so the results are honest: "pieces like these", never "this exact
+ * sofa". It's the list until the pieces read from the picture arrive
+ * (src/shopPieces.js), and the list when they can't be read.
  *
  * Affiliate settings come from the server (/api/config `shop`), so a programme
  * can be switched on by setting an environment variable, with no code change.

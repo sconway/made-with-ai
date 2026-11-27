@@ -25,6 +25,11 @@ items to include, and for a furnished room say whether to rearrange, add to, or
 start over. The free staging model draws only the styles it has a faithful
 name for, with no palette; anything else goes to the model that reads prompts. Generate, then compare against the original with a drag divider,
 refine in plain language, and keep every version in the history strip.
+**Sheet**, beside Share, downloads a one-page PDF of the version on screen
+(US Letter, landscape): before and after, the style, its colors by name, and
+the Shop this look list with each store search as a link
+(`src/designSheet.js`, drawn by `src/designSheetCanvas.js`; made in the
+browser, nothing uploaded).
 
 **Quick Edit** is a focused mode of the configure view for targeted changes
 ("make the walls sage"): the style, furniture and approach options step aside
@@ -109,10 +114,16 @@ AI floor-plan import.
 - The library (`/library/{designs,plans,builds}`, `src/library.js`) shows
   designs, floor plans and woodworking builds in one sheet, with search once a
   tab holds more than 12 items. The editors keep their own quick switchers.
-- "Shop this look" (`src/shop.js`) lists store searches for the style and
-  items behind the version on screen: the items picked, or a few pieces that
-  carry the style when nothing was picked. It doesn't read the image, so it
-  says these are searches, not the exact pieces. Retailers default to Amazon,
+- "Shop this look" (`src/shop.js`) lists store searches for the pieces in the
+  version on screen. Once a version is made, the server asks a vision model
+  what's in it (`POST /api/shop/pieces`, `src/shopPieces.js`; `gpt-4o-mini` at
+  low detail by default, `SHOP_PIECES_MODEL` to change, limited per IP by
+  `RATE_LIMIT_SHOP_PIECES_MAX_PER_IP`). Each piece gets a numbered row and a
+  matching marker on the picture's "after" side; picking a marker points to
+  its row. The answer is saved with the version, so each version is asked
+  about once. Until it comes, or without an OpenAI key, the list is the items
+  picked, or a few pieces that carry the style. Either way the links are
+  store searches for similar pieces, and the list says so. Retailers default to Amazon,
   Wayfair and Target (`SHOP_RETAILERS`). Affiliate IDs are optional settings:
   `SHOP_AMAZON_TAG`, or `SHOP_<RETAILER>_LINK_TEMPLATE` for a network deep
   link with `{url}`; a disclosure appears once any is set. Clicks are tracked

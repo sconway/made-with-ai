@@ -267,6 +267,18 @@ The highest-value feature in this document.
    claiming an exact match. Match quality is the #1 risk in this phase; design the UI
    so a mediocre match is still useful.
 
+*Shop what's in the picture done 2026-11-27 (items 5 and 7, without a
+catalogue):* once a version is made, a vision model lists its pieces
+(`POST /api/shop/pieces`, `src/shopPieces.js`: type, a 3–7 word search
+description and the piece's centre). Shop this look lists them as numbered
+store searches, the same numbers sit as markers on the picture's "after"
+side, and the design sheet uses the same list. The answer is saved with the
+version, so it's asked once. It's a centre point, not segmentation, and there's
+no product matching yet (item 6): the links are store searches and the list
+says "similar pieces, not the exact ones" (item 8). Events: `shop_pieces_found`,
+`shop_piece_marker`, and `shop_shown` gains `from_image`. Next: item 6 against
+one feed, using these descriptions as the query, if the clicks justify it.
+
 Fixes 2.1. Opens the affiliate revenue line that makes the Phase-0 free tier
 affordable.
 
@@ -332,6 +344,13 @@ Fixes 2.5 and the quality half of 2.8.
     invites, comment threads on a design. Completes 2.7.
 19. **Deliverables.** AI video walkthrough, PDF mood board / spec sheet with the
     shopping list, 360 panorama. Fixes 2.6.
+    *Design sheet done 2026-11-27:* **Sheet** on the result downloads a
+    one-page PDF: before and after, style (its sample photo or "Your photo"),
+    named colors, and the shopping list with each store search a clickable
+    link, plus a link back to the site. Made in the browser from the
+    version's saved metadata (`src/designSheet.js`, `src/designSheetCanvas.js`);
+    no model runs. Prices and exact products come with Phase 1 matching.
+    Video and 360 remain.
 20. **Pro tier.** White-label exports and client projects for small design firms —
     the Houzz/Havenly adjacency, and far higher ARPU than consumers.
 

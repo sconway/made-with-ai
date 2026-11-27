@@ -31,6 +31,10 @@ import {
     describeGate, formatPrice, saveUpgradeReturn, takeUpgradeReturn, DEFAULT_SUBSCRIPTION, DEFAULT_SAVED_DESIGNS,
 } from './upgrade.js';
 import { buildShopList, hasAffiliateLinks, shopHint } from './shop.js';
+import { buildPieceList, parsePieces, PIECES_HINT, imageContentRect, markerPosition } from './shopPieces.js';
+import { sheetContent, imagePdf } from './designSheet.js';
+import { drawDesignSheet } from './designSheetCanvas.js';
+import { loadImage } from './shareImage.js';
 import { foldedHistoryIds, HISTORY_GRID_CELLS } from './historyFold.js';
 import { variationMeta, variationBase, isHd } from './variations.js';
 import { DESIGN_STYLES, popularStyles, stylesByGroup, findStyle, mapPromptToProplabsStyle, proplabsCanExpressStyle, FURNISH_EMPTY_ROOM_PROMPT, styleThumbnail } from './styleCatalog.js';
@@ -1061,6 +1065,7 @@ const REPLICATE_POLL_URL = `${PROXY_SERVER_URL}/replicate/poll`;
 const OPENAI_IMAGE_EDIT_URL = `${PROXY_SERVER_URL}/openai/image-edit`;
 const FENG_SHUI_API_URL = `${PROXY_SERVER_URL}/api/feng-shui`;
 const IDENTIFY_REGION_URL = `${PROXY_SERVER_URL}/api/identify-region`;
+const SHOP_PIECES_URL = `${PROXY_SERVER_URL}/api/shop/pieces`;
 const REPLICATE_MODEL_VERSION = 'stability-ai/stable-diffusion-3.5-large'; // Example version, check replicate for latest/best
 
 function setHeaderActionsEnabled(enabled) {
@@ -3746,6 +3751,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }, true);
     if (saveDesignBtn) saveDesignBtn.addEventListener('click', saveCurrentDesign);
     document.getElementById('share-design-btn')?.addEventListener('click', shareCurrentDesign);
+    document.getElementById('sheet-design-btn')?.addEventListener('click', downloadDesignSheet);
     initShareDialog({
         apiBase: PROXY_SERVER_URL,
         host: window.location.host,
@@ -7720,6 +7726,8 @@ function displayDesigns(designs) {
 
     // Hidden while a result loads; back once it's there.
     updateUpscaleButton();
+    // The card was rebuilt: put the shop markers back on it.
+    renderPieceMarkers();
 }
 
 // ===== DESIGN HISTORY =====
@@ -7866,6 +7874,8 @@ async function restoreRedesignSession({ force = false } = {}) {
     } finally {
         restoringSession = false;
     }
+    // A version saved before its pieces were read asks for them now.
+    renderShopLook();
 }
 
 /**
@@ -7929,25 +7939,44 @@ function renderShopLook() {
     const list = document.getElementById('shop-look-list');
     if (!section || !list) return;
     const entry = getSelectedHistoryEntry();
-    const shop = entry && !entry.isOriginal ? entry.meta?.metadata?.shop : null;
+    const version = entry && !entry.isOriginal ? entry : null;
+    const shop = version?.meta?.metadata?.shop || null;
+    const pieces = version?.meta?.pieces || null;
     const config = appConfig?.shop;
     const shopBtn = document.getElementById('shop-look-btn');
+    renderPieceMarkers();
     const hide = () => {
         closeShopSheet({ restoreFocus: false });
         section.hidden = true;
         if (shopBtn) shopBtn.hidden = true;
     };
-    if (!shop || config?.enabled === false) return hide();
-    const built = buildShopList(shop, config);
-    if (!built.rows.length) return hide();
-    document.getElementById('shop-look-hint').textContent = shopHint(built);
+    if (config?.enabled === false) return hide();
+    // Ask once what's in this version; until the answer comes (or if there
+    // isn't one), the list from the style and the picks stands in.
+    // (Not while a stored session is put back: its first, stand-in entry
+    // isn't one of the versions.)
+    if (version && version.meta?.pieces === undefined && !restoringSession) requestPieces(version);
+    const built = pieces?.length ? buildPieceList(pieces, config) : shop ? buildShopList(shop, config) : null;
+    if (!built?.rows.length) return hide();
+    document.getElementById('shop-look-hint').textContent = built.fromImage ? PIECES_HINT : shopHint(built);
     list.innerHTML = '';
-    for (const row of built.rows) {
+    list.classList.toggle('is-numbered', !!built.fromImage);
+    built.rows.forEach((row, i) => {
         const li = document.createElement('li');
         li.className = 'shop-look-row';
+        li.dataset.row = row.id;
         const label = document.createElement('span');
         label.className = 'shop-look-item';
-        label.textContent = row.label;
+        if (built.fromImage) {
+            // The number on the picture's marker.
+            const num = document.createElement('span');
+            num.className = 'shop-look-num';
+            num.setAttribute('aria-hidden', 'true');
+            num.textContent = String(i + 1);
+            label.append(num, document.createTextNode(row.label));
+        } else {
+            label.textContent = row.label;
+        }
         const links = document.createElement('span');
         links.className = 'shop-look-links';
         for (const link of row.links) {
@@ -7966,14 +7995,153 @@ function renderShopLook() {
         }
         li.append(label, links);
         list.appendChild(li);
-    }
+    });
     document.getElementById('shop-look-disclosure').hidden = !hasAffiliateLinks(config);
     section.hidden = false;
     if (shopBtn) shopBtn.hidden = false;
-    if (shopShownFor !== entry.id) {
-        shopShownFor = entry.id;
-        track('shop_shown', { from_picks: built.fromPicks, style: built.style || 'none', items: built.rows.length });
+    const shownKey = `${entry.id}:${built.fromImage ? 'image' : 'picks'}`;
+    if (shopShownFor !== shownKey) {
+        shopShownFor = shownKey;
+        track('shop_shown', { from_picks: built.fromPicks, from_image: !!built.fromImage, style: built.style || 'none', items: built.rows.length });
     }
+}
+
+// ── Shop what's in the picture (src/shopPieces.js) ──────────────────────────
+
+/** Versions already asked about this visit: one request each, even on failure. */
+const piecesAsked = new Set();
+const PIECES_IMAGE_EDGE = 1024;
+
+/** The version as a small JPEG for the model; low detail needs no more. */
+async function piecesImage(src) {
+    const img = await loadImage(src);
+    const scale = Math.min(1, PIECES_IMAGE_EDGE / Math.max(img.naturalWidth, img.naturalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.85);
+}
+
+/**
+ * Ask what's in a version and keep the answer on it (saved with the session),
+ * then redraw if it's still on screen. A failure leaves the list from the
+ * style and the picks in place.
+ */
+async function requestPieces(entry) {
+    if (!entry?.imageUrl || piecesAsked.has(entry.id)) return;
+    piecesAsked.add(entry.id);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45_000);
+    try {
+        const image = await piecesImage(durableImageCache.get(entry.imageUrl) || entry.imageUrl);
+        const resp = await fetch(SHOP_PIECES_URL, {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(currentSession ? { 'Authorization': `Bearer ${currentSession.access_token}` } : {}),
+            },
+            body: JSON.stringify({ image }),
+            signal: controller.signal,
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const { pieces } = await resp.json();
+        // Cleaned again here: a restored session is read back from storage.
+        entry.meta = { ...(entry.meta || {}), pieces: parsePieces({ pieces }) };
+        track('shop_pieces_found', { pieces: entry.meta.pieces.length });
+        persistRedesignSession();
+        if (getSelectedHistoryEntry()?.id === entry.id) renderShopLook();
+    } catch (err) {
+        console.warn('[shop] could not list the pieces in this version:', err);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+const pieceMarkerObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => positionPieceMarkers()) : null;
+const pieceMarkerImages = new WeakSet();
+
+/** Numbered markers on the version, one per piece on the list. */
+function renderPieceMarkers() {
+    const container = document.querySelector('.design-card .image-reveal-container');
+    if (!container) return;
+    const img = container.querySelector('.generated-image');
+    const entry = getSelectedHistoryEntry();
+    const pieces = entry && !entry.isOriginal && appConfig?.shop?.enabled !== false ? entry.meta?.pieces : null;
+    let layer = container.querySelector('.piece-markers');
+    if (!img || !pieces?.length) {
+        layer?.remove();
+        return;
+    }
+    if (!pieceMarkerImages.has(img)) {
+        pieceMarkerImages.add(img);
+        // A new version's picture loads after it's picked: place them then.
+        img.addEventListener('load', positionPieceMarkers);
+        pieceMarkerObserver?.observe(container);
+    }
+    if (!layer) {
+        layer = document.createElement('div');
+        layer.className = 'piece-markers';
+        container.appendChild(layer);
+    }
+    if (layer.dataset.for !== entry.id) {
+        layer.dataset.for = entry.id;
+        layer.replaceChildren(...pieces.map((piece, i) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'piece-marker';
+            btn.textContent = String(i + 1);
+            btn.title = piece.description;
+            btn.setAttribute('aria-label', `Shop ${piece.description}`);
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                showPieceRow(i + 1);
+            });
+            return btn;
+        }));
+    }
+    positionPieceMarkers();
+}
+
+/** Put each marker on its piece, as the picture is drawn now. */
+function positionPieceMarkers() {
+    const layer = document.querySelector('.design-card .piece-markers');
+    if (!layer) return;
+    const img = layer.parentElement.querySelector('.generated-image');
+    const entry = getSelectedHistoryEntry();
+    const src = img?.getAttribute('src');
+    // Only over this version's picture, once it has a size.
+    const ready = !!(img?.complete && img.naturalWidth && entry && layer.dataset.for === entry.id
+        && (src === entry.imageUrl || img.src === entry.imageUrl));
+    layer.hidden = !ready;
+    if (!ready) return;
+    const pieces = entry.meta?.pieces || [];
+    const boxW = img.clientWidth;
+    const boxH = img.clientHeight;
+    const content = imageContentRect(boxW, boxH, img.naturalWidth, img.naturalHeight, getComputedStyle(img).objectFit);
+    layer.querySelectorAll('.piece-marker').forEach((btn, i) => {
+        const pos = pieces[i] ? markerPosition(pieces[i], content, boxW, boxH) : null;
+        btn.hidden = !pos;
+        if (pos) {
+            btn.style.left = `${pos.left}%`;
+            btn.style.top = `${pos.top}%`;
+        }
+    });
+}
+
+/** A marker was picked: show its row (in the sheet, on phones) and point to it. */
+function showPieceRow(n) {
+    const row = document.querySelector(`#shop-look-list [data-row="piece-${n}"]`);
+    if (!row) return;
+    const shopBtn = document.getElementById('shop-look-btn');
+    if (shopBtn && !shopBtn.hidden && getComputedStyle(shopBtn).display !== 'none' && !shopSheetIsOpen()) openShopSheet();
+    document.querySelectorAll('#shop-look-list .is-highlighted').forEach((el) => el.classList.remove('is-highlighted'));
+    row.classList.add('is-highlighted');
+    const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    row.scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' });
+    row.querySelector('a')?.focus({ preventScroll: true });
+    track('shop_piece_marker', { piece: n });
 }
 
 /** Phones and tablets: the list is a sheet over the one-screen results view. */
@@ -9127,6 +9295,73 @@ function shareCurrentDesign() {
     // supersedes it.
     document.querySelectorAll('.toast').forEach((toast) => toast.remove());
     openShareDialog({ before, after });
+}
+
+/** The style a version was made with, from its saved metadata (catalogue or "Your photo"). */
+function styleForMetadata(metadata) {
+    const text = metadata?.style?.trim();
+    const all = [...interiorDesignStyles, REFERENCE_STYLE];
+    return (text && all.find((s) => s.promptText === text))
+        || (metadata?.styleName && all.find((s) => s.name === metadata.styleName))
+        || null;
+}
+
+/**
+ * The design sheet (src/designSheet.js): a one-page PDF of the version on
+ * screen, made here from what it saved. Picking "Original" falls back to the
+ * latest version, as Share does.
+ */
+async function downloadDesignSheet() {
+    const picked = getSelectedHistoryEntry();
+    const entry = picked && !picked.isOriginal
+        ? picked
+        : [...designHistory].reverse().find((h) => !h.isOriginal) || null;
+    const shown = entry?.imageUrl || lastGeneratedImageUrl;
+    if (!shown) {
+        showToastMessage('Generate a design first, then download its sheet.', 'info');
+        return;
+    }
+    const btn = document.getElementById('sheet-design-btn');
+    if (btn?.getAttribute('aria-busy') === 'true') return;
+    btn?.setAttribute('aria-busy', 'true');
+    try {
+        const metadata = entry?.meta?.metadata || null;
+        const style = styleForMetadata(metadata);
+        const config = appConfig?.shop;
+        const pieces = entry?.meta?.pieces;
+        const shopList = config?.enabled === false ? null
+            : pieces?.length ? buildPieceList(pieces, config)
+                : metadata?.shop ? buildShopList(metadata.shop, config) : null;
+        const content = sheetContent({ metadata, style, shopList, date: new Date() });
+        const styleImage = isReferenceStyle(style)
+            ? entry?.meta?.variation?.reference || referencePhoto || null
+            : style ? styleThumbnail(style.id) : null;
+        // A data URL can always be drawn; a provider URL needs CORS approval.
+        const after = durableImageCache.get(shown) || shown;
+        const before = currentUploadedImage && currentUploadedImage !== shown ? currentUploadedImage : null;
+        const page = await drawDesignSheet({ content, after, before, styleImage, siteUrl: window.location.origin });
+        const pdf = imagePdf({
+            jpeg: new Uint8Array(await page.blob.arrayBuffer()),
+            width: page.width,
+            height: page.height,
+            links: page.links,
+            title: content.styleName ? `DecorAIt design: ${content.styleName}` : 'DecorAIt design',
+        });
+        const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = content.filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+        track('design_sheet_downloaded', { style: content.styleName || 'none', shop_rows: content.shopping.length });
+    } catch (err) {
+        console.error('Design sheet failed:', err);
+        showToastMessage('The design sheet couldn’t be made. Try again in a moment.', 'error');
+    } finally {
+        btn?.removeAttribute('aria-busy');
+    }
 }
 
 function saveCurrentDesign() {

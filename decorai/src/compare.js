@@ -79,8 +79,8 @@ export function enhanceCompare(container) {
   let dragging = false;
 
   const onDown = (e) => {
-    // Ignore clicks on the labels themselves
-    if (e.target.closest('.compare-label')) return;
+    // Ignore clicks on the labels, and on Shop's markers (src/shopPieces.js).
+    if (e.target.closest('.compare-label, .piece-marker')) return;
     dragging = true;
     container.classList.add('is-dragging');
     container.setPointerCapture?.(e.pointerId);

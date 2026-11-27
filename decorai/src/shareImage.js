@@ -28,7 +28,7 @@ const PAPER = '#fdfcfa'; // --warm-50
 const INK = '#201e1a';   // --warm-900
 const MUTED = '#6b6355'; // --warm-600
 
-function loadImage(src) {
+export function loadImage(src) {
     return new Promise((resolve, reject) => {
         const img = new Image();
         // Needed for provider-hosted results; harmless for data URLs. Without
@@ -40,7 +40,7 @@ function loadImage(src) {
     });
 }
 
-function roundedRect(ctx, x, y, w, h, r) {
+export function roundedRect(ctx, x, y, w, h, r) {
     ctx.beginPath();
     ctx.moveTo(x + r, y);
     ctx.arcTo(x + w, y, x + w, y + h, r);
@@ -51,7 +51,7 @@ function roundedRect(ctx, x, y, w, h, r) {
 }
 
 /** Draw `img` to fill the panel exactly, cropping the overflow evenly. */
-function drawPanel(ctx, img, x, y, w, h, label) {
+export function drawPanel(ctx, img, x, y, w, h, label) {
     const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight);
     const sw = w / scale;
     const sh = h / scale;

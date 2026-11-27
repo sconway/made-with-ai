@@ -28,6 +28,7 @@ import { editImageParts } from './lib/editImages.js';
 import { createGenerationEvents, parseModelCosts, modelLabel } from './lib/generationEvents.js';
 import { isReturnPath } from './src/upgrade.js';
 import { parseShopConfig } from './src/shop.js';
+import { SHOP_PIECES_SYSTEM, parsePieces } from './src/shopPieces.js';
 import { planDesignRetention, designLimitFor, DEFAULT_FREE_DESIGN_LIMIT, DEFAULT_SUBSCRIBER_DESIGN_LIMIT } from './lib/designRetention.js';
 import {
   resolveCorsOrigin,
@@ -1945,6 +1946,68 @@ app.post('/api/identify-region', identifyRegionLimiter, async (req, res) => {
   } catch (err) {
     console.error('identify-region error:', err);
     res.status(500).json({ error: 'Server error identifying the selection' });
+  }
+});
+
+// ── Shop what's in the picture (src/shopPieces.js) ─────────────────────────
+// Names the pieces in a version so Shop this look can search for them. One
+// small vision call per version (the client keeps the answer), on a cheap
+// model at low detail: listing a room's main pieces doesn't need more.
+const shopPiecesLimiter = createRateLimiter({
+  windowMs: GEN_WINDOW_MS,
+  max: parseInt(process.env.RATE_LIMIT_SHOP_PIECES_MAX_PER_IP) || 30,
+  keyFn: ipKey,
+  message: 'Too many requests — please try again shortly.',
+});
+
+app.post('/api/shop/pieces', shopPiecesLimiter, async (req, res) => {
+  try {
+    const auth = await getAuthUserQuiet(req, { requireConfirmed: true });
+    if (auth.reject) return res.status(auth.reject.status).json({ error: auth.reject.error });
+    // A first-time visitor's free design gets its list too.
+    if (!auth.user && !anonymousGenerationsEnabled()) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+    const apiKey = process.env.OPENAI_API_KEY;
+    if (!apiKey) return res.status(503).json({ error: 'Not available' });
+
+    const { image } = req.body || {};
+    if (typeof image !== 'string' || !/^data:image\/(png|jpe?g|webp);base64,/.test(image)) {
+      return res.status(400).json({ error: 'image (data URL) is required' });
+    }
+    // The client sends a ~1024px JPEG; anything this large isn't from the app.
+    if (image.length > 3 * 1024 * 1024) return res.status(413).json({ error: 'Image too large' });
+
+    const response = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      timeoutMs: 60_000,
+      headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: process.env.SHOP_PIECES_MODEL || 'gpt-4o-mini',
+        messages: [
+          { role: 'system', content: SHOP_PIECES_SYSTEM },
+          { role: 'user', content: [
+            { type: 'image_url', image_url: { url: image, detail: 'low' } },
+            { type: 'text', text: 'List the pieces.' },
+          ] },
+        ],
+        response_format: { type: 'json_object' },
+        max_tokens: 600,
+        temperature: 0,
+      }),
+    });
+    if (!response.ok) {
+      const err = await response.json().catch(() => ({}));
+      console.error('shop-pieces OpenAI error:', err?.error?.message || response.status);
+      return res.status(502).json({ error: 'Could not read the picture' });
+    }
+    const data = await response.json();
+    let raw = null;
+    try { raw = JSON.parse(data.choices?.[0]?.message?.content || '{}'); } catch { /* none */ }
+    res.json({ pieces: parsePieces(raw) });
+  } catch (err) {
+    console.error('shop-pieces error:', err);
+    res.status(500).json({ error: 'Server error reading the picture' });
   }
 });
 

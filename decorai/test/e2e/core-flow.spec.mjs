@@ -13,8 +13,8 @@ const RESULT_URL = 'https://replicate.delivery/test/result.png';
 const PREDICTION_URL = 'https://api.replicate.com/v1/predictions/pred_test_1';
 
 /** Install the fake backend. Returns what the app sent, for assertions. */
-async function mockBackend(page, { anonRemaining = 1, shareLinks = true, designs = [], shop = undefined, subscribed = false } = {}) {
-  const seen = { predictions: [], polls: 0, unmocked: [], clientErrors: [], shareUploads: [], shares: [], revoked: [], checkouts: [], credits: 0, designs: [...designs], designSaves: [], projectSaves: [], projectSaveStatus: 201 };
+async function mockBackend(page, { anonRemaining = 1, shareLinks = true, designs = [], shop = undefined, subscribed = false, pieces = [] } = {}) {
+  const seen = { pieceRequests: [], predictions: [], polls: 0, unmocked: [], clientErrors: [], shareUploads: [], shares: [], revoked: [], checkouts: [], credits: 0, designs: [...designs], designSaves: [], projectSaves: [], projectSaveStatus: 201 };
   const isApi = (url) => ['/api/', '/replicate/', '/openai/'].some((p) => url.pathname.startsWith(p)) || url.pathname === '/health';
 
   await page.route(isApi, async (route) => {
@@ -103,6 +103,11 @@ async function mockBackend(page, { anonRemaining = 1, shareLinks = true, designs
         return route.fulfill({ status: 204 });
       case '/api/anon-status':
         return json({ enabled: true, remaining: anonRemaining });
+      case '/api/shop/pieces':
+        // What's in the picture: none by default, so Shop this look keeps the
+        // list from the style and the picks. A number answers with that status.
+        seen.pieceRequests.push(route.request().postDataJSON());
+        return typeof pieces === 'number' ? json({ error: 'Not available' }, pieces) : json({ pieces });
       case '/api/client-error':
         seen.clientErrors.push(route.request().postDataJSON());
         return route.fulfill({ status: 204 });
@@ -656,6 +661,85 @@ test('with nothing picked, Shop this look offers pieces that carry the style, wi
   await expect(page.locator('.shop-look-item')).toHaveText(['Rug', 'Wall art', 'Floor lamp', 'Throw pillows', 'Planters']);
   await expect(page.locator('a[data-retailer="amazon"]').first()).toHaveAttribute('href', 'https://www.amazon.com/s?k=minimalist%20area%20rug');
   await expect(page.locator('#shop-look-disclosure')).toBeHidden();
+});
+
+const PIECES = [
+  { type: 'sofa', description: 'cream boucle sofa', x: 0.7, y: 0.62 },
+  { type: 'floor lamp', description: 'brass arc floor lamp', x: 0.88, y: 0.3 },
+  { type: 'rug', description: 'round jute rug', x: 0.25, y: 0.85 },
+];
+
+test('Shop this look lists what is in the picture, with numbered markers on the version', async ({ page, context }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await context.route(/amazon\.com|wayfair\.com|target\.com/, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<p>store</p>' }));
+  const seen = await mockBackend(page, { pieces: PIECES });
+  await generateOnce(page);
+
+  // The list is read from the picture once it's answered.
+  await expect(page.locator('#shop-look-hint')).toHaveText('What’s in this picture. These are store searches for similar pieces, not the exact ones.');
+  await expect(page.locator('.shop-look-item')).toHaveText(['1Cream boucle sofa', '2Brass arc floor lamp', '3Round jute rug']);
+  await expect(page.locator('.shop-look-row').first().locator('a[data-retailer="amazon"]'))
+    .toHaveAttribute('href', 'https://www.amazon.com/s?k=cream%20boucle%20sofa');
+  expect(seen.pieceRequests).toHaveLength(1);
+  expect(seen.pieceRequests[0].image).toMatch(/^data:image\/jpeg;base64,/);
+
+  // A marker per piece, where the model said it is.
+  const markers = page.locator('#design-carousel .piece-marker');
+  await expect(markers).toHaveCount(3);
+  await expect(markers.first()).toHaveAttribute('aria-label', 'Shop cream boucle sofa');
+  const img = await page.locator('#design-carousel .generated-image').first().boundingBox();
+  const dot = await markers.first().boundingBox();
+  const fit = await page.locator('#design-carousel .generated-image').first().evaluate((el) => getComputedStyle(el).objectFit);
+  expect(['contain', 'cover']).toContain(fit);
+  // The result is 4:3 like the photo; either fit puts the sofa right of the middle, low down.
+  expect(dot.x + dot.width / 2).toBeGreaterThan(img.x + img.width * 0.6);
+  expect(dot.y + dot.height / 2).toBeGreaterThan(img.y + img.height * 0.5);
+
+  // Picking one points to its row.
+  await markers.first().click();
+  const row = page.locator('.shop-look-row[data-row="piece-1"]');
+  await expect(row).toHaveClass(/is-highlighted/);
+  await expect(row.locator('a').first()).toBeFocused();
+
+  // The original has none; the version gets them back without asking again.
+  await page.locator('#design-history-strip .design-history-thumb').first().click();
+  await expect(markers).toHaveCount(0);
+  await page.locator('#design-history-strip .design-history-thumb').nth(1).click();
+  await expect(markers).toHaveCount(3);
+  expect(seen.pieceRequests).toHaveLength(1);
+
+  // A refresh keeps them with the design.
+  await page.reload();
+  await expect(page.locator('.shop-look-item').first()).toHaveText('1Cream boucle sofa', { timeout: 15_000 });
+  await expect(markers).toHaveCount(3);
+  expect(seen.pieceRequests).toHaveLength(1);
+  expect(seen.unmocked).toEqual([]);
+});
+
+test('on a phone a marker opens the Shop sheet at its piece', async ({ page }) => {
+  const seen = await mockBackend(page, { pieces: PIECES });
+  await generateOnce(page);
+  const markers = page.locator('#design-carousel .piece-marker');
+  await expect(markers).toHaveCount(3);
+  await expect(page.locator('#shop-look')).toBeHidden();
+  await markers.nth(1).click();
+  await expect(page.locator('#shop-look')).toBeVisible();
+  await expect(page.locator('.shop-look-row[data-row="piece-2"]')).toHaveClass(/is-highlighted/);
+  await expect(page.locator('.shop-look-row[data-row="piece-2"] a').first()).toBeFocused();
+  expect(seen.unmocked).toEqual([]);
+});
+
+test('when the picture can’t be read, Shop this look keeps the list from the style and asks once', async ({ page }) => {
+  const seen = await mockBackend(page, { pieces: 503 });
+  await generateOnce(page);
+  await expect.poll(() => seen.pieceRequests.length).toBe(1);
+  await page.locator('#shop-look-btn').click();
+  await expect(page.locator('.shop-look-item')).toHaveText(['Rug', 'Wall art', 'Floor lamp', 'Throw pillows', 'Planters']);
+  await expect(page.locator('#design-carousel .piece-marker')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.locator('#design-history-strip .design-history-thumb').first().click();
+  await page.locator('#design-history-strip .design-history-thumb').nth(1).click();
+  expect(seen.pieceRequests).toHaveLength(1);
 });
 
 test('the woodworking cut list offers a first board, and a failed save can be tried again from the toast', async ({ page }) => {
@@ -1761,4 +1845,37 @@ test('match a photo on the premium model: both images go to the edit', async ({ 
   await expect.poll(() => edits.length, { timeout: 30_000 }).toBe(1);
   expect(edits[0].referenceBase64).toMatch(/^data:image\/(jpeg|png);base64,/);
   expect(edits[0].prompt).toContain('the second image (the reference photo)');
+});
+
+test('the design sheet: a one-page PDF of the version on screen, with the shopping list as links', async ({ browser }) => {
+  test.setTimeout(90_000);
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', acceptDownloads: true });
+  const page = await context.newPage();
+  await page.route('**/styles/*.jpg', (route) => route.fulfill({ path: 'public/samples/apartment-japandi-after.jpg' }));
+  // The version's pieces, read from the picture, are its shopping list.
+  await resultsWithVersions(page, 2, { pieces: PIECES });
+  await expect(page.locator('.shop-look-item').first()).toHaveText('1Cream boucle sofa');
+  const button = page.locator('#sheet-design-btn');
+  await expect(button).toHaveAccessibleName('Download a design sheet (PDF)');
+
+  const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);
+  expect(download.suggestedFilename()).toMatch(/^decorait-design-\d{4}-\d{2}-\d{2}\.pdf$/);
+  const path = await download.path();
+  const { readFileSync } = await import('node:fs');
+  const pdf = readFileSync(path);
+  const text = pdf.toString('latin1');
+  expect(text.startsWith('%PDF-1.4')).toBe(true);
+  expect(text).toContain('/MediaBox [0 0 792 612]');
+  expect(text).toContain('/Title (DecorAIt design: Minimalist)');
+  // The JPEG page, a few hundred kB, not a screenshot of the app.
+  expect(pdf.length).toBeGreaterThan(100_000);
+  expect(pdf.length).toBeLessThan(2_500_000);
+  // Each store search is a link, and so is the site.
+  const uris = [...text.matchAll(/\/URI \(([^)]+)\)/g)].map((m) => m[1]);
+  expect(uris).toContain('https://www.amazon.com/s?k=cream%20boucle%20sofa');
+  expect(uris.some((u) => u.includes('wayfair') && u.includes('round%20jute%20rug'))).toBe(true);
+  expect(uris.at(-1)).toBe(new URL(page.url()).origin);
+  if (process.env.SHOT_DIR) (await import('node:fs')).copyFileSync(path, `${process.env.SHOT_DIR}/sheet.pdf`);
+  await expect(button).not.toHaveAttribute('aria-busy', 'true');
+  await context.close();
 });
