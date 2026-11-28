@@ -3,16 +3,16 @@
  * search matches, and what an empty tab says. No DOM here, so it is unit-tested
  * (test/unit/library.test.mjs); main.js draws it.
  *
- * One library at /library/{designs,plans,builds} replaces the old My Designs
+ * One library at /library/{rooms,designs,plans,builds} replaces the old My Designs
  * pop-up (.design/decorait-overhaul/TASKS.md, C6 and I1).
  */
 
-export const LIBRARY_TABS = ['designs', 'plans', 'builds'];
+export const LIBRARY_TABS = ['rooms', 'designs', 'plans', 'builds'];
 
 /** Search appears once a tab holds more than this many items. */
 export const SEARCH_THRESHOLD = 12;
 
-export const TAB_LABELS = { designs: 'Designs', plans: 'Floor plans', builds: 'Builds' };
+export const TAB_LABELS = { rooms: 'Rooms', designs: 'Designs', plans: 'Floor plans', builds: 'Builds' };
 
 export function normaliseTab(tab) {
     return LIBRARY_TABS.includes(tab) ? tab : 'designs';
@@ -111,6 +111,13 @@ export function emptyState(tab, { signedIn = false, query = '', failed = false }
         };
     }
     switch (t) {
+        case 'rooms':
+            return {
+                icon: 'home',
+                title: 'No rooms yet',
+                text: 'Redesign a room and it’s kept here with every version, ready to pick up again on any device.',
+                actions: [{ id: 'new-design', label: 'Redesign a room', primary: true }],
+            };
         case 'plans':
             return {
                 icon: 'grid',

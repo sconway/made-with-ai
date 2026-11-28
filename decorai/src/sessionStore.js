@@ -54,7 +54,8 @@ async function withStore(mode, fn) {
 
 /**
  * @param {{ original: string, isRoomEmpty: boolean,
- *           versions: Array<{ imageUrl: string, meta?: object }> }} session
+ *           versions: Array<{ imageUrl: string, meta?: object }>,
+ *           room?: { id: string, name: string, auto?: boolean, guessed?: boolean }|null }} session
  */
 export async function saveRedesignSession(session) {
     try {
@@ -64,6 +65,10 @@ export async function saveRedesignSession(session) {
             original: session.original,
             isRoomEmpty: !!session.isRoomEmpty,
             versions: (session.versions || []).slice(-MAX_STORED_VERSIONS),
+            // The account's room for these versions (src/rooms.js), if made.
+            room: session.room && typeof session.room.id === 'string'
+                ? { id: session.room.id, name: String(session.room.name || ''), auto: !!session.room.auto, guessed: !!session.room.guessed }
+                : null,
         }, KEY));
         return true;
     } catch (err) {

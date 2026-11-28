@@ -111,19 +111,36 @@ AI floor-plan import.
   oldest design makes way for the new one. An account holding more than its
   limit (a subscriber whose plan ended) loses nothing: new designs just aren't
   saved until it is back under the limit (`lib/designRetention.js`).
-- The library (`/library/{designs,plans,builds}`, `src/library.js`) shows
-  designs, floor plans and woodworking builds in one sheet, with search once a
-  tab holds more than 12 items. The editors keep their own quick switchers.
+- The library (`/library/{rooms,designs,plans,builds}`, `src/library.js`) shows
+  rooms, designs, floor plans and woodworking builds in one sheet, with search
+  once a tab holds more than 12 items. The editors keep their own quick
+  switchers.
+- **Rooms** keep a redesign on the account. Signed in, a new photo becomes a
+  room once its first version is saved; each version after that is added to
+  it, and opening the room from the library brings back the photo and every
+  version on any device. The room is named for what's in it ("Living room",
+  from the Shop this look pieces) or the day it was started, and the heading
+  on the result renames it. A visitor's first design becomes their first room
+  when they sign up. A room stores only its original photo
+  (`<user>/rooms/<id>/` in the designs bucket); its versions are the saved
+  designs, so a design the library lets go of drops out of the room
+  (`lib/rooms.js`, `src/rooms.js`). Each account can have
+  `MAX_ROOMS_PER_USER` rooms (default 100). Run `sql/rooms.sql` once to turn
+  rooms on; until then the Rooms tab is hidden and versions are saved one by
+  one as before.
 - "Shop this look" (`src/shop.js`) lists store searches for the pieces in the
   version on screen. Once a version is made, the server asks a vision model
-  what's in it (`POST /api/shop/pieces`, `src/shopPieces.js`; `gpt-4o-mini` at
-  low detail by default, `SHOP_PIECES_MODEL` to change, limited per IP by
-  `RATE_LIMIT_SHOP_PIECES_MAX_PER_IP`). Each piece gets a numbered row and a
+  what's in it and where (`POST /api/shop/pieces`, `src/shopPieces.js`). Claude
+  (`claude-haiku-5-5` at low effort by default, `SHOP_PIECES_MODEL` for another
+  Claude model, such as `claude-opus-5-5`) is told the photo's size (`lib/imageSize.js`) and answers with
+  each piece's box in its pixels, as structured output; the marker sits at the
+  box's center, nudged aside where two would overlap. Limited per IP by
+  `RATE_LIMIT_SHOP_PIECES_MAX_PER_IP`. Each piece gets a numbered row and a
   matching marker on the picture's "after" side. A marker opens the piece's
   menu: Shop points to its row; Swap… (one-tap ideas, or your own words),
   Remove and Change the rest… paint the piece's box into "Edit one thing"
   and run the same region edit, with the piece already named. The answer is
-  saved with the version, so each version is asked about once. Until it comes, or without an OpenAI key, the list is the items
+  saved with the version, so each version is asked about once. Until it comes, or without an Anthropic key, the list is the items
   picked, or a few pieces that carry the style. Either way the links are
   store searches for similar pieces, and the list says so. Retailers default to Amazon,
   Wayfair and Target (`SHOP_RETAILERS`). Affiliate IDs are optional settings:
@@ -277,6 +294,8 @@ Before opening the app to the public, complete this checklist:
      concurrent requests can't over-spend a user's credits or monthly cap.
    - `sql/anonymous_generations.sql` — only if you enable pre-signup generations
      (see below). Without it the feature refuses every request and logs why.
+   - `sql/rooms.sql` — keeps each redesign as a room on the account. Without it
+     the Rooms tab is hidden and the server logs `[rooms] … rooms are off`.
 2. **Enable "Confirm email"** in Supabase (Authentication → Providers → Email). The
    server also enforces this on every paid endpoint (`requireConfirmed`), so disposable
    accounts can't farm the AI providers — but the dashboard toggle should be on too.
@@ -308,14 +327,16 @@ Before opening the app to the public, complete this checklist:
 
 ### Pre-signup generations
 
-A first-time visitor can generate one design before creating an account, so the
-product proves itself before it asks for anything. This deliberately opens a paid
-AI endpoint to unauthenticated traffic, so it is **off unless you configure it**:
+Signed out, a visitor can't generate: pressing Generate asks them to create an
+account. Optionally, a first-time visitor can generate a design before creating an
+account, so the product proves itself before it asks for anything. This
+deliberately opens a paid AI endpoint to unauthenticated traffic, so it is **off
+unless you configure it** (`ANON_FREE_GENERATIONS` above 0 *and* the secret):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `ANON_DEVICE_SECRET` | *(empty)* | HMAC key for the device cookie. **Required** — without it the feature stays off regardless of the settings below, because an unsigned device id is trivially forged. Generate with `openssl rand -hex 32`. |
-| `ANON_FREE_GENERATIONS` | `1` | Generations granted per device before signup. `0` disables. |
+| `ANON_FREE_GENERATIONS` | `0` | Generations granted per device before signup. `0` (the default) means signed-out visitors can't generate. |
 | `ANON_MAX_PER_IP_PER_DAY` | `5` | Backstop against "clear the cookie, get another run". Don't set this so low that an office behind one NAT locks everyone out. |
 
 What bounds the exposure:

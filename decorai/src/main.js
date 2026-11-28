@@ -31,10 +31,12 @@ import {
     describeGate, formatPrice, saveUpgradeReturn, takeUpgradeReturn, DEFAULT_SUBSCRIPTION, DEFAULT_SAVED_DESIGNS,
 } from './upgrade.js';
 import { buildShopList, hasAffiliateLinks, shopHint } from './shop.js';
-import { buildPieceList, parsePieces, PIECES_HINT, imageContentRect, markerPosition, pieceEditBox, boxStrokes, swapIdeas, swapInstruction } from './shopPieces.js';
+import { buildPieceList, parsePieces, PIECES_HINT, imageContentRect, markerPosition, spreadMarkers, pieceEditBox, boxStrokes, swapIdeas, swapInstruction } from './shopPieces.js';
 import { sheetContent, imagePdf } from './designSheet.js';
 import { drawDesignSheet } from './designSheetCanvas.js';
 import { loadImage } from './shareImage.js';
+import { conformToFrame } from './resultFrame.js';
+import { suggestRoomName, roomCardMeta, roomVersions, tidyRoomName } from './rooms.js';
 import { foldedHistoryIds, HISTORY_GRID_CELLS } from './historyFold.js';
 import { variationMeta, variationBase, isHd } from './variations.js';
 import { DESIGN_STYLES, popularStyles, stylesByGroup, findStyle, mapPromptToProplabsStyle, proplabsCanExpressStyle, FURNISH_EMPTY_ROOM_PROMPT, styleThumbnail } from './styleCatalog.js';
@@ -441,9 +443,11 @@ function fitResultsPhotoNow(section) {
     section.classList.remove('re-header-top', 're-roomy');
     const mode = getComputedStyle(section).getPropertyValue('--re-fit').trim();
     if (!mode) return;
+    // Fitted to the original photo, not the version on screen: every version
+    // shows in the same frame, so the view doesn't move between versions.
     const card = section.querySelector('.design-card');
-    const generated = card?.querySelector('.generated-image');
-    const photo = generated?.naturalWidth ? generated : card?.querySelector('.original-image');
+    const original = card?.querySelector('.original-image');
+    const photo = original?.naturalWidth ? original : card?.querySelector('.generated-image');
     if (!photo?.naturalWidth) return; // refits when it loads
     const ratio = photo.naturalWidth / photo.naturalHeight;
     const display = section.querySelector('.results-display');
@@ -617,6 +621,15 @@ function suggestPremiumForEmptyRoom(design) {
     );
 }
 
+/**
+ * A result, ready to show: in the original photo's shape (src/resultFrame.js),
+ * then put back into the photo if only an area was edited.
+ */
+async function finishResult(design, imageUrl) {
+    const frame = design?.originalImageUrl || currentUploadedImage;
+    return applyRegion(design, await conformToFrame(imageUrl, frame));
+}
+
 async function applyRegion(design, imageUrl) {
     const r = design?.region;
     if (!r || !imageUrl) return imageUrl;
@@ -788,7 +801,6 @@ const quickEditPremiumToggle = document.getElementById('quick-edit-premium-toggl
 
 // Auth elements
 const loginBtn = document.getElementById('login-btn');
-const signupBtn = document.getElementById('signup-btn');
 const authModal = document.getElementById('auth-modal');
 const closeModalBtn = document.getElementById('close-modal-btn');
 const loginForm = document.getElementById('login-form');
@@ -1071,7 +1083,7 @@ const SHOP_PIECES_URL = `${PROXY_SERVER_URL}/api/shop/pieces`;
 const REPLICATE_MODEL_VERSION = 'stability-ai/stable-diffusion-3.5-large'; // Example version, check replicate for latest/best
 
 function setHeaderActionsEnabled(enabled) {
-    for (const id of ['layout-editor-btn', 'woodworking-editor-btn', 'login-btn', 'signup-btn']) {
+    for (const id of ['layout-editor-btn', 'woodworking-editor-btn', 'login-btn']) {
         const el = document.getElementById(id);
         if (!el) continue;
         el.disabled = !enabled;
@@ -2337,14 +2349,17 @@ async function onGenerationSuccess(imageUrl, saveMeta = {}) {
         duration_ms: generationStartedAt ? Date.now() - generationStartedAt : undefined,
     });
     generationStartedAt = 0;
-    pushDesignHistory(imageUrl, {
+    const entry = pushDesignHistory(imageUrl, {
         prompt: saveMeta.prompt || '',
         model: saveMeta.model || null,
         sourceType: saveMeta.sourceType || 'room-design',
         metadata: saveMeta.metadata && typeof saveMeta.metadata === 'object' ? saveMeta.metadata : {},
         variation: saveMeta.variation || null,
     });
-    await autoSaveGeneratedDesign(imageUrl, saveMeta);
+    // Saved to the library, then to its room (src/rooms.js). Signed out, it
+    // waits: signing in saves it then (syncRoom).
+    if (currentUser) await saveVersionToAccount(entry, () => autoSaveGeneratedDesign(imageUrl, saveMeta));
+    scheduleRoomSync();
     libraryState.items.designs = null; // the library re-reads it next time
     // A new saved design may be the user's first — re-check so the
     // "use a saved design" option appears without needing a reload.
@@ -2497,7 +2512,7 @@ function renderDesignPreviewDetails(design) {
 const libraryState = {
     tab: 'designs',
     // null = not loaded yet, 'error' = failed, otherwise an array
-    items: { designs: null, plans: null, builds: null },
+    items: { rooms: null, designs: null, plans: null, builds: null },
     designsMeta: null,
     query: '',
     // true when opening the library added a history entry, so closing can go back
@@ -2572,7 +2587,8 @@ function closeLibrary({ leaveUrl = false } = {}) {
 }
 
 function selectLibraryTab(tab, { focusTab = false } = {}) {
-    const t = normaliseTab(tab);
+    // Rooms only once the server keeps them (sql/rooms.sql).
+    const t = normaliseTab(tab) === 'rooms' && !appConfig?.roomsEnabled ? 'designs' : normaliseTab(tab);
     const changed = t !== libraryState.tab;
     libraryState.tab = t;
     if (changed) {
@@ -2630,7 +2646,9 @@ async function loadLibraryTab(tab, bustCache = false) {
     libraryState.items[t] = null;
     if (t === libraryState.tab) renderLibrary();
     try {
-        if (t === 'designs') {
+        if (t === 'rooms') {
+            libraryState.items.rooms = await fetchRooms();
+        } else if (t === 'designs') {
             const page = await fetchSavedDesignsPage(bustCache);
             libraryState.items.designs = page.designs;
             libraryState.designsMeta = page;
@@ -2664,6 +2682,7 @@ function renderLibrary() {
     if (!grid || !empty) return;
 
     document.querySelectorAll('#library-panel .library-tab').forEach((btn) => {
+        btn.hidden = btn.dataset.tab === 'rooms' && !appConfig?.roomsEnabled;
         const count = btn.querySelector('.library-tab-count');
         const label = currentUser ? libraryCountLabel(btn.dataset.tab) : '';
         if (count) count.textContent = label ? ` ${label}` : '';
@@ -2715,7 +2734,9 @@ function renderLibrary() {
         return;
     }
     for (const item of shown) {
-        grid.appendChild(tab === 'designs' ? designCard(item) : tab === 'plans' ? planCard(item) : buildCard(item));
+        grid.appendChild(tab === 'designs' ? designCard(item)
+            : tab === 'rooms' ? roomCard(item)
+                : tab === 'plans' ? planCard(item) : buildCard(item));
     }
     if (typeof feather !== 'undefined') feather.replace();
 }
@@ -2814,7 +2835,7 @@ function designCard(design) {
 }
 
 /** A floor plan or build: open on the main part, delete on the side. */
-function itemCard({ name, updatedAt, thumbSrc, icon, openLabel, onOpen, onDelete }) {
+function itemCard({ name, updatedAt, meta: metaText = null, thumbSrc, icon, openLabel, onOpen, onDelete }) {
     const card = document.createElement('div');
     card.className = 'library-card library-card--row';
     const main = document.createElement('button');
@@ -2843,7 +2864,7 @@ function itemCard({ name, updatedAt, thumbSrc, icon, openLabel, onOpen, onDelete
     title.textContent = name;
     const meta = document.createElement('span');
     meta.className = 'library-card-meta';
-    meta.textContent = updatedAt ? `Updated ${formatLayoutDate(updatedAt)}` : '';
+    meta.textContent = metaText ?? (updatedAt ? `Updated ${formatLayoutDate(updatedAt)}` : '');
     text.append(title, meta);
     main.append(thumb, text);
     main.addEventListener('click', onOpen);
@@ -2927,10 +2948,11 @@ async function deleteBuildFromLibrary(id, name) {
 /** Sign-in, sign-out or a new plan: what the library shows has changed. */
 let libraryAuthKey = null;
 function onLibraryAuthChange() {
+    onRoomAuthChange();
     const key = `${currentUser?.id || 'anon'}:${userHasSubscription ? 'sub' : 'free'}`;
     if (key === libraryAuthKey) return;
     libraryAuthKey = key;
-    libraryState.items = { designs: null, plans: null, builds: null };
+    libraryState.items = { rooms: null, designs: null, plans: null, builds: null };
     libraryState.designsMeta = null;
     if (isLibraryOpen()) selectLibraryTab(libraryState.tab);
 }
@@ -2950,15 +2972,17 @@ function initLibrary() {
         openUpgrade('library');
     });
     const tabs = Array.from(panel.querySelectorAll('.library-tab'));
-    tabs.forEach((btn, i) => {
+    tabs.forEach((btn) => {
         btn.addEventListener('click', () => selectLibraryTab(btn.dataset.tab));
-        // Arrow keys move along the tabs (WAI-ARIA tabs pattern).
+        // Arrow keys move along the tabs shown (WAI-ARIA tabs pattern).
         btn.addEventListener('keydown', (e) => {
+            const shown = tabs.filter((t) => !t.hidden);
+            const i = shown.indexOf(btn);
             let next = null;
-            if (e.key === 'ArrowRight') next = tabs[(i + 1) % tabs.length];
-            else if (e.key === 'ArrowLeft') next = tabs[(i - 1 + tabs.length) % tabs.length];
-            else if (e.key === 'Home') next = tabs[0];
-            else if (e.key === 'End') next = tabs[tabs.length - 1];
+            if (e.key === 'ArrowRight') next = shown[(i + 1) % shown.length];
+            else if (e.key === 'ArrowLeft') next = shown[(i - 1 + shown.length) % shown.length];
+            else if (e.key === 'Home') next = shown[0];
+            else if (e.key === 'End') next = shown[shown.length - 1];
             if (!next) return;
             e.preventDefault();
             selectLibraryTab(next.dataset.tab, { focusTab: true });
@@ -3166,17 +3190,17 @@ function showAuthModal(mode = 'login') {
     if (signupError) signupError.classList.add('hidden');
     hideLoginResendBlock();
     if (mode === 'login') {
-        if (authModalTitle) authModalTitle.textContent = 'Sign In';
+        if (authModalTitle) authModalTitle.textContent = 'Sign in';
         if (loginForm) loginForm.classList.remove('hidden');
         if (signupForm) signupForm.classList.add('hidden');
-        if (authSwitchText) authSwitchText.textContent = "Don't have an account?";
-        if (authSwitchBtn) authSwitchBtn.textContent = 'Sign Up';
+        if (authSwitchText) authSwitchText.textContent = 'New here?';
+        if (authSwitchBtn) authSwitchBtn.textContent = 'Create an account';
     } else {
-        if (authModalTitle) authModalTitle.textContent = 'Create Account';
+        if (authModalTitle) authModalTitle.textContent = 'Create an account';
         if (loginForm) loginForm.classList.add('hidden');
         if (signupForm) signupForm.classList.remove('hidden');
         if (authSwitchText) authSwitchText.textContent = 'Already have an account?';
-        if (authSwitchBtn) authSwitchBtn.textContent = 'Sign In';
+        if (authSwitchBtn) authSwitchBtn.textContent = 'Sign in';
     }
     if (signupSuccess) signupSuccess.classList.add('hidden');
     if (signupEmailExists) signupEmailExists.classList.add('hidden');
@@ -3232,7 +3256,7 @@ function setLoginSubmitLoading(loading) {
         btn.disabled = false;
         btn.classList.remove('auth-submit-btn--loading');
         btn.removeAttribute('aria-busy');
-        btn.textContent = btn.dataset.defaultLabel || 'Sign In';
+        btn.textContent = btn.dataset.defaultLabel || 'Sign in';
     }
 }
 
@@ -3865,7 +3889,6 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // Auth event listeners
     if (loginBtn) loginBtn.addEventListener('click', () => showAuthModal('login'));
-    if (signupBtn) signupBtn.addEventListener('click', () => showAuthModal('signup'));
     if (closeModalBtn) closeModalBtn.addEventListener('click', hideAuthModal);
     if (authModal) {
         authModal.addEventListener('click', (event) => {
@@ -6716,7 +6739,7 @@ async function generateDesigns(options = {}) {
 
         // Enforce the region boundary on the way back. Must happen before the
         // image is displayed or saved so both show the same thing.
-        imageUrl = await applyRegion(initialDesign, imageUrl);
+        imageUrl = await finishResult(initialDesign, imageUrl);
 
         initialDesign.imageUrl = imageUrl;
         initialDesign.loading = false;
@@ -6969,7 +6992,7 @@ async function retryImageGeneration() {
     try {
         // An erase retries as an erase: same photo, same mask, same model.
         if (design.route === 'erase' && design.region?.eraseMask) {
-            const erased = await applyRegion(design, await generateEraseWithBria(design.region));
+            const erased = await finishResult(design, await generateEraseWithBria(design.region));
             design.imageUrl = erased;
             design.loading = false;
             design.needsRetry = false;
@@ -7082,7 +7105,7 @@ async function retryImageGeneration() {
             }
         }
 
-        imageUrl = await applyRegion(design, imageUrl);
+        imageUrl = await finishResult(design, imageUrl);
 
         design.imageUrl = imageUrl;
         design.loading = false;
@@ -7522,7 +7545,7 @@ async function runFallbackOnDesign(designIndex, design, modelType = 'img2img') {
         } else if (typeof imageUrls === 'string') {
             imageUrl = imageUrls;
         }
-        imageUrl = await applyRegion(design, imageUrl);
+        imageUrl = await finishResult(design, imageUrl);
 
         design.imageUrl = imageUrl;
         design.loading = false;
@@ -7628,7 +7651,7 @@ async function regenerateWithPremiumModel(designIndex) {
             skipSave: !!design.region,
             regionPrompt: edit?.prompt,
         });
-        const finalUrl = await applyRegion(design, premiumResult.imageUrl);
+        const finalUrl = await finishResult(design, premiumResult.imageUrl);
         design.imageUrl = finalUrl;
         design.loading = false;
         design.modelUsed = 'openai';
@@ -7740,6 +7763,8 @@ function displayDesigns(designs) {
 
 /** Reset history when starting a fresh upload. */
 function resetDesignHistory() {
+    // A new photo, or a saved design opened on its own: not the room it was.
+    setCurrentRoom(null);
     designHistory = [];
     selectedHistoryId = null;
     historyExpanded = false;
@@ -7771,7 +7796,7 @@ function pushDesignHistory(imageUrl, meta = null) {
     if (last && last.imageUrl === imageUrl) {
         selectedHistoryId = last.id;
         renderDesignHistory();
-        return;
+        return last;
     }
     const generationCount = designHistory.filter(h => !h.isOriginal).length + 1;
     const entry = {
@@ -7785,6 +7810,7 @@ function pushDesignHistory(imageUrl, meta = null) {
     selectedHistoryId = entry.id;
     renderDesignHistory();
     persistRedesignSession();
+    return entry;
 }
 
 // ── Redesign session persistence (see src/sessionStore.js) ───────────────────
@@ -7819,7 +7845,7 @@ function persistRedesignSession() {
         // Fetching images takes time — if the user started over or picked a
         // different photo meanwhile, this snapshot is no longer the session.
         if (currentUploadedImage !== original) return;
-        await saveRedesignSession({ original, isRoomEmpty, versions });
+        await saveRedesignSession({ original, isRoomEmpty, versions, room: currentRoom });
     }).catch(err => console.warn('[session] persist failed:', err));
 }
 
@@ -7875,6 +7901,8 @@ async function restoreRedesignSession({ force = false } = {}) {
             durableImageCache.set(v.imageUrl, v.imageUrl);
             pushDesignHistory(v.imageUrl, v.meta || null);
         }
+        // Still the room these versions belong to (resetDesignHistory let it go).
+        if (saved.room?.id) setCurrentRoom(saved.room);
     } catch (err) {
         console.warn('[session] restore failed:', err);
     } finally {
@@ -7882,6 +7910,8 @@ async function restoreRedesignSession({ force = false } = {}) {
     }
     // A version saved before its pieces were read asks for them now.
     renderShopLook();
+    // Versions made before signing in become a room once signed in.
+    scheduleRoomSync();
 }
 
 /**
@@ -7912,6 +7942,299 @@ async function offerResume() {
 function hideResumeOffer() {
     const btn = document.getElementById('upload-resume');
     if (btn) btn.hidden = true;
+}
+
+// ── Rooms (src/rooms.js; the server's side is lib/rooms.js) ─────────────────
+// Signed in, a photo and every version made from it are one room on the
+// account: made with the first saved version, added to as versions arrive,
+// listed in the library, and opened again on any device.
+
+const ROOMS_URL = `${PROXY_SERVER_URL}/api/rooms`;
+/** The room on screen: { id, name, auto } (auto: the app chose the name). Null until made. */
+let currentRoom = null;
+/** History entry id → the save of its design, so each version is saved once. */
+const versionSaves = new Map();
+let roomSyncTimer = null;
+let roomSyncChain = Promise.resolve();
+let roomLimitSaid = false;
+
+function roomsAvailable() {
+    return !!(currentUser && currentSession?.access_token && appConfig?.roomsEnabled);
+}
+
+function roomFetch(path = '', method = 'GET', body = undefined) {
+    return fetch(`${ROOMS_URL}${path}`, {
+        method,
+        headers: {
+            Authorization: `Bearer ${currentSession?.access_token || ''}`,
+            ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+    });
+}
+
+function setCurrentRoom(room) {
+    currentRoom = room ? { id: room.id, name: room.name, auto: !!room.auto, guessed: !!room.guessed } : null;
+    renderRoomTitle();
+}
+
+/** Save a version's design to the library once, remembering its id on the version. */
+function saveVersionToAccount(entry, save) {
+    if (!entry || entry.isOriginal) return Promise.resolve(null);
+    if (entry.meta?.designId) return Promise.resolve(entry.meta.designId);
+    if (!versionSaves.has(entry.id)) {
+        versionSaves.set(entry.id, (async () => {
+            const id = await save();
+            if (id) entry.meta = { ...(entry.meta || {}), designId: id };
+            return id;
+        })());
+    }
+    return versionSaves.get(entry.id);
+}
+
+function scheduleRoomSync() {
+    if (!roomsAvailable()) return;
+    clearTimeout(roomSyncTimer);
+    roomSyncTimer = setTimeout(() => {
+        roomSyncChain = roomSyncChain.then(syncRoom).catch((err) => console.warn('[rooms] sync failed:', err));
+    }, 400);
+}
+
+/**
+ * Bring the room up to date with the versions on screen: save any not yet in
+ * the library (made before signing in), then make the room or add to it.
+ * One at a time (roomSyncChain), so a room is never made twice.
+ */
+async function syncRoom() {
+    if (!roomsAvailable() || !currentUploadedImage) return;
+    const photo = currentUploadedImage;
+    for (const entry of designHistory) {
+        if (entry.isOriginal || entry.meta?.designId) continue;
+        const image = durableImageCache.get(entry.imageUrl) || await toDurableImage(entry.imageUrl);
+        await saveVersionToAccount(entry, () => autoSaveGeneratedDesign(image, entry.meta || {}));
+    }
+    if (currentUploadedImage !== photo) return;
+    const versions = roomVersions(designHistory);
+    if (!versions.length) return;
+    const firstPieces = designHistory.find((h) => !h.isOriginal && h.meta?.pieces?.length)?.meta?.pieces || null;
+
+    if (currentRoom) {
+        const room = currentRoom;
+        // A name the app chose from the date gives way to one the pieces suggest.
+        const better = room.auto && !room.guessed ? suggestRoomName({ pieces: firstPieces }) : null;
+        const resp = await roomFetch(`/${room.id}`, 'PATCH', { versions, ...(better?.guessed ? { name: better.name } : {}) });
+        if (resp.status === 404) {
+            // Deleted, or another account's: start a new one.
+            if (currentRoom?.id === room.id) setCurrentRoom(null);
+            return syncRoom();
+        }
+        if (!resp.ok) throw new Error(`PATCH ${resp.status}`);
+        if (better?.guessed && currentRoom?.id === room.id && currentRoom.auto) {
+            setCurrentRoom({ ...currentRoom, name: better.name, guessed: true });
+            persistRedesignSession();
+        }
+        libraryState.items.rooms = null;
+        return;
+    }
+
+    const original = await toDurableImage(photo);
+    if (typeof original !== 'string' || !original.startsWith('data:')) return;
+    const { name, guessed } = suggestRoomName({ pieces: firstPieces });
+    const resp = await roomFetch('', 'POST', { name, original, versions });
+    if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        if (data.code === 'ROOM_LIMIT' && !roomLimitSaid) {
+            roomLimitSaid = true;
+            showToastMessage(data.error, 'info');
+        }
+        throw new Error(`POST ${resp.status}`);
+    }
+    const made = await resp.json();
+    if (currentUploadedImage !== photo) return;
+    setCurrentRoom({ id: made.id, name: made.name, auto: true, guessed });
+    libraryState.items.rooms = null;
+    persistRedesignSession();
+    track('room_created', { versions: versions.length, named_from_pieces: guessed });
+}
+
+/** Signing in saves the session as a room; signing out (or in as someone else) leaves it. */
+let roomAuthUserId;
+function onRoomAuthChange() {
+    const id = currentUser?.id || null;
+    if (roomAuthUserId === id) return;
+    const before = roomAuthUserId;
+    roomAuthUserId = id;
+    if (before && currentRoom) setCurrentRoom(null);
+    if (id) scheduleRoomSync();
+}
+
+/** The results heading: the room's name, which renames it when picked. */
+function renderRoomTitle() {
+    const h2 = document.querySelector('#results-section .results-header h2');
+    if (!h2) return;
+    h2.dataset.defaultHtml ||= h2.innerHTML;
+    if (!currentRoom) {
+        if (h2.classList.contains('is-room')) {
+            h2.classList.remove('is-room');
+            h2.innerHTML = h2.dataset.defaultHtml;
+        }
+        return;
+    }
+    h2.classList.add('is-room');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'room-title';
+    btn.id = 'room-title';
+    btn.title = 'Rename this room';
+    btn.setAttribute('aria-label', `${currentRoom.name}. Rename this room`);
+    const text = document.createElement('span');
+    text.className = 'room-title-text';
+    text.textContent = currentRoom.name;
+    const icon = document.createElement('i');
+    icon.setAttribute('data-feather', 'edit-2');
+    icon.setAttribute('aria-hidden', 'true');
+    btn.append(text, icon);
+    btn.addEventListener('click', startRoomRename);
+    h2.replaceChildren(btn);
+    if (typeof feather !== 'undefined') feather.replace();
+}
+
+function startRoomRename() {
+    const h2 = document.querySelector('#results-section .results-header h2');
+    if (!h2 || !currentRoom) return;
+    const room = currentRoom;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'room-title-input';
+    input.value = room.name;
+    input.maxLength = 60;
+    input.autocomplete = 'off';
+    input.setAttribute('aria-label', 'Room name');
+    let done = false;
+    const finish = async (save) => {
+        if (done) return;
+        done = true;
+        const name = tidyRoomName(input.value);
+        if (!save || !name || name === room.name || currentRoom?.id !== room.id) {
+            renderRoomTitle();
+            document.getElementById('room-title')?.focus();
+            return;
+        }
+        setCurrentRoom({ ...room, name, auto: false });
+        document.getElementById('room-title')?.focus();
+        persistRedesignSession();
+        try {
+            const resp = await roomFetch(`/${room.id}`, 'PATCH', { name });
+            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+            libraryState.items.rooms = null;
+            track('room_renamed', {});
+        } catch (err) {
+            console.warn('[rooms] rename failed:', err);
+            showToastMessage('The new name wasn’t saved. Try again in a moment.', 'error');
+        }
+    };
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+        if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    });
+    input.addEventListener('blur', () => finish(true));
+    h2.replaceChildren(input);
+    input.focus();
+    input.select();
+}
+
+/** Open a room from the library: its photo and every version still kept. */
+async function openRoom(id) {
+    closeLibrary({ leaveUrl: true });
+    let room;
+    try {
+        const resp = await roomFetch(`/${id}`);
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        room = await resp.json();
+    } catch (err) {
+        console.warn('[rooms] open failed:', err);
+        showToastMessage('That room didn’t open. Try again in a moment.', 'error');
+        return;
+    }
+    if (!room.versions?.length) {
+        showToastMessage('This room’s versions are no longer in your library.', 'info');
+        return;
+    }
+    // A copy of the photo that outlives its signed link.
+    const original = await toDurableImage(room.originalUrl);
+    const latest = room.versions[room.versions.length - 1];
+    restoringSession = true;
+    try {
+        currentUploadedImage = original;
+        if (roomPreview) roomPreview.src = original;
+        isRoomActuallyEmpty = latest.meta?.metadata?.roomType === 'empty';
+        applyDetectedRoomType();
+        await loadSavedDesignIntoResults({
+            id: latest.designId,
+            imageUrl: latest.imageUrl,
+            prompt: latest.meta?.prompt || '',
+            model: latest.meta?.model || null,
+            sourceType: latest.meta?.sourceType || 'room-design',
+            metadata: latest.meta?.metadata || {},
+        });
+        resetDesignHistory();
+        seedDesignHistoryWithOriginal();
+        for (const v of room.versions) {
+            const entry = pushDesignHistory(v.imageUrl, { ...(v.meta || {}), designId: v.designId });
+            if (entry) versionSaves.set(entry.id, Promise.resolve(v.designId));
+        }
+        setCurrentRoom({ id: room.id, name: room.name, auto: false });
+    } catch (err) {
+        console.warn('[rooms] could not show the room:', err);
+    } finally {
+        restoringSession = false;
+    }
+    renderShopLook();
+    persistRedesignSession();
+    if (room.missing > 0) {
+        const n = room.missing;
+        showToastMessage(`${n} older ${n === 1 ? 'version is' : 'versions are'} no longer in your library, so ${n === 1 ? 'it isn’t' : 'they aren’t'} shown.`, 'info');
+    }
+    track('room_opened', { versions: room.versions.length, missing: room.missing || 0 });
+}
+
+async function fetchRooms() {
+    if (!currentSession?.access_token) return [];
+    const resp = await roomFetch('');
+    if (!resp.ok) throw new Error(`rooms ${resp.status}`);
+    const data = await resp.json();
+    return Array.isArray(data.rooms) ? data.rooms : [];
+}
+
+function roomCard(room) {
+    return itemCard({
+        name: room.name || 'Room',
+        meta: roomCardMeta(room, formatLayoutDate),
+        thumbSrc: room.coverUrl || null,
+        icon: 'home',
+        openLabel: 'Open room',
+        onOpen: () => openRoom(room.id),
+        onDelete: () => deleteRoomFromLibrary(room),
+    });
+}
+
+async function deleteRoomFromLibrary(room) {
+    const name = room.name || 'this room';
+    const ok = await showConfirmDialog(
+        `Delete “${name}”? Its photo is deleted; its versions stay in Designs. This can’t be undone.`,
+        'Delete room', 'Delete', 'Cancel',
+    );
+    if (!ok) return;
+    try {
+        const resp = await roomFetch(`/${room.id}`, 'DELETE');
+        if (!resp.ok && resp.status !== 204) throw new Error(`HTTP ${resp.status}`);
+        if (currentRoom?.id === room.id) setCurrentRoom(null);
+        showToastMessage('Room deleted.', 'success');
+        loadLibraryTab('rooms', true);
+    } catch (err) {
+        console.warn('[rooms] delete failed:', err);
+        showToastMessage('That room wasn’t deleted. Try again in a moment.', 'error');
+    }
 }
 
 // ── Shop this look (src/shop.js) ─────────────────────────────────────────────
@@ -8057,6 +8380,7 @@ async function requestPieces(entry) {
         entry.meta = { ...(entry.meta || {}), pieces: parsePieces({ pieces }) };
         track('shop_pieces_found', { pieces: entry.meta.pieces.length });
         persistRedesignSession();
+        scheduleRoomSync();
         if (getSelectedHistoryEntry()?.id === entry.id) renderShopLook();
     } catch (err) {
         console.warn('[shop] could not list the pieces in this version:', err);
@@ -8064,6 +8388,9 @@ async function requestPieces(entry) {
         clearTimeout(timer);
     }
 }
+
+/** The closest two markers sit, center to center: a 28px dot and a little air. */
+const PIECE_MARKER_GAP = 32;
 
 const pieceMarkerObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => positionPieceMarkers()) : null;
 const pieceMarkerImages = new WeakSet();
@@ -8131,8 +8458,21 @@ function positionPieceMarkers() {
     const boxW = img.clientWidth;
     const boxH = img.clientHeight;
     const content = imageContentRect(boxW, boxH, img.naturalWidth, img.naturalHeight, getComputedStyle(img).objectFit);
-    layer.querySelectorAll('.piece-marker').forEach((btn, i) => {
-        const pos = pieces[i] ? markerPosition(pieces[i], content, boxW, boxH) : null;
+    const buttons = [...layer.querySelectorAll('.piece-marker')];
+    const positions = buttons.map((_, i) => (pieces[i] ? markerPosition(pieces[i], content, boxW, boxH) : null));
+    // Markers that would overlap (a rug's center under the coffee table's)
+    // are nudged apart so each number can be read and tapped.
+    const shown = positions.map((pos, i) => (pos ? i : -1)).filter((i) => i >= 0);
+    const spread = spreadMarkers(
+        shown.map((i) => ({ x: (positions[i].left / 100) * boxW, y: (positions[i].top / 100) * boxH })),
+        PIECE_MARKER_GAP,
+        { width: boxW, height: boxH },
+    );
+    shown.forEach((i, k) => {
+        positions[i] = { left: (spread[k].x / boxW) * 100, top: (spread[k].y / boxH) * 100 };
+    });
+    buttons.forEach((btn, i) => {
+        const pos = positions[i];
         btn.hidden = !pos;
         if (pos) {
             btn.style.left = `${pos.left}%`;
@@ -9269,6 +9609,10 @@ async function generateQuickEditWithNanoBanana(sourceImage, prompt, { skipSave =
                 prompt: sentPrompt,
                 // The room, then "Your photo" when the prompt asks for its look.
                 image_input: runImages(imageInput, referenceImage, prompt),
+                // The photo's shape, rounded to the model's nearest fixed
+                // ratio (its default, stated so it stays). finishResult
+                // trims the rest.
+                aspect_ratio: 'match_input_image',
                 output_format: 'png',
             },
         }),

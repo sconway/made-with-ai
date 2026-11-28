@@ -338,6 +338,13 @@ Fixes 2.5 and the quality half of 2.8.
 14. **Unify photo and plan.** One `Project` model: a home has rooms; a room has a
     plan, photos, designs, a shopping list, and a budget. Replaces the flat history
     strip. Fixes 2.7 (structure half).
+    *Rooms done 2026-11-27 (first slice):* a photo and every version made from
+    it are kept on the account as a room (`user_rooms`, `sql/rooms.sql`),
+    named for its pieces or its day and renamed from the result heading, with
+    a Rooms tab in the library that reopens it on any device. Versions point
+    at saved designs, so nothing is stored twice; a visitor's first design
+    becomes their first room on sign-up. Still to come: homes holding several
+    rooms, floor plans and budgets inside a room.
 15. **Fit check.** Join Phase-1 product dimensions to the Phase-3 plan: place a
     candidate sofa in the plan, get clearance warnings and walkway checks. This is the
     feature the positioning sentence promises and nobody else ships. Fixes 2.8.

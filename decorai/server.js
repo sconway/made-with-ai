@@ -21,6 +21,7 @@ import {
   SHARE_REPORT_REASONS,
   SHARE_CACHE_SECONDS,
 } from './lib/shares.js';
+import { createRooms, createRoomsRouter } from './lib/rooms.js';
 import { createQuota } from './lib/quota.js';
 import { createFreeDailyCap } from './lib/freeDailyCap.js';
 import { UPSCALE_MODEL, isUpscale, upscaleInput } from './lib/upscale.js';
@@ -28,7 +29,9 @@ import { editImageParts } from './lib/editImages.js';
 import { createGenerationEvents, parseModelCosts, modelLabel } from './lib/generationEvents.js';
 import { isReturnPath } from './src/upgrade.js';
 import { parseShopConfig } from './src/shop.js';
-import { SHOP_PIECES_SYSTEM, parsePieces } from './src/shopPieces.js';
+import Anthropic from '@anthropic-ai/sdk';
+import { shopPiecesSystem, SHOP_PIECES_SCHEMA, piecesFromPixels } from './src/shopPieces.js';
+import { imageSize } from './lib/imageSize.js';
 import { planDesignRetention, designLimitFor, DEFAULT_FREE_DESIGN_LIMIT, DEFAULT_SUBSCRIBER_DESIGN_LIMIT } from './lib/designRetention.js';
 import {
   resolveCorsOrigin,
@@ -178,14 +181,14 @@ const SHOP_CONFIG = parseShopConfig(process.env);
 const DESIGN_SIGNED_URL_TTL_SEC = parseInt(process.env.DESIGN_SIGNED_URL_TTL_SEC) || 3600;
 
 // ── Anonymous (pre-signup) generations ─────────────────────────────────────
-// A first-time visitor gets this many generations before being asked to create
-// an account, so the product proves itself before it asks for anything.
+// OFF by default: a signed-out visitor can't generate, and is asked to create
+// an account. Setting ANON_FREE_GENERATIONS above 0 gives a first-time visitor
+// that many generations before signing up.
 //
-// Fails closed: requires ANON_DEVICE_SECRET (used to sign the device cookie).
-// Without it the feature stays off no matter what ANON_FREE_GENERATIONS says,
-// because an unsigned device id is trivially forged and the grant would be
-// worthless. Setting the secret is the deliberate act that turns this on.
-const ANON_FREE_GENERATIONS = parseEnvInt('ANON_FREE_GENERATIONS', 1);
+// Fails closed: it also requires ANON_DEVICE_SECRET (used to sign the device
+// cookie), because an unsigned device id is trivially forged and the grant
+// would be worthless.
+const ANON_FREE_GENERATIONS = parseEnvInt('ANON_FREE_GENERATIONS', 0);
 const ANON_DEVICE_SECRET = process.env.ANON_DEVICE_SECRET?.trim() || '';
 // Backstop for the obvious attack: clear the cookie, get another free run.
 // Caps grants per client IP per rolling day. Keep this low — but not so low
@@ -577,6 +580,33 @@ async function refreshShareLinksReady() {
 refreshShareLinksReady().then((ready) => {
   if (!ready && supabase && MAX_SHARED_LINKS_FREE > 0) {
     console.warn('[share] shared_designs table not found — share links are off. Run sql/shared_designs.sql in Supabase.');
+  }
+});
+
+// ── Rooms ────────────────────────────────────────────────────────────────────
+// A room's photo and its versions, on the account: lib/rooms.js, table
+// sql/rooms.sql. Off (the app keeps the session on the device only) until the
+// table exists; re-checked like share links, so running the SQL turns it on.
+const MAX_ROOMS_PER_USER = parseEnvInt('MAX_ROOMS_PER_USER', 100);
+const rooms = createRooms({
+  supabase,
+  bucket: DESIGNS_STORAGE_BUCKET,
+  signUrl: (path) => createSignedDesignUrl(path),
+  maxRooms: MAX_ROOMS_PER_USER,
+});
+let roomsReady = false;
+let roomsCheckedAt = 0;
+async function refreshRoomsReady() {
+  if (roomsReady || MAX_ROOMS_PER_USER <= 0) return roomsReady;
+  if (Date.now() - roomsCheckedAt < 60_000) return false;
+  roomsCheckedAt = Date.now();
+  roomsReady = await rooms.probe().catch(() => false);
+  if (roomsReady) console.log('[rooms] Rooms enabled');
+  return roomsReady;
+}
+refreshRoomsReady().then((ready) => {
+  if (!ready && supabase && MAX_ROOMS_PER_USER > 0) {
+    console.warn('[rooms] user_rooms table not found — rooms are off. Run sql/rooms.sql in Supabase.');
   }
 });
 
@@ -1950,9 +1980,32 @@ app.post('/api/identify-region', identifyRegionLimiter, async (req, res) => {
 });
 
 // ── Shop what's in the picture (src/shopPieces.js) ─────────────────────────
-// Names the pieces in a version so Shop this look can search for them. One
-// small vision call per version (the client keeps the answer), on a cheap
-// model at low detail: listing a room's main pieces doesn't need more.
+// Names the pieces in a version and where each one is, so Shop this look can
+// search for them and a marker can sit on each. One vision call per version
+// (the client keeps the answer). Claude answers with each piece's box in the
+// photo's pixels, which is what it places most accurately; gpt-4o-mini, used
+// before, put markers on bare walls.
+const SHOP_PIECES_DEFAULT_MODEL = 'claude-haiku-5-5';
+const SHOP_PIECES_MODEL = (() => {
+  const wanted = (process.env.SHOP_PIECES_MODEL || '').trim();
+  if (!wanted) return SHOP_PIECES_DEFAULT_MODEL;
+  if (/^claude-[a-z0-9.-]+$/.test(wanted)) return wanted;
+  console.warn(`[shop] SHOP_PIECES_MODEL=${wanted} is not a Claude model; using ${SHOP_PIECES_DEFAULT_MODEL}.`);
+  return SHOP_PIECES_DEFAULT_MODEL;
+})();
+// Haiku (the default) placed pieces as well as Opus in testing, faster and at
+// a fraction of the cost. Other models send a refused request to a fallback
+// model on the server's side; Haiku has none, so a refusal just means no
+// pieces (the list falls back to the style's items).
+const SHOP_PIECES_FALLBACK = !/^claude-haiku-/.test(SHOP_PIECES_MODEL);
+let shopPiecesClient = null;
+function getShopPiecesClient() {
+  const apiKey = process.env.ANTHROPIC_API_KEY;
+  if (!apiKey) return null;
+  shopPiecesClient ||= new Anthropic({ apiKey, timeout: 45_000, maxRetries: 1 });
+  return shopPiecesClient;
+}
+
 const shopPiecesLimiter = createRateLimiter({
   windowMs: GEN_WINDOW_MS,
   max: parseInt(process.env.RATE_LIMIT_SHOP_PIECES_MAX_PER_IP) || 30,
@@ -1968,44 +2021,53 @@ app.post('/api/shop/pieces', shopPiecesLimiter, async (req, res) => {
     if (!auth.user && !anonymousGenerationsEnabled()) {
       return res.status(401).json({ error: 'Unauthorized' });
     }
-    const apiKey = process.env.OPENAI_API_KEY;
-    if (!apiKey) return res.status(503).json({ error: 'Not available' });
+    const client = getShopPiecesClient();
+    if (!client) return res.status(503).json({ error: 'Not available' });
 
     const { image } = req.body || {};
-    if (typeof image !== 'string' || !/^data:image\/(png|jpe?g|webp);base64,/.test(image)) {
-      return res.status(400).json({ error: 'image (data URL) is required' });
-    }
+    const match = typeof image === 'string' && image.match(/^data:image\/(png|jpe?g|webp);base64,(.+)$/);
+    if (!match) return res.status(400).json({ error: 'image (data URL) is required' });
     // The client sends a ~1024px JPEG; anything this large isn't from the app.
     if (image.length > 3 * 1024 * 1024) return res.status(413).json({ error: 'Image too large' });
+    const mediaType = match[1] === 'jpg' ? 'image/jpeg' : `image/${match[1]}`;
+    const data = match[2];
+    // The model is told the photo's size so it can answer in its pixels.
+    const size = imageSize(Buffer.from(data, 'base64'));
+    if (!size) return res.status(400).json({ error: 'Could not read the image' });
 
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      timeoutMs: 60_000,
-      headers: { 'Authorization': `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: process.env.SHOP_PIECES_MODEL || 'gpt-4o-mini',
-        messages: [
-          { role: 'system', content: SHOP_PIECES_SYSTEM },
-          { role: 'user', content: [
-            { type: 'image_url', image_url: { url: image, detail: 'low' } },
-            { type: 'text', text: 'List the pieces.' },
-          ] },
+    const response = await client.beta.messages.create({
+      model: SHOP_PIECES_MODEL,
+      max_tokens: 4000,
+      ...(SHOP_PIECES_FALLBACK ? { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' } : {}),
+      // Low effort: listing what's in a room needs little thought, and the
+      // markers should arrive soon after the picture.
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: SHOP_PIECES_SCHEMA } },
+      system: shopPiecesSystem(size.width, size.height),
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'image', source: { type: 'base64', media_type: mediaType, data } },
+          { type: 'text', text: 'List the pieces.' },
         ],
-        response_format: { type: 'json_object' },
-        max_tokens: 900,
-        temperature: 0,
-      }),
+      }],
     });
-    if (!response.ok) {
-      const err = await response.json().catch(() => ({}));
-      console.error('shop-pieces OpenAI error:', err?.error?.message || response.status);
+    if (response.stop_reason === 'refusal') {
+      console.warn('[shop] pieces request declined:', response.stop_details?.category || 'no category');
+      return res.json({ pieces: [] });
+    }
+    let raw = null;
+    const text = response.content.find((b) => b.type === 'text')?.text;
+    try { raw = JSON.parse(text || '{}'); } catch { /* none */ }
+    res.json({ pieces: piecesFromPixels(raw, size.width, size.height) });
+  } catch (err) {
+    if (err instanceof Anthropic.RateLimitError) {
+      console.warn('[shop] pieces rate limited by Anthropic');
+      return res.status(503).json({ error: 'Busy — try again shortly' });
+    }
+    if (err instanceof Anthropic.APIError) {
+      console.error('shop-pieces Anthropic error:', err.status, err.message);
       return res.status(502).json({ error: 'Could not read the picture' });
     }
-    const data = await response.json();
-    let raw = null;
-    try { raw = JSON.parse(data.choices?.[0]?.message?.content || '{}'); } catch { /* none */ }
-    res.json({ pieces: parsePieces(raw) });
-  } catch (err) {
     console.error('shop-pieces error:', err);
     res.status(500).json({ error: 'Server error reading the picture' });
   }
@@ -2197,10 +2259,13 @@ app.get('/api/config', (req, res) => {
     oauthProviders: AUTH_OAUTH_PROVIDERS,
     // Offer "Create a link" for a design (needs sql/shared_designs.sql).
     shareLinksEnabled: shareLinksReady,
+    // Keep each redesign as a room on the account (needs sql/rooms.sql).
+    roomsEnabled: roomsReady,
   });
   // Not awaited: this request reports the current state, and the re-check
   // (if one is due) is ready for the next.
   refreshShareLinksReady().catch(() => {});
+  refreshRoomsReady().catch(() => {});
 });
 
 // How many pre-signup generations this visitor has left. Issues the device
@@ -3141,6 +3206,15 @@ app.post('/api/designs', designSaveLimiter, async (req, res) => {
     res.status(500).json({ error: 'Server error' });
   }
 });
+
+// Rooms: list, open, create, rename / add versions, delete (lib/rooms.js).
+app.use('/api/rooms', createRoomsRouter({
+  express,
+  rooms,
+  getAuthUser,
+  isReady: refreshRoomsReady,
+  writeLimiter: designSaveLimiter,
+}));
 
 // Delete a saved design
 app.delete('/api/designs/:id', async (req, res) => {

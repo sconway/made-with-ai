@@ -29,7 +29,7 @@ const ROUTES = [
   { name: 'build',     pattern: /^\/build\/?$/ },
   { name: 'build',     pattern: /^\/build\/([\w-]+)\/?$/,   keys: ['id'] },
   { name: 'library',   pattern: /^\/library\/?$/,           defaults: { tab: 'designs' } },
-  { name: 'library',   pattern: /^\/library\/(designs|plans|builds)\/?$/, keys: ['tab'] },
+  { name: 'library',   pattern: /^\/library\/(rooms|designs|plans|builds)\/?$/, keys: ['tab'] },
   { name: 'upgrade',   pattern: /^\/upgrade\/?$/ },
 ];
 

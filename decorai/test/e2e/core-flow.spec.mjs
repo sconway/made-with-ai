@@ -13,13 +13,53 @@ const RESULT_URL = 'https://replicate.delivery/test/result.png';
 const PREDICTION_URL = 'https://api.replicate.com/v1/predictions/pred_test_1';
 
 /** Install the fake backend. Returns what the app sent, for assertions. */
-async function mockBackend(page, { anonRemaining = 1, shareLinks = true, designs = [], shop = undefined, subscribed = false, pieces = [] } = {}) {
-  const seen = { pieceRequests: [], predictions: [], polls: 0, unmocked: [], clientErrors: [], shareUploads: [], shares: [], revoked: [], checkouts: [], credits: 0, designs: [...designs], designSaves: [], projectSaves: [], projectSaveStatus: 201 };
+async function mockBackend(page, { resultSize = null, anonEnabled = true, anonRemaining = 1, shareLinks = true, designs = [], shop = undefined, subscribed = false, pieces = [], rooms = false } = {}) {
+  const seen = { rooms: [], roomCalls: [], pieceRequests: [], predictions: [], polls: 0, unmocked: [], clientErrors: [], shareUploads: [], shares: [], revoked: [], checkouts: [], credits: 0, designs: [...designs], designSaves: [], projectSaves: [], projectSaveStatus: 201 };
   const isApi = (url) => ['/api/', '/replicate/', '/openai/'].some((p) => url.pathname.startsWith(p)) || url.pathname === '/health';
 
   await page.route(isApi, async (route) => {
     const url = new URL(route.request().url());
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+
+    // Rooms (lib/rooms.js), kept in memory. Each version opens at its own URL.
+    if (url.pathname.startsWith('/api/rooms')) {
+      if (!route.request().headers().authorization) return json({ error: 'Unauthorized' }, 401);
+      const method = route.request().method();
+      const id = url.pathname.split('/')[3];
+      const body = method === 'POST' || method === 'PATCH' ? route.request().postDataJSON() : null;
+      seen.roomCalls.push({ method, id: id || null, body });
+      const room = seen.rooms.find((r) => r.id === id);
+      if (!id && method === 'GET') {
+        return json({ rooms: seen.rooms.map((r) => ({ id: r.id, name: r.name, versionCount: r.versions.length, coverUrl: null, updatedAt: new Date().toISOString() })) });
+      }
+      if (!id && method === 'POST') {
+        const made = { id: `00000000-0000-4000-8000-00000000000${seen.rooms.length + 1}`, name: body.name, original: body.original, versions: body.versions };
+        seen.rooms.unshift(made);
+        return json({ id: made.id, name: made.name }, 201);
+      }
+      if (!room) return json({ error: 'Room not found' }, 404);
+      if (method === 'GET') {
+        return json({
+          id: room.id,
+          name: room.name,
+          originalUrl: room.original,
+          versions: room.versions.map((v, i) => ({ designId: v.designId, imageUrl: `${RESULT_URL}?room=${i + 1}`, meta: v.meta })),
+          missing: 0,
+        });
+      }
+      if (method === 'PATCH') {
+        if (body.name) room.name = body.name;
+        for (const v of body.versions || []) {
+          const at = room.versions.findIndex((x) => x.designId === v.designId);
+          if (at >= 0) room.versions[at] = v; else room.versions.push(v);
+        }
+        return json({ id: room.id, name: room.name, versionCount: room.versions.length });
+      }
+      if (method === 'DELETE') {
+        seen.rooms.splice(seen.rooms.indexOf(room), 1);
+        return route.fulfill({ status: 204 });
+      }
+    }
 
     switch (url.pathname) {
       case '/health':
@@ -34,9 +74,10 @@ async function mockBackend(page, { anonRemaining = 1, shareLinks = true, designs
           tokenPacks: [{ id: '10', tokens: 10, amount: 499 }, { id: '50', tokens: 50, amount: 1999 }],
           subscription: { amount: 1999, monthlyLimit: 50 },
           gaMeasurementId: '',
-          anonGenerationsEnabled: true,
+          anonGenerationsEnabled: anonEnabled,
           oauthProviders: ['google'],
           shareLinksEnabled: shareLinks,
+          roomsEnabled: rooms,
           ...(shop ? { shop } : {}),
         });
       // What a signed-in session asks for on load.
@@ -102,7 +143,7 @@ async function mockBackend(page, { anonRemaining = 1, shareLinks = true, designs
         seen.shares.length = 0;
         return route.fulfill({ status: 204 });
       case '/api/anon-status':
-        return json({ enabled: true, remaining: anonRemaining });
+        return json(anonEnabled ? { enabled: true, remaining: anonRemaining } : { enabled: false, remaining: 0 });
       case '/api/shop/pieces':
         // What's in the picture: none by default, so Shop this look keeps the
         // list from the style and the picks. A number answers with that status.
@@ -129,7 +170,7 @@ async function mockBackend(page, { anonRemaining = 1, shareLinks = true, designs
     status: 200,
     contentType: 'image/png',
     headers: { 'access-control-allow-origin': '*' },
-    body: resultPng(),
+    body: resultSize ? makePng(resultSize[0], resultSize[1], (x, y) => [40 + (x >> 3) % 60, 90, 120 + (y >> 3) % 60]) : resultPng(),
   }));
   // Nothing may reach the placeholder Supabase project or analytics.
   await page.route(/supabase\.invalid|googletagmanager\.com|google-analytics\.com/, (route) => route.abort());
@@ -400,6 +441,95 @@ test('once the free design is used, the next step is a sign-up prompt with one-t
   // The photo they chose is still there behind the prompt.
   await page.locator('#close-modal-btn').click();
   await expect(page.locator('#wizard-container')).toBeVisible();
+});
+
+test('signed out, with pre-signup designs off (the default), Generate asks for an account and starts nothing', async ({ page }) => {
+  const seen = await mockBackend(page, { anonEnabled: false });
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(1600, 1200) });
+  await expect(page.locator('#wizard-container')).toBeVisible();
+
+  await page.locator('#generate-btn').click();
+
+  await expect(page.locator('#auth-modal')).toHaveClass(/show/);
+  await expect(page.locator('#signup-form')).toBeVisible();
+  expect(seen.predictions, 'no generation is started while signed out').toEqual([]);
+});
+
+test('signed out, the header has one Sign in button, and the form links to creating an account and back', async ({ page }) => {
+  await mockBackend(page, { anonEnabled: false });
+  await page.goto('/');
+  const buttons = page.locator('#auth-buttons button');
+  await expect(buttons).toHaveCount(1);
+  await expect(page.locator('#login-btn')).toHaveText('Sign in');
+  await expect(page.locator('#login-btn')).toBeEnabled();
+
+  await page.locator('#login-btn').click();
+  await expect(page.locator('#auth-modal-title')).toHaveText('Sign in');
+  await expect(page.locator('#login-form')).toBeVisible();
+  await expect(page.locator('#auth-switch-text')).toHaveText('New here?');
+
+  await page.locator('#auth-switch-btn').click();
+  await expect(page.locator('#auth-modal-title')).toHaveText('Create an account');
+  await expect(page.locator('#signup-form')).toBeVisible();
+  await expect(page.locator('#auth-switch-btn')).toHaveText('Sign in');
+
+  await page.locator('#auth-switch-btn').click();
+  await expect(page.locator('#login-form')).toBeVisible();
+});
+
+// Where the image shows on screen, and its pixel size.
+const shownImage = (page, sel) => page.locator(`#design-carousel ${sel}`).first().evaluate((img) => {
+  const box = img.getBoundingClientRect();
+  const s = Math.min(box.width / img.naturalWidth, box.height / img.naturalHeight);
+  const w = img.naturalWidth * s, h = img.naturalHeight * s;
+  return { naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight, left: Math.round(box.left + (box.width - w) / 2), top: Math.round(box.top + (box.height - h) / 2), width: Math.round(w), height: Math.round(h) };
+});
+
+test('a result in a slightly different shape is trimmed to the photo, so before and after line up', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  // 4:3 photo; the model answers 1184x864 (Nano Banana's sizes aren't exactly 4:3).
+  await mockBackend(page, { resultSize: [1184, 864] });
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  await page.locator('#generate-btn').click();
+  const generated = page.locator('#design-carousel .generated-image').first();
+  await expect(generated).toHaveAttribute('src', /^data:image\/jpeg;base64,/, { timeout: 30_000 });
+  await expect.poll(() => generated.evaluate((img) => img.naturalWidth)).toBe(2000);
+
+  const after = await shownImage(page, '.generated-image');
+  const before = await shownImage(page, '.original-image');
+  expect(after.naturalHeight).toBe(1500);
+  expect(after, 'the after shows exactly over the before').toEqual({ ...before, naturalWidth: 2000, naturalHeight: 1500 });
+});
+
+test('the view stays put from version to version, even when a model returns another shape', async ({ page }) => {
+  // A tablet: the layout is fitted to the picture there (on desktop the frame is fixed).
+  await page.setViewportSize({ width: 820, height: 1180 });
+  // A square from a 4:3 photo: too different to trim, so it's shown as it came.
+  await mockBackend(page, { resultSize: [1024, 1024] });
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  await page.locator('#generate-btn').click();
+  const generated = page.locator('#design-carousel .generated-image').first();
+  await expect(generated).toHaveAttribute('src', RESULT_URL, { timeout: 30_000 });
+  await expect.poll(() => generated.evaluate((img) => img.naturalWidth)).toBe(1024);
+
+  // The view with the square version on screen...
+  const layout = () => page.evaluate(() => ({
+    frame: JSON.stringify(document.querySelector('#design-carousel .image-reveal-container').getBoundingClientRect()),
+    panel: document.querySelector('#results-section').style.getPropertyValue('--re-panel-w'),
+    header: document.querySelector('#results-section').className,
+  }));
+  const withVersion = await layout();
+  const before = await shownImage(page, '.original-image');
+  expect(Math.abs(before.width / before.height - 4 / 3), 'the photo keeps its shape').toBeLessThan(0.01);
+
+  // ...is the view with the original on screen: sized from the photo.
+  await page.locator('#design-history-strip .design-history-thumb').first().click();
+  await expect(generated).not.toHaveAttribute('src', RESULT_URL);
+  await page.waitForTimeout(300);
+  expect(await layout()).toEqual(withVersion);
 });
 
 test('an uncaught browser error is reported to the server', async ({ page }) => {
@@ -833,6 +963,105 @@ test('a piece can be swapped, removed or kept from its marker, through the same 
 
   // The piece is already named, so nothing asks a model what was painted.
   expect(seen.unmocked.filter((call) => !call.endsWith('/api/subscription/usage'))).toEqual([]);
+});
+
+test('signed in, a redesign is kept as a room: named, renamed, added to, and opened again from the library', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true, rooms: true, pieces: PIECES });
+  let v = 0;
+  await page.route(/\/replicate\/poll/, (route) => route.fulfill({ json: { id: 'pred_test_1', status: 'succeeded', output: [`${RESULT_URL}?v=${++v}`], savedDesignId: null } }));
+  await page.route(/replicate\.delivery\/test\/result\.png\?(v|room)=/, (route) => route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: roomPhotoPng(800, 600) }));
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  await page.locator('#generate-btn').click();
+  const thumbs = page.locator('#design-history-strip .design-history-thumb');
+  await expect(thumbs).toHaveCount(2, { timeout: 30_000 });
+
+  // The first saved version makes the room, with the photo; the pieces name it.
+  const title = page.locator('#room-title');
+  await expect(title).toHaveText('Living room');
+  const created = seen.roomCalls.filter((c) => c.method === 'POST');
+  expect(created).toHaveLength(1);
+  expect(created[0].body.original).toMatch(/^data:image\//);
+  expect(created[0].body.versions.map((x) => x.designId)).toEqual(['d1']);
+  await expect.poll(() => seen.rooms[0].versions[0].meta.pieces?.length).toBe(3);
+
+  // Picking the name renames it.
+  await title.click();
+  const input = page.locator('.room-title-input');
+  await expect(input).toBeFocused();
+  await input.fill('Front room');
+  await input.press('Enter');
+  await expect(title).toHaveText('Front room');
+  await expect(title).toBeFocused();
+  await expect.poll(() => seen.rooms[0].name).toBe('Front room');
+
+  // Another version joins the same room.
+  await page.locator('#refinement-input').fill('Warmer light');
+  await page.locator('#regenerate-btn').click();
+  await expect(thumbs).toHaveCount(3, { timeout: 30_000 });
+  await expect.poll(() => seen.rooms[0].versions.map((x) => x.designId)).toEqual(['d1', 'd2']);
+  expect(seen.roomCalls.filter((c) => c.method === 'POST')).toHaveLength(1);
+
+  // Somewhere else, later: the library's Rooms tab opens it with every version.
+  const saves = seen.designSaves.length;
+  await page.goto('/library/rooms');
+  const tab = page.locator('#library-tab-rooms');
+  await expect(tab).toBeVisible();
+  await expect(tab).toHaveAttribute('aria-selected', 'true');
+  const card = page.locator('#library-grid .library-card').first();
+  await expect(card).toContainText('Front room');
+  await expect(card).toContainText('2 versions');
+  await card.locator('.library-card-main').click();
+  await expect(thumbs).toHaveCount(3, { timeout: 15_000 });
+  await expect(title).toHaveText('Front room');
+  await expect(page.locator('#design-carousel .piece-marker')).toHaveCount(3);
+  // Nothing is saved again, and no pieces are asked for again.
+  expect(seen.designSaves.length).toBe(saves);
+  expect(seen.roomCalls.filter((c) => c.method === 'POST')).toHaveLength(1);
+
+  // A new photo is a new room.
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'other.png', mimeType: 'image/png', buffer: roomPhotoPng(1600, 1200) });
+  await page.locator('#generate-btn').click();
+  await expect(title).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => seen.roomCalls.filter((c) => c.method === 'POST').length).toBe(2);
+  expect(seen.rooms.map((r) => r.name)).toEqual(['Living room', 'Front room']);
+  expect(seen.unmocked.filter((call) => !call.endsWith('/api/subscription/usage'))).toEqual([]);
+});
+
+test('a visitor’s first design becomes their first room when they sign in', async ({ page }) => {
+  const seen = await mockBackend(page, { rooms: true });
+  await generateOnce(page);
+  await expect(page.locator('#room-title')).toHaveCount(0);
+  expect(seen.roomCalls).toEqual([]);
+  // The sign-up email brings them back, signed in.
+  await page.evaluate(() => {
+    localStorage.setItem('sb-smoke-test-auth-token', JSON.stringify({
+      access_token: 'smoke-test-access-token', refresh_token: 'r', token_type: 'bearer', expires_in: 3600,
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      user: { id: '11111111-1111-1111-1111-111111111111', aud: 'authenticated', role: 'authenticated', email: 'smoke@example.com', email_confirmed_at: '2026-01-01T00:00:00Z', app_metadata: {}, user_metadata: {}, created_at: '2026-01-01T00:00:00Z' },
+    }));
+  });
+  await page.reload();
+  await expect(page.locator('#room-title')).toBeVisible({ timeout: 15_000 });
+  expect(seen.designSaves).toHaveLength(1);
+  expect(seen.designSaves[0].imageUrl).toMatch(/^data:image\//);
+  expect(seen.rooms).toHaveLength(1);
+  expect(seen.rooms[0].versions.map((x) => x.designId)).toEqual(['d1']);
+});
+
+test('without rooms on the server, nothing changes: no Rooms tab and no room calls', async ({ page }) => {
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true });
+  await generateOnce(page);
+  await expect(page.locator('#results-section .results-header h2')).toHaveText('Your design');
+  await page.goto('/library/rooms');
+  await expect(page.locator('#library-tab-rooms')).toBeHidden();
+  await expect(page.locator('#library-tab-designs')).toHaveAttribute('aria-selected', 'true');
+  expect(seen.roomCalls).toEqual([]);
 });
 
 test('when the picture can’t be read, Shop this look keeps the list from the style and asks once', async ({ page }) => {
@@ -1909,6 +2138,7 @@ test('match a photo: the photo becomes a style, goes to the model second, and An
   expect(sent.version).toBe('google/nano-banana');
   expect(sent.input.image_input).toHaveLength(2);
   expect(sent.input.image_input[1]).toBe(tileSrc);
+  expect(sent.input.aspect_ratio, 'asked for the photo\'s shape').toBe('match_input_image');
   expect(sent.input.prompt).toContain('the interior design style of the second image (the reference photo)');
   expect(sent.input.prompt).toContain('do not copy its room, layout, walls, windows, floor or architecture');
   await expect.poll(() => seen.designSaves.length).toBeGreaterThan(0);

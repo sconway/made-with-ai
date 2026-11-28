@@ -149,7 +149,7 @@ const RETURN_MAX_AGE_MS = 2 * 60 * 60 * 1000;
  */
 export function isReturnPath(path) {
     return typeof path === 'string'
-        && /^\/(design|result|plan|build|upgrade|library\/(designs|plans|builds))?$/.test(path);
+        && /^\/(design|result|plan|build|upgrade|library\/(rooms|designs|plans|builds))?$/.test(path);
 }
 
 function defaultStorage() {

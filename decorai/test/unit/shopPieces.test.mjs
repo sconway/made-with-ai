@@ -1,15 +1,66 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    parsePieces, buildPieceList, imageContentRect, markerPosition, MAX_PIECES, SHOP_PIECES_SYSTEM, PIECES_HINT,
+    parsePieces, buildPieceList, imageContentRect, markerPosition, MAX_PIECES, shopPiecesSystem, SHOP_PIECES_SCHEMA, piecesFromPixels, spreadMarkers, PIECES_HINT,
     pieceEditBox, boxStrokes, swapIdeas, swapInstruction,
 } from '../../src/shopPieces.js';
 
-test('the model is asked for JSON with positions, and no brands', () => {
-    assert.match(SHOP_PIECES_SYSTEM, /Return ONLY JSON/);
-    assert.match(SHOP_PIECES_SYSTEM, /"x"/);
-    assert.match(SHOP_PIECES_SYSTEM, /No brand names/);
-    assert.match(SHOP_PIECES_SYSTEM, new RegExp(`up to ${MAX_PIECES}`));
+test('the model is told the photo’s size, asked for pixel boxes, and no brands', () => {
+    const system = shopPiecesSystem(1024, 683);
+    assert.match(system, /1024 pixels wide and 683 pixels tall/);
+    assert.match(system, /box: .*in pixels of this photo/);
+    assert.match(system, /left, top, right, bottom/);
+    assert.match(system, /No brand names/);
+    assert.match(system, new RegExp(`up to ${MAX_PIECES}`));
+});
+
+test('the answer’s shape is fixed: a type, a description and a pixel box for each piece', () => {
+    const item = SHOP_PIECES_SCHEMA.properties.pieces.items;
+    assert.deepEqual(item.required, ['type', 'description', 'box']);
+    assert.deepEqual(item.properties.box.required, ['left', 'top', 'right', 'bottom']);
+    // Structured outputs need every object closed.
+    assert.equal(SHOP_PIECES_SCHEMA.additionalProperties, false);
+    assert.equal(item.additionalProperties, false);
+    assert.equal(item.properties.box.additionalProperties, false);
+});
+
+test('piecesFromPixels turns pixel boxes into fractions, with the marker at the box’s center', () => {
+    const [sofa, rug] = piecesFromPixels({ pieces: [
+        { type: 'sofa', description: 'cream boucle sofa', box: { left: 200, top: 300, right: 600, bottom: 500 } },
+        // Corners the wrong way round, and past the edge.
+        { type: 'rug', description: 'jute rug', box: { left: 900, top: 700, right: 100, bottom: 450 } },
+    ] }, 1000, 600);
+    assert.deepEqual(sofa, { type: 'sofa', description: 'cream boucle sofa', x: 0.4, y: 0.667, box: [0.2, 0.5, 0.6, 0.833] });
+    assert.deepEqual(rug.box, [0.1, 0.75, 0.9, 1]);
+    assert.equal(rug.x, 0.5);
+});
+
+test('piecesFromPixels drops pieces without a usable box, and survives a bad answer', () => {
+    assert.deepEqual(piecesFromPixels({ pieces: [{ type: 'lamp', description: 'lamp', box: { left: 'x' } }] }, 1000, 600), []);
+    assert.deepEqual(piecesFromPixels(null, 1000, 600), []);
+    assert.deepEqual(piecesFromPixels({ pieces: [{ type: 'sofa', box: { left: 1, top: 1, right: 9, bottom: 9 } }] }, 0, 0), []);
+});
+
+test('spreadMarkers moves overlapping markers apart, and leaves the rest where they are', () => {
+    const gap = 32;
+    const far = { x: 300, y: 300 };
+    const out = spreadMarkers([{ x: 100, y: 100 }, { x: 110, y: 100 }, far, { x: 100, y: 100 }], gap, { width: 500, height: 400 });
+    assert.deepEqual(out[2], far);
+    for (let i = 0; i < out.length; i++) {
+        for (let j = i + 1; j < out.length; j++) {
+            assert.ok(Math.hypot(out[i].x - out[j].x, out[i].y - out[j].y) >= gap - 0.5, `${i} and ${j} still overlap`);
+        }
+    }
+    // Moved only as far as needed: still near where they were.
+    for (const p of out.slice(0, 2)) assert.ok(Math.hypot(p.x - 105, p.y - 100) < 40);
+});
+
+test('spreadMarkers keeps markers inside the picture', () => {
+    const out = spreadMarkers([{ x: 2, y: 2 }, { x: 4, y: 2 }], 32, { width: 200, height: 100 });
+    for (const p of out) {
+        assert.ok(p.x >= 16 && p.x <= 184 && p.y >= 16 && p.y <= 84);
+    }
+    assert.ok(Math.hypot(out[0].x - out[1].x, out[0].y - out[1].y) >= 31.5);
 });
 
 test('parsePieces keeps well-formed pieces, in order', () => {
@@ -116,10 +167,6 @@ test('parsePieces keeps a usable box, and drops one that is out of order or away
     assert.equal(d.box, null);
 });
 
-test('the model is asked for a box around each piece', () => {
-    assert.match(SHOP_PIECES_SYSTEM, /"box": \[/);
-    assert.match(SHOP_PIECES_SYSTEM, /\[left, top, right, bottom\]/);
-});
 
 test('pieceEditBox grows the box a little, stays on the image, and falls back to an area around the center', () => {
     assert.deepEqual(pieceEditBox({ x: 0.5, y: 0.6, box: [0.3, 0.4, 0.7, 0.8] }), [0.268, 0.368, 0.732, 0.832]);

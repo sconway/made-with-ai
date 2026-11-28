@@ -3,8 +3,8 @@
  * turned into store searches and markers on the image (COMPETITIVE_PLAN.md,
  * Phase 1 items 5 and 7, without a product catalogue yet).
  *
- * The server asks the model (POST /api/shop/pieces) and cleans its answer
- * with parsePieces(); the client keeps the result on the version, lists each
+ * The server asks Claude (POST /api/shop/pieces) for each piece's box in the
+ * photo's pixels and turns the answer into fractions with piecesFromPixels(); the client keeps the result on the version, lists each
  * piece in Shop this look with buildPieceList(), and places a numbered marker
  * on the image with markerPosition(). The searches stay honest: "pieces like
  * these", never "this exact sofa". Each piece can also be changed: its box
@@ -19,15 +19,79 @@ import { RETAILERS, DEFAULT_RETAILERS, retailerLink } from './shop.js';
 /** Pieces listed at most: the same cap as the picks-based list. */
 export const MAX_PIECES = 8;
 
-/** What the model is asked. */
-export const SHOP_PIECES_SYSTEM = `You list the furniture and decor in an interior design image so a shopper can search stores for similar pieces.
-Return ONLY JSON: {"pieces": [{"type": "armchair", "description": "cream boucle armchair with curved back", "x": 0.42, "y": 0.63, "box": [0.31, 0.48, 0.53, 0.79]}]}.
+/**
+ * What the model is asked. Claude places things by the photo's pixels, so it
+ * is told the photo's size and answers with a box in pixels;
+ * piecesFromPixels() turns that into the fractions the app uses.
+ * @param {number} width @param {number} height  the photo as sent, in pixels
+ */
+export function shopPiecesSystem(width, height) {
+    return `You list the furniture and decor in an interior design photo so a shopper can search stores for similar pieces.
+The photo is ${width} pixels wide and ${height} pixels tall.
 List up to ${MAX_PIECES} of the most prominent pieces a person could buy: furniture, rugs, lighting, wall art, mirrors, curtains, large plants in planters, large decor. Not walls, floors, ceilings, windows, doors, radiators or anything built in.
 type: one or two plain words for what it is ("sofa", "floor lamp", "coffee table").
 description: 3 to 7 words a shopper would type into a store's search: color, material and shape, then the type. No brand names.
-x and y: the center of the piece as fractions of the image's width and height, from the top left (0 to 1).
-box: the piece's bounding box as [left, top, right, bottom] in the same fractions, tight around the whole piece including legs and base.
-Most prominent first. List each piece once; a set of matching chairs is one piece.`;
+box: the piece's bounding box in pixels of this photo, from its top left corner: left, top, right, bottom. Tight around the whole visible piece, including legs and base.
+Most prominent first. List each piece once; a set of matching chairs is one piece: box the chair nearest the viewer.`;
+}
+
+/** The answer's shape (structured output: the model can't reply otherwise). */
+export const SHOP_PIECES_SCHEMA = {
+    type: 'object',
+    additionalProperties: false,
+    required: ['pieces'],
+    properties: {
+        pieces: {
+            type: 'array',
+            items: {
+                type: 'object',
+                additionalProperties: false,
+                required: ['type', 'description', 'box'],
+                properties: {
+                    type: { type: 'string' },
+                    description: { type: 'string' },
+                    box: {
+                        type: 'object',
+                        additionalProperties: false,
+                        required: ['left', 'top', 'right', 'bottom'],
+                        properties: {
+                            left: { type: 'integer' },
+                            top: { type: 'integer' },
+                            right: { type: 'integer' },
+                            bottom: { type: 'integer' },
+                        },
+                    },
+                },
+            },
+        },
+    },
+};
+
+/**
+ * The model's answer in pixels, as pieces in fractions of the photo: the box
+ * divided by the photo's size, the marker at the box's center. Cleaned by
+ * parsePieces like any other answer.
+ * @param {unknown} raw parsed JSON from the model ({ pieces: [{ type, description, box: { left, top, right, bottom } }] })
+ * @param {number} width @param {number} height  the photo as sent, in pixels
+ */
+export function piecesFromPixels(raw, width, height) {
+    if (!(width > 0) || !(height > 0)) return [];
+    const list = Array.isArray(raw?.pieces) ? raw.pieces : [];
+    const pieces = list.map((p) => {
+        const b = p?.box || {};
+        const n = (v, size) => {
+            const f = Number(v) / size;
+            return Number.isFinite(f) ? Math.min(1, Math.max(0, f)) : null;
+        };
+        let [l, t, r, bt] = [n(b.left, width), n(b.top, height), n(b.right, width), n(b.bottom, height)];
+        if ([l, t, r, bt].some((v) => v === null)) return { type: p?.type, description: p?.description };
+        // Corners given the wrong way round are still the same box.
+        if (r < l) [l, r] = [r, l];
+        if (bt < t) [t, bt] = [bt, t];
+        return { type: p?.type, description: p?.description, x: (l + r) / 2, y: (t + bt) / 2, box: [l, t, r, bt] };
+    });
+    return parsePieces({ pieces });
+}
 
 const clean = (s, max) => String(s ?? '')
     .replace(/[\r\n\t"`<>{}[\]\\]/g, ' ')
@@ -135,6 +199,48 @@ export function markerPosition(piece, content, boxW, boxH) {
     const py = content.top + piece.y * content.height;
     if (px < 0 || py < 0 || px > boxW || py > boxH) return null;
     return { left: (px / boxW) * 100, top: (py / boxH) * 100 };
+}
+
+/**
+ * Markers nudged apart where they would overlap (a rug's center is often under
+ * the coffee table's), each by as little as it takes, so every number can be
+ * read and tapped. Points in pixels; the result is in the same order.
+ * @param {Array<{ x: number, y: number }>} points
+ * @param {number} gap  the closest two markers may be, center to center
+ * @param {{ width: number, height: number }} [bounds]  kept inside, if given
+ */
+export function spreadMarkers(points, gap, bounds = null) {
+    const out = points.map((p) => ({ x: p.x, y: p.y }));
+    for (let pass = 0; pass < 20; pass++) {
+        let moved = false;
+        for (let i = 0; i < out.length; i++) {
+            for (let j = i + 1; j < out.length; j++) {
+                const a = out[i];
+                const b = out[j];
+                let dx = b.x - a.x;
+                let dy = b.y - a.y;
+                let dist = Math.hypot(dx, dy);
+                if (dist >= gap - 0.01) continue;
+                // Exactly on top of each other: move the later one down.
+                if (dist < 0.01) { dx = 0; dy = 1; dist = 1; }
+                const push = (gap - Math.hypot(b.x - a.x, b.y - a.y)) / 2;
+                const ux = dx / dist;
+                const uy = dy / dist;
+                a.x -= ux * push; a.y -= uy * push;
+                b.x += ux * push; b.y += uy * push;
+                moved = true;
+            }
+        }
+        if (bounds) {
+            const half = gap / 2;
+            for (const p of out) {
+                p.x = Math.min(bounds.width - half, Math.max(half, p.x));
+                p.y = Math.min(bounds.height - half, Math.max(half, p.y));
+            }
+        }
+        if (!moved) break;
+    }
+    return out;
 }
 
 // ── Editing a piece (Swap, Remove, Keep) ────────────────────────────────────
