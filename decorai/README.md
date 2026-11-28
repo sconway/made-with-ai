@@ -215,14 +215,67 @@ If either `SUPABASE_URL` or `SUPABASE_ANON_KEY` is missing, sign-in is disabled 
 ### Google and Apple sign-in (optional)
 
 The sign-in sheet can offer "Continue with Google" and "Continue with Apple".
-Both are off until switched on, because a button for a provider Supabase
-doesn't know about sends every visitor who taps it to an error page:
+Both are off until `AUTH_OAUTH_PROVIDERS` names them, because a button for a
+provider Supabase doesn't know about sends every visitor who taps it to an
+error page. Start with Google; Apple needs a paid Apple Developer account.
 
-1. In Supabase → **Authentication → Providers**, enable the provider and add
-   its client ID/secret.
-2. In **Authentication → URL Configuration**, add the site's URL to the
-   redirect allow-list.
-3. Set `AUTH_OAUTH_PROVIDERS=google,apple` (either or both) and redeploy.
+You need two addresses below:
+
+- **Callback URL:** `https://<project-ref>.supabase.co/auth/v1/callback`
+  (Supabase shows it on each provider's settings page).
+- **Site URL:** the app's public address, such as `https://<your-domain>`.
+
+**1. Supabase redirect allow-list (once, for both providers).** In
+Authentication → URL Configuration, set the Site URL and add
+`https://<site>/**` under Redirect URLs, plus `http://localhost:5173/**` for
+local work. The `/**` matters: the app asks to come back to the page the
+visitor left (`/design`, `/result`, …), and an address that isn't on the
+list sends them to the Site URL instead.
+
+**2. Google.** In Google Cloud Console → Google Auth Platform (APIs &
+Services → OAuth consent screen on older consoles):
+
+1. Set up the consent screen: app name, support email, and
+   `<project-ref>.supabase.co` plus your own domain under authorized domains.
+   The default scopes (email, profile, openid) need no review by Google.
+2. **Publish the app.** While it is in "Testing", only listed test users can
+   sign in; everyone else gets an error.
+3. Clients → Create client → Web application. Authorized JavaScript origins:
+   the Site URL (and `http://localhost:5173`). Authorized redirect URIs: the
+   Callback URL.
+4. Paste the client ID and secret into Supabase → Authentication → Sign In /
+   Providers → Google, and enable it.
+
+**3. Apple.** In the Apple Developer portal → Certificates, Identifiers &
+Profiles:
+
+1. Identifiers: an App ID with "Sign in with Apple" ticked, then a Services
+   ID (its identifier, such as `com.<your-domain>.signin`, is the client ID for the
+   web). Configure its Sign in with Apple: domain `<project-ref>.supabase.co`,
+   Return URL the Callback URL.
+2. Keys: create a key with Sign in with Apple and download the `.p8` file
+   (it can be downloaded only once). Note the Key ID and your Team ID.
+3. In Supabase → Authentication → Sign In / Providers → Apple, enter the
+   Services ID and the secret made from the `.p8`, Key ID and Team ID (the
+   Supabase Apple guide has a generator).
+4. **That secret expires after six months at most.** Put a reminder in the
+   calendar to make a new one, or Apple sign-in stops working on that day.
+5. Visitors who choose "Hide my email" get a private relay address. Supabase's
+   own emails reach it only if your sending domain is registered under
+   Sign in with Apple for Email Communication.
+
+**4. Turn the buttons on.** Set `AUTH_OAUTH_PROVIDERS=google` (or
+`google,apple`) in Render and redeploy, and in `.env` for local work.
+
+Someone who already has an email account and signs in with Google on the
+same, confirmed address lands in that same account: Supabase links the two.
+
+What the app does on the way back: the visitor returns to the step they left
+with their photo and results (kept in the browser across the trip). A
+cancelled Google or Apple screen, or an expired emailed link, reopens the
+sign-in sheet with a plain message. Analytics get `oauth_started`, then
+`sign_up` for a new account or `login` for an existing one, or `oauth_failed`
+with the error code.
 
 ## Sharing a design
 

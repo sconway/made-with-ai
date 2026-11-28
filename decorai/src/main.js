@@ -36,6 +36,7 @@ import { sheetContent, imagePdf } from './designSheet.js';
 import { drawDesignSheet } from './designSheetCanvas.js';
 import { loadImage } from './shareImage.js';
 import { conformToFrame } from './resultFrame.js';
+import { parseAuthReturnError, authReturnMessage, isFirstSignIn } from './authReturn.js';
 import { suggestRoomName, roomCardMeta, roomVersions, tidyRoomName } from './rooms.js';
 import { foldedHistoryIds, HISTORY_GRID_CELLS } from './historyFold.js';
 import { variationMeta, variationBase, isHd } from './variations.js';
@@ -1169,15 +1170,17 @@ async function initializeApp() {
             if (session) {
                 currentUser = session.user;
                 currentSession = session;
-                noteOAuthReturn();
+                noteOAuthReturn(session.user);
                 await fetchSavedLayout();
                 await fetchUserTokens();
                 await fetchUserSubscription();
-            } else if (appConfig.anonGenerationsEnabled) {
+            } else {
+                // Back from a sign-in that didn't finish: say so.
+                noteOAuthReturn(null);
                 // Signed out: find out whether this device still has its
                 // pre-signup generation. Also issues the device cookie, so the
                 // id is already stable by the time they press Generate.
-                await refreshAnonStatus();
+                if (appConfig.anonGenerationsEnabled) await refreshAnonStatus();
             }
             supabase.auth.onAuthStateChange(async (_event, session) => {
                 currentUser = session?.user ?? null;
@@ -3188,7 +3191,9 @@ function showAuthModal(mode = 'login') {
     authModal.style.visibility = 'visible';
     if (loginError) loginError.classList.add('hidden');
     if (signupError) signupError.classList.add('hidden');
+    document.getElementById('oauth-error')?.classList.add('hidden');
     hideLoginResendBlock();
+    showAuthReturnNotice();
     if (mode === 'login') {
         if (authModalTitle) authModalTitle.textContent = 'Sign in';
         if (loginForm) loginForm.classList.remove('hidden');
@@ -3210,6 +3215,7 @@ function showAuthModal(mode = 'login') {
 }
 
 function hideAuthModal() {
+    authReturnNotice = null;
     if (authModal) {
         authModal.classList.remove('show');
         authModal.style.opacity = '';
@@ -3265,6 +3271,17 @@ function setLoginSubmitLoading(loading) {
 /** Set just before leaving for the provider, read on the way back. */
 const OAUTH_PENDING_KEY = 'decorait-oauth-pending';
 
+/**
+ * A sign-in that didn't finish (src/authReturn.js), read as the page loads and
+ * taken out of the address at once, before the router rewrites it;
+ * initializeApp() reopens the sign-in sheet and says what happened.
+ */
+const authReturnError = (() => {
+    const err = parseAuthReturnError(window.location.href);
+    if (err) window.history.replaceState(window.history.state, '', err.cleanUrl);
+    return err;
+})();
+
 /** Show a button for each provider the server says is configured. */
 function initOAuthButtons(providers) {
     const wrap = document.getElementById('oauth-buttons');
@@ -3281,6 +3298,8 @@ function initOAuthButtons(providers) {
         }
     });
     wrap.classList.toggle('hidden', !any);
+    // The "or" above the buttons only makes sense with a button under it.
+    wrap.closest('#auth-forms-section')?.querySelector('.auth-divider')?.classList.toggle('hidden', !any);
 }
 
 // Pressing Back on the provider's page can restore this page from the
@@ -3329,14 +3348,45 @@ async function handleOAuthSignIn(provider, btn) {
     }
 }
 
-/** Back from a provider with a session: record it once. */
-function noteOAuthReturn() {
+/**
+ * Back from a provider (or an emailed link): count it once, as a sign-up for
+ * a new account, and if it didn't work reopen the sign-in sheet and say why.
+ */
+function noteOAuthReturn(user) {
     let provider = null;
     try {
         provider = sessionStorage.getItem(OAUTH_PENDING_KEY);
         if (provider) sessionStorage.removeItem(OAUTH_PENDING_KEY);
     } catch (_) { /* ignore */ }
-    if (provider) track('login', { method: provider });
+    if (user) {
+        if (provider) track(isFirstSignIn(user) ? 'sign_up' : 'login', { method: provider });
+        // Supabase empties the #access_token=… part but leaves a bare "#".
+        if (window.location.href.endsWith('#')) {
+            window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+        }
+        return;
+    }
+    if (!authReturnError) return;
+    console.warn('[auth] sign-in came back with an error:', authReturnError.code, authReturnError.description);
+    if (provider) track('oauth_failed', { method: provider, code: authReturnError.code || 'unknown' });
+    // Beside the provider buttons when one was used; on the email form otherwise.
+    authReturnNotice = {
+        box: provider ? document.getElementById('oauth-error') : loginError,
+        text: authReturnMessage(authReturnError, provider),
+    };
+    showAuthModal('login');
+}
+
+/**
+ * The message about a sign-in that didn't finish. Kept until the sheet is
+ * closed, because start-up opens the sheet a second time (the router reads
+ * the ?auth=signin it sets) and each opening clears the old errors.
+ */
+let authReturnNotice = null;
+function showAuthReturnNotice() {
+    if (!authReturnNotice?.box) return;
+    authReturnNotice.box.textContent = authReturnNotice.text;
+    authReturnNotice.box.classList.remove('hidden');
 }
 
 async function handleLogin(e) {

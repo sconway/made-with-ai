@@ -340,6 +340,93 @@ test('Share downloads the image where there is no share sheet, and closing the s
   expect(seen.clientErrors).toEqual([]);
 });
 
+/**
+ * Stand in for Supabase's /authorize: send the browser straight back to
+ * redirect_to, the way Supabase does once Google or Apple is done, either
+ * signed in (tokens in the #hash, as Supabase's default flow returns them) or
+ * with the error a cancelled screen returns.
+ */
+async function fakeProvider(page, { outcome = 'signed-in' } = {}) {
+  const calls = [];
+  await page.route(/smoke-test\.supabase\.invalid\/auth\/v1\/(authorize|user)/, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/authorize')) {
+      calls.push(Object.fromEntries(url.searchParams));
+      const back = url.searchParams.get('redirect_to');
+      const exp = Math.floor(Date.now() / 1000) + 3600;
+      const location = outcome === 'cancelled'
+        ? `${back}?error=access_denied&error_code=access_denied&error_description=The+user+denied+access`
+        : `${back}#access_token=oauth-access&expires_at=${exp}&expires_in=3600&refresh_token=oauth-refresh&token_type=bearer`;
+      return route.fulfill({ status: 302, headers: { location } });
+    }
+    // The client reads the user behind the returned token.
+    const now = new Date().toISOString();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*' },
+      body: JSON.stringify({
+        id: '22222222-2222-2222-2222-222222222222', aud: 'authenticated', role: 'authenticated',
+        email: 'google-user@example.com', email_confirmed_at: now, app_metadata: { provider: 'google' },
+        user_metadata: {}, created_at: now, last_sign_in_at: now,
+      }),
+    });
+  });
+  return calls;
+}
+
+test('Continue with Google from the Generate prompt comes back signed in, photo still there', async ({ page }) => {
+  const seen = await mockBackend(page, { anonEnabled: false });
+  const calls = await fakeProvider(page);
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(1600, 1200) });
+  await expect(page.locator('#wizard-container')).toBeVisible();
+  await page.locator('#generate-btn').click();
+  await expect(page.locator('#auth-modal')).toHaveClass(/show/);
+
+  await page.locator('[data-oauth-provider="google"]').click();
+
+  await expect(page.locator('#user-menu')).toBeVisible();
+  expect(calls).toHaveLength(1);
+  expect(calls[0].provider).toBe('google');
+  expect(new URL(calls[0].redirect_to).pathname, 'back to the step they left').toBe('/design');
+  await expect(page.locator('#wizard-container'), 'the photo came through the round trip').toBeVisible();
+  await expect(page.locator('#auth-modal')).not.toHaveClass(/show/);
+  expect(page.url(), 'no tokens and no bare # left in the address').toMatch(/\/design$/);
+  expect(seen.predictions, 'nothing is generated until they press Generate again').toEqual([]);
+});
+
+test('a cancelled Google screen reopens sign-in with a message and a clean address', async ({ page }) => {
+  await mockBackend(page, { anonEnabled: false });
+  await fakeProvider(page, { outcome: 'cancelled' });
+  await page.goto('/');
+  await page.locator('#login-btn').click();
+  await page.locator('[data-oauth-provider="google"]').click();
+
+  await expect(page.locator('#auth-modal')).toHaveClass(/show/);
+  await page.waitForTimeout(500); // past start-up, which opens the sheet a second time
+  await expect(page.locator('#oauth-error')).toBeVisible();
+  await expect(page.locator('#oauth-error')).toHaveText('Google sign-in was cancelled. Try again, or use your email.');
+  expect(page.url()).not.toContain('error');
+  await expect(page.locator('#user-menu')).toBeHidden();
+
+  // Opening the sheet again later starts clean.
+  await page.locator('#close-modal-btn').click();
+  await page.locator('#login-btn').click();
+  await expect(page.locator('#oauth-error')).toBeHidden();
+});
+
+test('an expired emailed sign-in link says so on the sign-in form', async ({ page }) => {
+  await mockBackend(page, { anonEnabled: false });
+  await page.goto('/#error=access_denied&error_code=otp_expired&error_description=Email+link+is+invalid+or+has+expired');
+
+  await expect(page.locator('#auth-modal')).toHaveClass(/show/);
+  await page.waitForTimeout(500); // past start-up, which opens the sheet a second time
+  await expect(page.locator('#login-error')).toBeVisible();
+  await expect(page.locator('#login-error')).toContainText('expired or was already used');
+  expect(new URL(page.url()).hash).toBe('');
+});
+
 /** Start the page already signed in, the way a returning user arrives. */
 async function signIn(page) {
   await page.addInitScript(() => {
