@@ -7,7 +7,7 @@
 -- A row existing IS the permission to show the share: "Stop sharing" deletes
 -- the row, and the page and both images answer 404 from that moment.
 --
--- Until this file has been run the app simply doesn't offer "Create a link";
+-- Until this file has been run the a pp simply doesn't offer "Create a link";
 -- the share-as-image button works either way.
 --
 -- Run in the Supabase SQL editor. Safe to re-run.
