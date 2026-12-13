@@ -20,11 +20,13 @@ services:
       - key: REPLICATE_API_KEY
         sync: false
 
-      # OpenAI (premium image edits + feng-shui analysis)
+      # OpenAI (premium image edits, floor-plan feng shui, and the photo
+      # feng shui report when ANTHROPIC_API_KEY is unset)
       - key: OPENAI_API_KEY
         sync: false
 
-      # Anthropic (floor-plan image import via Claude vision)
+      # Anthropic (floor-plan import, Shop this look pieces, Keep the room
+      # check, and the feng shui report on a photo; FENG_SHUI_MODEL optional)
       - key: ANTHROPIC_API_KEY
         sync: false
 
@@ -98,8 +100,10 @@ services:
       # Comma-separated host allowlist for server-side image fetches (SSRF guard).
       # - key: IMAGE_FETCH_ALLOWED_HOSTS
       #   value: "replicate.delivery,replicate.com"
-      # Rate limits. General = per-IP across all routes; Gen = per-IP/per-account
-      # on the paid AI endpoints over RATE_LIMIT_GEN_WINDOW_MS.
+      # Rate limits. General = per-IP across all routes, counted per server;
+      # Gen = per-IP/per-account on the paid AI endpoints over
+      # RATE_LIMIT_GEN_WINDOW_MS, shared by every server once
+      # sql/rate_limits.sql is run in Supabase.
       - key: RATE_LIMIT_GENERAL_MAX
         value: "300"
       - key: RATE_LIMIT_GEN_MAX_PER_IP
@@ -108,6 +112,12 @@ services:
         value: "40"
       - key: RATE_LIMIT_GEN_WINDOW_MS
         value: "600000"
+      # Tap to select: outlines of a photo from SAM 3 on Replicate, asked
+      # when "Edit one thing" or Quick edit opens (POST /api/segment, twice
+      # per photo: surfaces, then things; a fraction of a cent each). Per IP,
+      # over RATE_LIMIT_GEN_WINDOW_MS.
+      - key: RATE_LIMIT_SEGMENT_MAX_PER_IP
+        value: "120"
       # Daily cap on free generations per account (0 disables). Run
       # sql/free_generation_daily_cap.sql in Supabase so the count is durable.
       - key: FREE_DAILY_GENERATION_LIMIT

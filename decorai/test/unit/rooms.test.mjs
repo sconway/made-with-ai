@@ -3,7 +3,7 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    createRooms, cleanRoomName, cleanVersionMeta, parseVersions, mergeVersions, parseImageDataUrl, isRoomId,
+    createRooms, cleanRoomName, cleanVersionMeta, parseVersions, mergeVersions, parseImageDataUrl, isRoomId, nextRoomName,
     ROOM_MAX_VERSIONS, ROOM_NAME_MAX, ROOM_VERSION_META_MAX,
 } from '../../lib/rooms.js';
 import { captureConsole } from './helpers.mjs';
@@ -124,6 +124,16 @@ describe('names, versions and photos', () => {
         assert.equal('designId' in meta, false);
     });
 
+    test('a version keeps its feng shui report, cleaned, and the room list its newest score', () => {
+        const meta = cleanVersionMeta({
+            fengShui: { score: 7, summary: 'Calm <b>room</b>', suggestions: [{ title: 'Add a plant', change: 'area', instruction: 'Add a fig', box: [0.7, 0.2, 0.9, 0.9], applied: true }] },
+        });
+        assert.equal(meta.fengShui.score, 7);
+        assert.doesNotMatch(meta.fengShui.summary, /[<>]/);
+        assert.equal(meta.fengShui.suggestions[0].applied, true);
+        assert.equal('fengShui' in cleanVersionMeta({ fengShui: { summary: 'no score' } }), false);
+    });
+
     test('a version carrying too much keeps only the parts that make it', () => {
         const meta = cleanVersionMeta({ prompt: 'x'.repeat(4000), metadata: { styleName: 'Boho', notes: Array.from({ length: 50 }, () => 'y'.repeat(3999)) } });
         assert.ok(JSON.stringify(meta).length <= ROOM_VERSION_META_MAX);
@@ -204,7 +214,7 @@ describe('createRooms', () => {
         const b = be.design(BOB, 2);
         const rooms = make(be, { maxRooms: 1 });
         assert.equal((await rooms.createRoom(ALICE, { name: '', original: jpeg(), versions: [v(a)] })).room.name, 'Room');
-        const full = await rooms.createRoom(ALICE, { original: jpeg(), versions: [v(a)] });
+        const full = await rooms.createRoom(ALICE, { original: jpeg(), versions: [v(be.design(ALICE, 3))] });
         assert.equal(full.status, 409);
         assert.equal(full.code, 'ROOM_LIMIT');
         // Bob's count is his own.
@@ -270,12 +280,63 @@ describe('createRooms', () => {
         const [a, b, c] = [be.design(ALICE, 1), be.design(ALICE, 2), be.design(ALICE, 3)];
         const rooms = make(be);
         await rooms.createRoom(ALICE, { name: 'First', original: jpeg(), versions: [v(a)] });
-        await rooms.createRoom(ALICE, { name: 'Second', original: jpeg(), versions: [v(b), v(c)] });
+        await rooms.createRoom(ALICE, { name: 'Second', original: jpeg(), versions: [v(b, { fengShui: { score: 6 } }), v(c)] });
         const list = await rooms.listRooms(ALICE);
         assert.deepEqual(list.rooms.map((r) => r.name), ['Second', 'First']);
         assert.equal(list.rooms[0].versionCount, 2);
+        assert.equal(list.rooms[0].fengShuiScore, 6, 'the newest version with a report');
+        assert.equal(list.rooms[1].fengShuiScore, null);
         assert.equal(list.rooms[0].coverUrl, `https://storage.test/signed/${ALICE}/${c}.png`);
         assert.deepEqual((await rooms.listRooms(BOB)).rooms, []);
+    });
+
+    test('each design can be called what its room is called, for its owner only', async () => {
+        const be = fakeBackend();
+        const [a, b, c] = [be.design(ALICE, 1), be.design(ALICE, 2), be.design(ALICE, 3)];
+        const rooms = make(be);
+        const { room } = await rooms.createRoom(ALICE, { name: 'Living room', original: jpeg(), versions: [v(a), v(b)] });
+        await rooms.updateRoom(ALICE, room.id, { name: 'Front room' });
+        const byDesign = await rooms.designRooms(ALICE);
+        const home = { id: room.id, name: 'Front room' };
+        assert.deepEqual([...byDesign], [[a, home], [b, home]]);
+        assert.equal(byDesign.has(c), false);
+        assert.equal((await rooms.designRooms(BOB)).size, 0);
+        // Unreadable rooms never stop the designs being listed.
+        await captureConsole(async () => {
+            assert.equal((await make(fakeBackend({ tableMissing: true })).designRooms(ALICE)).size, 0);
+        });
+    });
+
+    test('names the app chose are numbered when taken; a typed name is kept exactly', async () => {
+        assert.equal(nextRoomName('Den', ['Office']), 'Den');
+        assert.equal(nextRoomName('Den', ['den', 'Den 2']), 'Den 3');
+        assert.equal(nextRoomName('Room, Nov 27', ['Room, Nov 27']), 'Room, Nov 27 (2)');
+        assert.equal(nextRoomName('x'.repeat(60), ['x'.repeat(60)]).length, 60);
+
+        const be = fakeBackend();
+        const rooms = make(be);
+        const made = [];
+        for (const n of [1, 2, 3]) made.push((await rooms.createRoom(ALICE, { name: 'Living room', original: jpeg(), versions: [v(be.design(ALICE, n))] })).room);
+        assert.deepEqual(made.map((r) => r.name), ['Living room', 'Living room 2', 'Living room 3']);
+        // Someone else's rooms don't count.
+        assert.equal((await rooms.createRoom(BOB, { name: 'Living room', original: jpeg(), versions: [v(be.design(BOB, 9))] })).room.name, 'Living room');
+        // A better name from the app is numbered too, but not against itself.
+        assert.equal((await rooms.updateRoom(ALICE, made[1].id, { name: 'Living room', autoName: true })).room.name, 'Living room 2');
+        // Typed: theirs to choose.
+        assert.equal((await rooms.updateRoom(ALICE, made[1].id, { name: 'Living room' })).room.name, 'Living room');
+    });
+
+    test('a design is only ever in one room: sending it again joins the room it has', async () => {
+        const be = fakeBackend();
+        const [a, b] = [be.design(ALICE, 1), be.design(ALICE, 2)];
+        const rooms = make(be);
+        const { room } = await rooms.createRoom(ALICE, { name: 'Living room', original: jpeg(), versions: [v(a)] });
+        await rooms.updateRoom(ALICE, room.id, { name: 'Front room' });
+        const again = await rooms.createRoom(ALICE, { name: 'Living room', original: jpeg(), versions: [v(a), v(b)] });
+        assert.deepEqual(again, { ok: true, room: { id: room.id, name: 'Front room', existing: true } });
+        assert.equal(be.tables.user_rooms.length, 1);
+        assert.deepEqual(be.tables.user_rooms[0].versions.map((x) => x.designId), [a, b]);
+        assert.equal(be.files.size, 1, 'no second photo');
     });
 
     test('deleting a room removes it and its photo, and leaves its versions in the library', async () => {

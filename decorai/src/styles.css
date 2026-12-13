@@ -588,7 +588,11 @@ main {
   border-color: var(--success-color);
 }
 
-/* Modal */
+/* ── Modals ────────────────────────────────────────────────────────────────
+   Every dialog is the same sheet of paper: flat, no tint and no rules, its
+   title in the display serif the page headings use, its close button a round
+   one. What's inside sits on it directly; a card only where it can be picked.
+   Below 640px it's a bottom sheet (SHEETS, further down). */
 .modal {
   position: fixed;
   inset: 0;
@@ -618,10 +622,9 @@ main {
 }
 
 .modal-content {
-  background: radial-gradient(circle at top left, var(--color-accent-primary-subtle) 0, var(--color-bg-primary) 55%);
-  border-radius: 1rem;
-  box-shadow: 0 22px 45px rgba(32, 30, 26, 0.22);
-  border: 1px solid rgba(176, 167, 151, 0.35);
+  background: var(--color-bg-primary);
+  border-radius: var(--border-radius-xl);
+  box-shadow: 0 32px 80px -16px rgba(32, 30, 26, 0.42), 0 0 0 1px rgba(32, 30, 26, 0.06);
   width: min(100%, 500px);
   max-width: 500px;
   max-height: var(--modal-max-height);
@@ -630,87 +633,126 @@ main {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  animation: modalFadeIn 0.3s var(--ease-out);
+  --modal-gutter: 1.75rem;
+}
+
+/* Played each time it opens, not once when the page loads. */
+.modal.show .modal-content {
+  animation: modalFadeIn var(--duration-slow) var(--ease-out);
 }
 
 @keyframes modalFadeIn {
   from {
-    transform: translateY(20px);
+    transform: translateY(12px) scale(0.985);
     opacity: 0;
-  }
-
-  to {
-    transform: translateY(0);
-    opacity: 1;
   }
 }
 
+@media (min-width: 640px) {
+  .modal { backdrop-filter: blur(6px); }
+}
+
 .modal-header {
-  padding: 1.5rem;
-  border-bottom: 1px solid rgba(176, 167, 151, 0.35);
+  padding: 1.5rem var(--modal-gutter) 0.5rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: linear-gradient(to right, rgba(79, 70, 229, 0.06), rgba(129, 140, 248, 0.03));
+  gap: var(--space-4);
   flex-shrink: 0;
 }
 
 .modal-header h2 {
   margin: 0;
-  font-size: 1.25rem;
-  letter-spacing: 0.02em;
+  min-width: 0;
+  font-family: var(--font-family-display);
+  font-weight: var(--font-weight-normal);
+  font-size: 2rem;
+  line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-tight);
+  text-wrap: balance;
 }
 
 .close-modal-btn {
-  background: none;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  margin-right: -0.375rem;
+  padding: 0;
   border: none;
+  border-radius: 50%;
+  background: var(--color-bg-tertiary);
+  color: var(--color-text-secondary);
   cursor: pointer;
-  color: var(--text-light);
-  padding: 0.25rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--button-border-radius);
-  transition: color 0.2s var(--ease-out);
+  transition: background-color 0.15s var(--ease-out), color 0.15s var(--ease-out);
 }
 
 .close-modal-btn:hover {
-  color: var(--text-color);
+  background: var(--warm-200);
+  color: var(--color-text-primary);
+}
+
+.close-modal-btn:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.close-modal-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+@media (pointer: coarse) {
+  .close-modal-btn { width: 44px; height: 44px; }
 }
 
 .modal-body {
-  padding: 1.5rem;
+  padding: 1rem var(--modal-gutter) var(--modal-gutter);
   overflow-y: auto;
   flex: 1 1 auto;
   min-height: 0;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   touch-action: pan-y pinch-zoom;
+  /* Content fades out where it scrolls under the title; at rest the fade
+     falls on the padding, so nothing looks dimmed. */
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 0.875rem);
+  mask-image: linear-gradient(to bottom, transparent, #000 0.875rem);
 }
 
 .modal-footer {
-  padding: 1.5rem;
-  padding-top: 0;
-  margin-top: 3rem;
+  padding: 1rem var(--modal-gutter) var(--modal-gutter);
   display: flex;
-  justify-content: center;
-  gap: 0.75rem;
+  justify-content: flex-end;
+  gap: var(--space-2);
   flex-shrink: 0;
 }
 
 .modal-footer .primary-btn,
 .modal-footer .secondary-btn {
-  flex: 1 1 0;
-  min-width: 0;
-  max-width: 180px;
+  min-width: 6rem;
+  min-height: 44px;
   white-space: normal;
   text-align: center;
   line-height: 1.35;
-  min-height: 48px;
-  align-self: stretch;
-  padding: var(--space-3) var(--space-4);
-  font-size: var(--text-sm);
 }
+
+/* Deleting something: the button says so in red. */
+.modal-footer .primary-btn.is-danger { background-color: var(--error-600); }
+.modal-footer .primary-btn.is-danger:hover:not(:disabled) { background-color: #8f2a20; }
+
+/* Notices and questions: a short title, a sentence, the answer. */
+.modal-content.alert-modal { max-width: 440px; }
+.alert-modal .modal-header h2 { font-size: 1.75rem; }
+.alert-modal .modal-body { padding-top: 0.5rem; -webkit-mask-image: none; mask-image: none; }
+.alert-modal .modal-body > p {
+  margin: 0;
+  color: var(--color-text-secondary);
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.alert-modal .modal-footer { padding: 1.75rem 0 0; }
 
 /* Auth Tabs */
 .auth-tabs {
@@ -1189,7 +1231,8 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
 .wizard-container.is-quick-edit .quick-edit-region-hint {
   display: flex;
   justify-content: center;
-  margin: var(--space-3) auto 0;
+  /* Closer to the photo it's about than to the Light row under it. */
+  margin: var(--space-3) auto var(--space-5);
 }
 
 .quick-edit-panel {
@@ -1596,37 +1639,6 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
   padding: var(--space-4);
 }
 
-/* Ideas: tap to add a sentence to the box (tap again to take it out). */
-.refine-ideas {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2);
-  padding: 0 var(--space-4) var(--space-3);
-}
-.refine-idea {
-  flex: none;
-  min-height: 32px;
-  padding: 0 var(--space-3);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-pill);
-  background: var(--surface);
-  color: var(--text-secondary);
-  font-family: var(--font-sans);
-  font-size: var(--text-sm);
-  line-height: 1;
-  cursor: pointer;
-  transition: border-color var(--duration-fast) var(--ease-out),
-              background-color var(--duration-fast) var(--ease-out),
-              color var(--duration-fast) var(--ease-out);
-}
-.refine-idea:hover { border-color: var(--border-strong); color: var(--text-primary); }
-.refine-idea[aria-pressed="true"] {
-  border-color: var(--color-accent-primary);
-  background: var(--color-accent-primary-subtle);
-  color: var(--color-accent-primary);
-}
-.refine-idea:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
-
 /* Shown only while an earlier version is picked. */
 .refinement-base {
   display: flex;
@@ -1642,9 +1654,6 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
   color: var(--text-primary);
 }
 .refinement-base[hidden] { display: none; }
-/* Wraps the note and the ideas only so phones and iPad portrait can put them
-   in one row (the phone block below); everywhere else it isn't a box. */
-.refine-top { display: contents; }
 .refinement-base-short { display: none; }
 .refinement-base-latest {
   padding: 0;
@@ -2186,11 +2195,6 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
     padding-bottom: max(12px, env(safe-area-inset-bottom, 0px));
   }
 
-  #buy-tokens-modal .modal-header,
-  #subscribe-modal .modal-header {
-    padding: 1rem 1rem 0.875rem;
-  }
-
   #buy-tokens-modal .tokens-info {
     padding: 0.5rem 0;
   }
@@ -2230,31 +2234,22 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
     margin-bottom: 0.75rem;
   }
 
-  .my-layouts-list,
   .my-designs-grid {
     max-height: none;
     overflow-y: visible;
   }
 
-  .modal-body {
-    padding: 1rem;
-  }
+  .modal-content { --modal-gutter: 1.25rem; }
 
-  .modal-footer {
-    padding: 0 1rem 1rem;
-    margin-top: 2.5rem;
-    flex-direction: column;
-    align-items: stretch;
-  }
+  .modal-header h2,
+  .modal .room-feng-shui-modal .feng-shui-title { font-size: 1.75rem; }
 
+  /* The answers share the width, in thumb reach. */
   .modal-footer .primary-btn,
   .modal-footer .secondary-btn {
-    flex: none;
-    max-width: none;
-    width: 100%;
-    min-height: 3.75rem;
-    padding: 0.875rem 1.5rem;
-    font-size: 1rem;
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 48px;
   }
 
   /* ── Items/style grids: compact 4-column cards on small screens ── */
@@ -3323,22 +3318,37 @@ main:has(#wizard-container.is-quick-edit:not(.hidden)) { padding-bottom: 0; }
 
 .room-feng-shui-modal .feng-shui-header {
   flex-shrink: 0;
+  padding: 1.5rem var(--modal-gutter) 0.5rem;
+  border-bottom: 0;
+  background: none;
 }
+
+.room-feng-shui-modal .feng-shui-title {
+  font-family: var(--font-family-display);
+  font-weight: var(--font-weight-normal);
+  font-size: 2rem;
+  line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-tight);
+  color: var(--color-text-primary);
+}
+.room-feng-shui-modal .feng-shui-title svg { display: none; }
 
 .room-feng-shui-modal .feng-shui-body {
   flex: 1 1 auto;
   min-height: 0;
   overflow-y: auto;
+  padding: 1rem var(--modal-gutter) 1.5rem;
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   touch-action: pan-y pinch-zoom;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 0.875rem);
+  mask-image: linear-gradient(to bottom, transparent, #000 0.875rem);
 }
 
 .room-feng-shui-footer {
   flex-shrink: 0;
-  padding: 16px;
+  padding: 1rem var(--modal-gutter) var(--modal-gutter);
   border-top: 1px solid var(--color-border-subtle);
-  background: linear-gradient(180deg, var(--color-bg-secondary) 0%, var(--color-bg-primary) 100%);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -4673,10 +4683,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   max-width: 640px;
 }
 
-.my-layouts-list {
-  max-height: 60vh;
-  overflow-y: auto;
-}
 
 .my-layouts-empty {
   margin: 0;
@@ -4686,24 +4692,20 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 .my-layouts-item {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--color-border-subtle);
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--color-border-subtle);
   font-size: 0.875rem;
 }
 
-.my-layouts-item:last-child {
-  border-bottom: none;
-}
+
+.my-layouts-item:first-child { border-top: 0; }
 
 .my-layouts-item-top {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 0;
+  display: contents;
 }
 
 .my-layouts-item-name-cell {
@@ -4715,8 +4717,12 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 .my-layouts-item-name {
+  font-size: 1rem;
   font-weight: 500;
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .my-layouts-item-meta {
@@ -4725,13 +4731,12 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 .my-layouts-item-preview-cell {
-  flex-shrink: 0;
-  width: 56px;
-  height: 42px;
-  border-radius: 4px;
+  order: -1;
+  width: 96px;
+  height: 72px;
+  border-radius: var(--border-radius-md);
   overflow: hidden;
-  background: var(--color-border-subtle);
-  border: 1px solid var(--color-border-subtle);
+  background: var(--color-bg-tertiary);
 }
 
 .my-layouts-item-preview {
@@ -4743,19 +4748,25 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 
 .my-layouts-item-actions {
   display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 
 .my-layouts-load-btn,
 .my-layouts-delete-btn {
-  padding: 4px 10px;
+  min-height: 36px;
+  padding: 0 0.875rem;
   border-radius: var(--button-border-radius);
   font-size: 0.875rem;
+  font-weight: 500;
   cursor: pointer;
-  border: 1px solid var(--color-border-subtle);
+  border: 1px solid var(--color-border-primary);
   background: var(--color-bg-primary);
-  color: var(--color-text-secondary);
+  color: var(--color-text-primary);
+}
+@media (max-width: 520px) {
+  .my-layouts-item { grid-template-columns: 72px minmax(0, 1fr); }
+  .my-layouts-item-preview-cell { width: 72px; height: 54px; }
+  .my-layouts-item-actions { grid-column: 2; }
 }
 
 .my-layouts-load-btn:hover {
@@ -4864,40 +4875,38 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 
 .my-designs-preview-details {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 14px 20px;
-  margin: 16px 0 0;
-  padding: 16px;
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
+  gap: 0;
+  margin: 1.5rem 0 0;
 }
 
 .my-designs-detail-row {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  justify-content: space-between;
+  gap: var(--space-4);
   margin: 0;
+  padding: 0.625rem 0;
+  border-top: 1px solid var(--color-border-subtle);
 }
 
 .my-designs-detail-label {
   margin: 0;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-tertiary);
+  font-size: 0.875rem;
+  color: var(--color-text-tertiary);
 }
 
 .my-designs-detail-value {
   margin: 0;
+  min-width: 0;
   font-size: 0.875rem;
   line-height: 1.4;
-  color: var(--text-primary);
+  text-align: right;
+  overflow-wrap: anywhere;
+  color: var(--color-text-primary);
 }
 
 .my-designs-preview-prompt-wrap {
-  margin-top: 16px;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--color-border-subtle);
 }
 
 .my-designs-preview-prompt-wrap.hidden {
@@ -4905,35 +4914,29 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 .my-designs-preview-prompt-label {
-  margin: 0 0 8px;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--text-tertiary);
+  margin: 0 0 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--color-text-tertiary);
 }
 
 .my-designs-preview-prompt {
   margin: 0;
-  padding: 12px 14px;
-  background: var(--surface-sunken);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
   font-size: 0.875rem;
   line-height: 1.55;
-  color: var(--text-secondary);
+  color: var(--color-text-secondary);
   white-space: pre-wrap;
   word-break: break-word;
-  max-height: 180px;
-  overflow-y: auto;
 }
 
 .my-designs-preview-img {
+  display: block;
   width: 100%;
-  max-height: 50vh;
+  max-height: min(60vh, 34rem);
   object-fit: contain;
-  border-radius: var(--radius-md);
-  background: var(--gray-100);
+  object-position: left top;
+  border-radius: var(--border-radius-lg);
 }
 
 .my-designs-preview-actions {
@@ -5885,7 +5888,7 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   color: var(--color-status-success);
 }
 
-.feng-shui-close {
+.feng-shui-panel .feng-shui-close {
   background: none;
   border: none;
   cursor: pointer;
@@ -5895,7 +5898,7 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   display: flex;
 }
 
-.feng-shui-close:hover {
+.feng-shui-panel .feng-shui-close:hover {
   background: var(--color-bg-tertiary);
 }
 
@@ -7030,7 +7033,10 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   background: transparent;
   border: none;
   color: var(--text-color);
+  /* Buttons don't inherit the page font; the menu's links do. */
+  font-family: inherit;
   font-size: 14px;
+  line-height: 20px;
   cursor: pointer;
   transition: background 0.2s var(--ease-out);
   text-align: left;
@@ -7040,6 +7046,17 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   background: var(--secondary-color);
 }
 
+/* Privacy and Terms are links to the marketing site, styled as the menu's
+   buttons and set apart from Sign Out by a rule. */
+a.dropdown-item {
+  box-sizing: border-box;
+  text-decoration: none;
+}
+
+.dropdown-item--legal + .dropdown-item:not(.dropdown-item--legal) {
+  border-top: 1px solid var(--border-color);
+}
+
 .dropdown-item svg {
   width: 16px;
   height: 16px;
@@ -7047,7 +7064,7 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 .auth-modal {
-  max-width: 400px;
+  max-width: 420px;
 }
 
 .auth-modal .form-group {
@@ -7063,17 +7080,19 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 .auth-modal .form-group input {
-  background: var(--background-color);
-  border: 1px solid var(--border-color);
-  border-radius: var(--border-radius);
-  padding: 12px;
-  color: var(--text-color);
-  font-size: 15px;
+  min-height: 46px;
+  padding: 0 0.875rem;
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--border-radius-md);
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  font-size: 1rem;
 }
 
 .auth-modal .form-group input:focus {
   outline: none;
-  border-color: var(--primary-color);
+  border-color: var(--color-border-focus);
+  box-shadow: 0 0 0 3px var(--indigo-100);
 }
 
 .auth-form {
@@ -7085,7 +7104,8 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 
 .auth-submit-btn {
   width: 100%;
-  margin-top: 0.5rem;
+  min-height: 46px;
+  margin-top: 0.25rem;
 }
 
 .auth-submit-btn--loading {
@@ -7160,7 +7180,7 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 
 .oauth-btn {
   width: 100%;
-  min-height: 44px; /* a thumb target: this is the fastest way in on a phone */
+  min-height: 46px; /* a thumb target: this is the fastest way in on a phone */
 }
 
 .oauth-btn svg {
@@ -7189,6 +7209,27 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   font-size: 14px;
 }
 
+/* Google and Apple show these pages on their own consent screens; this line
+   says the same thing before any account exists. */
+.auth-legal {
+  margin: var(--space-3) 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--text-light);
+}
+
+.auth-legal a {
+  white-space: nowrap;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.auth-legal a:hover {
+  color: var(--text-color);
+}
+
 .text-btn {
   background: none;
   border: none;
@@ -7204,37 +7245,40 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 .auth-success {
-  text-align: center;
-  padding: 1rem 0;
+  padding: 0.25rem 0 0;
 }
 
 .auth-success .success-icon {
-  width: 70px;
-  height: 70px;
-  background: linear-gradient(135deg, var(--success-color), var(--color-status-success));
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  margin: 0 0 1.25rem;
   border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 0 auto 1.5rem;
+  background: var(--color-status-success-bg);
 }
 
 .auth-success .success-icon svg {
-  width: 35px;
-  height: 35px;
-  color: var(--color-text-inverse);
+  width: 24px;
+  height: 24px;
+  color: var(--color-status-success);
 }
 
 .auth-success h3 {
-  font-size: 22px;
-  margin-bottom: 1rem;
-  color: var(--text-color);
+  margin: 0 0 0.5rem;
+  font-family: var(--font-family-display);
+  font-weight: var(--font-weight-normal);
+  font-size: 1.75rem;
+  line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-tight);
+  color: var(--color-text-primary);
 }
 
 .auth-success p {
-  font-size: 15px;
-  color: var(--text-light);
-  margin-bottom: 0.75rem;
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
 }
 
 .auth-success p strong {
@@ -7242,53 +7286,53 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 .auth-success .success-note {
-  font-size: 14px;
-  color: var(--text-light);
-  margin-bottom: 1.5rem;
-  padding: 1rem;
-  background: var(--secondary-color);
-  border-radius: var(--border-radius);
-  border: 1px solid var(--border-color);
+  margin: 0;
+  font-size: 1rem;
+  color: var(--color-text-secondary);
 }
 
 .auth-success .primary-btn {
   width: 100%;
-  margin-top: 0;
+  min-height: 46px;
+  margin-top: 1.5rem;
 }
 
 /* Email already exists state */
 .auth-email-exists {
-  text-align: center;
-  padding: 1rem 0;
+  padding: 0.25rem 0 0;
 }
 
 .auth-email-exists-icon {
+  display: grid;
+  place-items: center;
   width: 56px;
   height: 56px;
-  background: rgba(99, 102, 241, 0.15);
+  margin: 0 0 1.25rem;
   border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin: 0 auto 1rem;
+  background: var(--color-accent-primary-subtle);
 }
 
 .auth-email-exists-icon svg {
-  width: 28px;
-  height: 28px;
-  color: var(--primary-color);
+  width: 24px;
+  height: 24px;
+  color: var(--color-accent-primary);
 }
 
 .auth-email-exists h3 {
-  font-size: 18px;
-  margin-bottom: 0.5rem;
-  color: var(--text-color);
+  margin: 0 0 0.5rem;
+  font-family: var(--font-family-display);
+  font-weight: var(--font-weight-normal);
+  font-size: 1.75rem;
+  line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-tight);
+  color: var(--color-text-primary);
 }
 
 .auth-email-exists p {
-  font-size: 14px;
-  color: var(--text-light);
-  margin-bottom: 1rem;
+  margin: 0 0 1.5rem;
+  font-size: 1rem;
+  line-height: 1.55;
+  color: var(--color-text-secondary);
 }
 
 .auth-email-exists-message {
@@ -7532,17 +7576,16 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   align-items: center;
   gap: 2px;
   padding: 1rem 0.5rem;
-  background: var(--secondary-color);
-  border: 1px solid var(--border-color);
-  border-radius: 12px;
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--border-radius-md);
   cursor: pointer;
-  transition: border-color 0.15s var(--ease-out), transform 0.1s var(--ease-out), box-shadow 0.15s var(--ease-out);
+  transition: border-color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out);
 }
 
 .token-pack:hover:not(:disabled) {
-  border-color: var(--primary-color);
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(32, 30, 26, 0.08);
+  border-color: var(--color-accent-primary);
+  box-shadow: inset 0 0 0 1px var(--color-accent-primary);
 }
 
 .token-pack:disabled {
@@ -7551,10 +7594,11 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 .token-pack-amount {
-  font-size: 1.75rem;
-  font-weight: 700;
-  color: var(--primary-color);
-  line-height: 1.1;
+  font-family: var(--font-family-display);
+  font-size: 2.25rem;
+  font-weight: var(--font-weight-normal);
+  line-height: 1.05;
+  color: var(--color-text-primary);
 }
 
 .token-pack-label {
@@ -7651,7 +7695,11 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
    One sheet for every paywall (openUpgrade in main.js): what was blocked,
    what it costs, what happens after checkout, then only the options that
    unblock it — the recommended one first. */
-.upgrade-sheet { min-height: 0; }
+.upgrade-sheet {
+  min-height: 0;
+  width: min(100%, 760px);
+  max-width: 760px;
+}
 .upgrade-sheet [hidden] { display: none !important; }
 .upgrade-sheet .modal-body {
   display: flex;
@@ -7700,22 +7748,23 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   color: var(--text-secondary);
 }
 .upgrade-options {
-  display: flex;
-  flex-direction: column;
+  display: grid;
   gap: var(--space-3);
+}
+@media (min-width: 720px) {
+  .upgrade-options { grid-template-columns: 1fr 1fr; }
 }
 .upgrade-option {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-4);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  gap: var(--space-4);
+  padding: var(--space-5);
+  border-radius: var(--border-radius-lg);
+  background: var(--color-bg-tertiary);
 }
 .upgrade-option.is-recommended {
-  border-color: var(--color-accent-primary);
-  box-shadow: 0 0 0 1px var(--color-accent-primary);
+  background: var(--color-accent-primary-subtle);
+  box-shadow: inset 0 0 0 1.5px var(--color-accent-primary);
 }
 .upgrade-option-head {
   display: flex;
@@ -7732,8 +7781,8 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 .upgrade-recommended {
   padding: 2px var(--space-2);
   border-radius: var(--radius-pill);
-  background: var(--color-accent-primary-subtle);
-  color: var(--color-accent-primary);
+  background: var(--color-accent-primary);
+  color: var(--color-text-on-accent);
   font-size: var(--text-xs);
   font-weight: var(--weight-semibold);
 }
@@ -7744,9 +7793,12 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 .upgrade-sheet .subscribe-price { margin-top: calc(-1 * var(--space-1)); }
 .upgrade-sheet .subscribe-price-amount {
-  font-family: var(--font-sans);
-  font-size: 1.5rem;
-  letter-spacing: -0.01em;
+  font-family: var(--font-family-display);
+  font-weight: var(--font-weight-normal);
+  font-size: 2.75rem;
+  line-height: 1;
+  letter-spacing: var(--letter-spacing-tight);
+  color: var(--color-text-primary);
 }
 .upgrade-plan-points {
   display: flex;
@@ -7774,6 +7826,9 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   border-bottom: 2px solid var(--color-accent-primary);
   transform: rotate(-45deg);
 }
+.upgrade-sheet .subscribe-btn { margin-top: auto; min-height: 46px; }
+.upgrade-sheet .token-packs { grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr)); }
+.upgrade-sheet .tokens-footer { text-align: left; }
 .upgrade-sheet .tokens-footer { font-size: var(--text-xs); }
 
 /* ── Subscribe modal ──────────────────────────────────────────────────────────── */
@@ -7867,15 +7922,8 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   align-items: center;
   justify-content: center;
   gap: 0.5rem;
-  padding: 0.75rem 1.5rem;
-  font-size: 1rem;
-  background: linear-gradient(135deg, var(--indigo-500), var(--color-accent-primary));
-  border: none;
 }
 
-.subscribe-btn:hover {
-  background: linear-gradient(135deg, var(--color-accent-primary), var(--color-accent-primary-hover));
-}
 
 .subscribe-btn:disabled {
   opacity: 0.7;
@@ -8076,7 +8124,7 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 .feedback-modal-content {
-  max-width: 440px;
+  max-width: 480px;
 }
 
 .feedback-modal-content .form-group {
@@ -8099,12 +8147,13 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 
 .feedback-modal-content .form-group input,
 .feedback-modal-content .form-group textarea {
-  background: var(--background-color);
-  border: 1px solid var(--border-color);
-  border-radius: var(--border-radius);
-  padding: 12px;
-  color: var(--text-color);
-  font-size: 15px;
+  min-height: 46px;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--border-radius-md);
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  font-size: 1rem;
   font-family: inherit;
 }
 
@@ -8116,7 +8165,8 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 .feedback-modal-content .form-group input:focus,
 .feedback-modal-content .form-group textarea:focus {
   outline: none;
-  border-color: var(--primary-color);
+  border-color: var(--color-border-focus);
+  box-shadow: 0 0 0 3px var(--indigo-100);
 }
 
 .feedback-honeypot {
@@ -8130,7 +8180,8 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 
 .feedback-submit-btn {
   width: 100%;
-  margin-top: 0.5rem;
+  min-height: 46px;
+  margin-top: 0.25rem;
 }
 
 @media (max-width: 640px) {
@@ -8268,8 +8319,14 @@ body.has-sheet-open { overflow: hidden; }
     top: 0;
     z-index: 1;
     background: inherit;
+    padding-top: 0.75rem;
   }
+  .room-feng-shui-modal .feng-shui-header { padding-top: 0.75rem; }
+
+  .modal.show .modal-content { animation: sheetIn var(--duration-slower) var(--easing-sheet); }
 }
+
+@keyframes sheetIn { from { transform: translateY(100%); } }
 
 /* ────────────────────────────────────────────────────────────────
    CONFIGURE VIEW
@@ -8506,6 +8563,151 @@ body.has-sheet-open { overflow: hidden; }
 .compare-label--before { left: var(--space-3); }
 .compare-label--after  { right: var(--space-3); }
 
+/* The before label picks the version on that side (main.js openCompareMenu):
+   a 44px target around the label, which looks unchanged. */
+.compare-pick {
+  position: absolute;
+  left: calc(var(--space-3) - 8px);
+  bottom: calc(var(--space-3) - 12px);
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  margin: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.compare-pick:disabled { pointer-events: none; cursor: default; }
+.compare-pick .compare-label {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.compare-pick:not(:disabled) .compare-label {
+  padding-inline: var(--space-2) 6px;
+  color: var(--color-text-primary);
+  transition: background-color 120ms ease-out, transform 120ms ease-out;
+}
+.compare-pick:not(:disabled):hover .compare-label { background: var(--color-bg-primary); }
+.compare-pick:not(:disabled):active .compare-label { transform: scale(0.97); }
+.compare-pick:focus-visible { outline: none; }
+.compare-pick:focus-visible .compare-label { outline: 2px solid var(--color-border-focus); outline-offset: 2px; }
+.compare-label-caret { display: none; }
+.compare-pick:not(:disabled) .compare-label-caret {
+  display: block;
+  width: 5px;
+  height: 5px;
+  margin-top: -2px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+}
+.compare-pick[aria-expanded="true"] .compare-label-caret { transform: translateY(2px) rotate(-135deg); }
+
+.compare-menu {
+  position: absolute;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 190px;
+  max-height: min(60vh, 360px);
+  overflow-y: auto;
+  padding: var(--space-2);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-lg, 12px);
+  background: var(--color-bg-primary);
+  box-shadow: 0 8px 28px rgba(32, 30, 26, 0.16);
+  transform-origin: bottom left;
+  animation: compare-menu-in 140ms ease-out;
+}
+.compare-menu[hidden] { display: none; }
+@keyframes compare-menu-in {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+}
+.compare-menu-title {
+  margin: 0;
+  padding: 2px var(--space-2) var(--space-1);
+  font-size: var(--font-size-xs);
+  color: var(--color-text-secondary);
+}
+.compare-menu-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 4px var(--space-2) 4px 4px;
+  border: 0;
+  border-radius: var(--radius-md, 8px);
+  background: none;
+  font: inherit;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+.compare-menu-item:hover { background: var(--color-bg-tertiary); }
+.compare-menu-item:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: -2px; }
+.compare-menu-item img { width: 48px; height: 36px; flex: none; object-fit: cover; border-radius: 4px; }
+.compare-menu-item[aria-checked="true"] { background: var(--color-accent-primary-subtle); font-weight: 600; }
+/* Light (src/lighting.js): the results menu, in the compare menu's shape. */
+.light-menu { min-width: 240px; transform-origin: top right; }
+.light-menu-item { align-items: center; }
+.light-menu-item:disabled { opacity: 0.5; cursor: not-allowed; }
+.light-menu-text { display: flex; flex-direction: column; line-height: 1.25; }
+.light-menu-name { font-weight: 600; }
+.light-menu-hint { font-size: var(--font-size-xs); color: var(--color-text-secondary); }
+/* A small sky for each light, so the list reads at a glance. */
+.light-menu-swatch { width: 36px; height: 36px; flex: none; border-radius: 8px; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08); }
+.light-menu-swatch--morning  { background: linear-gradient(160deg, #dfe9f2, #f6efe0); }
+.light-menu-swatch--daylight { background: linear-gradient(160deg, #cfe5f7, #ffffff); }
+.light-menu-swatch--golden   { background: linear-gradient(160deg, #f6c36b, #e88a4a); }
+.light-menu-swatch--evening  { background: radial-gradient(circle at 70% 70%, #f3b968 0 22%, transparent 23%), linear-gradient(160deg, #4b4f7a, #b46f5a); }
+.light-menu-swatch--night    { background: radial-gradient(circle at 70% 70%, #f0b45e 0 20%, transparent 21%), linear-gradient(160deg, #141a33, #2e3557); }
+
+/* Quick edit's light presets: one row of chips above the composer. */
+.quick-edit-light {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
+}
+.quick-edit-light-label {
+  margin-right: var(--space-1);
+  font-size: var(--font-size-xs);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+.quick-edit-light-chip {
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-primary);
+  border-radius: 999px;
+  background: var(--color-bg-primary);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-primary);
+  cursor: pointer;
+  transition: background-color 120ms ease-out, transform 120ms ease-out;
+}
+.quick-edit-light-chip:hover { background: var(--color-bg-tertiary); }
+.quick-edit-light-chip:active { transform: scale(0.97); }
+.quick-edit-light-chip:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: 2px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .compare-menu { animation: none; }
+  .quick-edit-light-chip { transition: none; }
+  .quick-edit-light-chip:active { transform: none; }
+  .compare-pick .compare-label { transition: none; }
+  .compare-pick:not(:disabled):active .compare-label { transform: none; }
+}
+
 /* ────────────────────────────────────────────────────────────────
    WIDE-SCREEN RESTRAINT (R4)
    The app stretched edge to edge; an 1800px row of style options is
@@ -8572,7 +8774,8 @@ body.has-sheet-open { overflow: hidden; }
 
 .image-reveal-container.reveal-loading .generated-image { opacity: 0 !important; }
 .image-reveal-container.reveal-loading .compare-handle,
-.image-reveal-container.reveal-loading .compare-label { display: none; }
+.image-reveal-container.reveal-loading .compare-label,
+.image-reveal-container.reveal-loading .compare-pick { display: none; }
 
 /* Wait-state corrections from verification:
    - the 55% scrim washed out the very photo it's meant to keep on screen
@@ -8803,6 +9006,14 @@ body.has-sheet-open { overflow: hidden; }
   }
 }
 
+/* Larger screens: the options column's section gap already spaces the row
+   from the items above; its own top margin doubled that to 64px. */
+@media (min-width: 900px) {
+  .configure-options > .model-pref-row {
+    margin-top: 0;
+  }
+}
+
 /* ────────────────────────────────────────────────────────────────
    HEADER — GRACEFUL DESKTOP COLLAPSE
 
@@ -8957,50 +9168,56 @@ body.woodworking-active .feedback-fab {
 
 .use-saved-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: var(--space-5) var(--space-4);
+}
+
+.use-saved-modal-content {
+  width: min(100%, 760px);
+  max-width: 760px;
 }
 
 .use-saved-intro {
-  margin-bottom: var(--space-4);
+  margin: 0 0 var(--space-5);
+  max-width: 34rem;
   color: var(--color-text-secondary);
-  font-size: var(--font-size-sm);
 }
 
 .use-saved-card {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-2);
-  border: 1px solid var(--color-border-subtle);
+  min-width: 0;
+  padding: 0;
+  border: 0;
   border-radius: var(--border-radius-lg);
-  background: var(--color-bg-primary);
+  background: none;
   cursor: pointer;
   text-align: left;
-  transition:
-    border-color var(--duration-fast) var(--easing-out),
-    box-shadow var(--duration-fast) var(--easing-out),
-    transform var(--duration-fast) var(--easing-out);
 }
 
-.use-saved-card:hover {
-  border-color: var(--color-accent-primary);
-  box-shadow: var(--shadow-md);
-}
 
-.use-saved-card:active { transform: scale(0.985); }
+.use-saved-card:hover .use-saved-card-img { box-shadow: 0 0 0 3px var(--color-bg-primary), 0 0 0 5px var(--color-accent-primary); }
+.use-saved-card:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 4px;
+}
 
 .use-saved-card-img {
   width: 100%;
   aspect-ratio: 4 / 3;
   object-fit: cover;
-  border-radius: var(--border-radius-md);
+  border-radius: var(--border-radius-lg);
   background: var(--color-bg-tertiary);
+  transition: box-shadow var(--duration-fast) var(--easing-out);
 }
 
 .use-saved-card-label {
-  font-size: var(--font-size-sm);
-  font-weight: var(--font-weight-medium);
+  font-family: var(--font-family-display);
+  font-style: italic;
+  font-size: 1.1875rem;
+  line-height: 1.25;
+  letter-spacing: var(--letter-spacing-snug);
   color: var(--color-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -9315,6 +9532,29 @@ body.woodworking-active .feedback-fab {
   opacity: 0.6;
 }
 
+/* Pressed while the app is still starting (main.js, holdControl): a spinner in
+   place of the icon until it runs. */
+#generate-btn[aria-busy="true"],
+#wizard-quick-edit-btn[aria-busy="true"],
+#wizard-feng-shui-btn[aria-busy="true"],
+.model-pref-toggle[aria-busy="true"] { cursor: progress; }
+.model-pref-toggle[aria-busy="true"] { opacity: 0.6; }
+#generate-btn[aria-busy="true"] > svg,
+#wizard-quick-edit-btn[aria-busy="true"] > svg,
+#wizard-feng-shui-btn[aria-busy="true"] > svg { display: none; }
+#generate-btn[aria-busy="true"]::before,
+#wizard-quick-edit-btn[aria-busy="true"]::before,
+#wizard-feng-shui-btn[aria-busy="true"]::before {
+  content: '';
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  border-radius: 50%;
+  animation: region-menu-spin 0.8s linear infinite;
+}
+
 /* Drag-over: the whole card says where the photo will go, or that it won't. */
 .upload-drop-overlay {
   position: absolute;
@@ -9439,13 +9679,51 @@ body.woodworking-active .feedback-fab {
   display: block;
 }
 
+/* The selection is being painted: it can't change, so the photo scrolls under
+   a finger again. Nothing moves on it: it's the color being painted. */
+.mask-canvas.is-locked {
+  cursor: progress;
+  touch-action: auto;
+}
+
+/* Where a tap landed, while what it selects is being found (maskEditor
+   busy()): small, so it doesn't cover what you meant, and pulsing so the tap
+   reads as heard. Not a selection: nothing is painted until it's ready. */
+.tap-marker {
+  position: absolute;
+  z-index: 7;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border-radius: 50%;
+  background: rgba(99, 91, 255, 0.9);
+  box-shadow: 0 0 0 2px #fff, 0 1px 4px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+}
+.tap-marker::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 2px solid rgba(99, 91, 255, 0.8);
+  animation: tap-marker-pulse 1.1s ease-out infinite;
+}
+@keyframes tap-marker-pulse {
+  from { transform: scale(1); opacity: 0.9; }
+  to { transform: scale(2.6); opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tap-marker::after { animation: none; opacity: 0; }
+}
+
 /* Result card while painting: the whole result, no compare split — half of
    it showing the original would mean painting over pixels you aren't
    editing. Same box, same size as the compare view; only the layers change. */
 .image-reveal-container.masking .generated-image { clip-path: none; }
 .image-reveal-container.masking .original-image,
 .image-reveal-container.masking .compare-handle,
-.image-reveal-container.masking .compare-label { visibility: hidden; }
+.image-reveal-container.masking .compare-label,
+.image-reveal-container.masking .compare-pick { visibility: hidden; }
 
 /* Uploaded photo: uncap it, stop the hover zoom (it would move the image
    under the brush), and get the change-image overlay out of the way. */
@@ -9479,13 +9757,13 @@ body.woodworking-active .feedback-fab {
 
 .region-hint {
   display: flex;
-  align-items: center;
+  align-items: flex-start;    /* the icon stays by the first line when it wraps */
   gap: var(--space-2);
   margin: 0;
   font-size: var(--text-sm);
   color: var(--color-text-tertiary);
 }
-.region-hint svg { width: 15px; height: 15px; flex-shrink: 0; }
+.region-hint svg { width: 15px; height: 15px; flex-shrink: 0; margin-top: calc((1lh - 15px) / 2); }
 
 /* The menu beside the strokes: what to do with what you painted. Lives on
    <body> (absolute, document coordinates) so the image's overflow can't clip it. */
@@ -9495,8 +9773,9 @@ body.woodworking-active .feedback-fab {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  /* Fixed, so opening "Change it…" doesn't make the menu jump. */
-  width: min(264px, calc(100vw - 2 * var(--space-4)));
+  /* Fixed, so opening "Change it…" doesn't make the menu jump. Wide enough
+     for the brush sizes, Erase, Undo and Clear on one row. */
+  width: min(296px, calc(100vw - 2 * var(--space-4)));
   padding: var(--space-2);
   background: var(--color-bg-primary);
   border: 1px solid var(--color-border-subtle);
@@ -9509,6 +9788,16 @@ body.woodworking-active .feedback-fab {
   from { opacity: 0; transform: translateY(4px) scale(0.98); }
 }
 @media (prefers-reduced-motion: reduce) { .region-menu { animation: none; } }
+
+/* Tap to select: what the taps picked, by name. */
+.region-menu-picked {
+  margin: 0;
+  padding: var(--space-1) var(--space-2) 0;
+  font-size: var(--text-xs, 0.75rem);
+  line-height: 1.4;
+  color: var(--color-text-secondary);
+}
+.region-menu-picked[hidden] { display: none; }
 
 .region-menu-actions { display: flex; flex-direction: column; gap: 2px; }
 .region-menu-btn {
@@ -9563,8 +9852,69 @@ body.woodworking-active .feedback-fab {
 }
 .region-menu-apply:disabled { opacity: 0.5; cursor: not-allowed; }
 
+/* Paint color… (src/paintColor.js): swatches, any color, a code. */
+.region-menu-paint { display: flex; flex-direction: column; gap: var(--space-2); padding: 4px 0 2px; }
+.region-menu-paint.hidden { display: none; }
+.region-menu-paint-label { margin: 0; font-size: var(--font-size-xs); color: var(--color-text-secondary); }
+.region-menu-paint-note { margin: 0; max-width: 17rem; font-size: var(--font-size-xs); line-height: 1.35; color: var(--color-text-secondary); }
+.region-menu-paint-name { color: var(--color-text-primary); font-weight: 600; }
+.region-menu-swatches { display: grid; grid-template-columns: repeat(8, 28px); justify-content: space-between; gap: 6px; }
+.region-menu-swatch {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  background: var(--swatch);
+  cursor: pointer;
+  transition: transform 120ms ease-out, box-shadow 120ms ease-out;
+}
+.region-menu-swatch:hover:not(:disabled) { transform: scale(1.08); }
+.region-menu-swatch:active:not(:disabled) { transform: scale(0.96); }
+/* A paint is being made: its color stays clear, the rest step back. */
+.region-menu-swatch:disabled,
+.region-menu-picker:disabled,
+.region-menu-hex:disabled { cursor: not-allowed; }
+.region-menu-swatch:disabled:not([aria-checked="true"]) { opacity: 0.35; }
+.region-menu-hex:disabled { color: var(--color-text-secondary); background: var(--color-bg-tertiary); }
+.region-menu-swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--color-bg-primary, #fff), 0 0 0 4px var(--color-accent-primary); }
+.region-menu-paint-row { display: flex; gap: var(--space-1); align-items: center; }
+.region-menu-picker {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  padding: 2px;
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md, 8px);
+  background: var(--color-bg-primary);
+  cursor: pointer;
+}
+.region-menu-hex {
+  flex: 1;
+  min-width: 0;
+  height: 34px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md, 8px);
+  font: inherit;
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+  text-transform: uppercase;
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+}
+.region-menu-hex::placeholder { text-transform: none; }
+.region-menu-hex:focus { outline: none; border-color: var(--color-accent-primary); box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12); }
+.region-menu.is-docked .region-menu-swatches { grid-template-columns: repeat(auto-fill, minmax(32px, 1fr)); }
+.region-menu.is-docked .region-menu-swatch { width: 32px; height: 32px; justify-self: center; }
+@media (prefers-reduced-motion: reduce) {
+  .region-menu-swatch { transition: none; }
+  .region-menu-swatch:hover:not(:disabled), .region-menu-swatch:active:not(:disabled) { transform: none; }
+}
+
 .region-menu-tools {
   display: flex;
+  flex-wrap: wrap;            /* larger text: a second row, never past the edge */
   align-items: center;
   justify-content: space-between;
   gap: var(--space-1);
@@ -9572,6 +9922,45 @@ body.woodworking-active .feedback-fab {
   padding-top: var(--space-1);
   border-top: 1px solid var(--color-border-subtle);
 }
+.region-menu-tools[hidden],
+.region-menu-progress[hidden] { display: none; }
+/* While a paint is being made: in the brush tools' place, same height. */
+.region-menu-progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 41px;
+  margin-top: 2px;
+  padding: var(--space-1) 0 0 var(--space-2);
+  border-top: 1px solid var(--color-border-subtle);
+  font-size: var(--text-sm);
+  color: var(--color-text-secondary);
+}
+.region-menu-progress-text { display: inline-flex; align-items: center; gap: var(--space-2); }
+.region-menu-progress-text::before {
+  content: '';
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--color-border-primary);
+  border-top-color: var(--color-accent-primary);
+  border-radius: 50%;
+  animation: region-menu-spin 0.8s linear infinite;
+}
+@keyframes region-menu-spin { to { transform: rotate(360deg); } }
+.region-menu-cancel {
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-md);
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-weight: var(--font-weight-medium, 500);
+  cursor: pointer;
+}
+.region-menu-cancel:hover { background: var(--color-bg-tertiary); }
 .region-menu-tool,
 .region-menu-size {
   display: inline-flex;
@@ -9589,6 +9978,9 @@ body.woodworking-active .feedback-fab {
 .region-menu-tool:hover,
 .region-menu-size:hover { background: var(--color-bg-tertiary); color: var(--color-text-primary); }
 .region-menu-tool svg { width: 16px; height: 16px; }
+.region-menu-erase { width: auto; gap: 4px; padding: 0 var(--space-2); font: inherit; font-size: var(--font-size-xs); }
+.region-menu-erase[aria-pressed="true"] { background: var(--color-accent-primary); color: #fff; }
+.region-menu-erase[aria-pressed="true"]:hover { background: var(--color-accent-primary); color: #fff; }
 .region-menu-sizes,
 .region-menu-edits { display: inline-flex; gap: 2px; }
 .region-menu-dot { display: block; border-radius: 50%; background: currentColor; }
@@ -9619,6 +10011,27 @@ body.woodworking-active .feedback-fab {
 .region-menu.is-docked .region-menu-actions { flex-direction: row; gap: var(--space-2); }
 .region-menu.is-docked .region-menu-btn { flex: 1; justify-content: center; min-height: 44px; }
 .region-menu.is-docked .region-menu-btn:not(.is-primary) { border: 1px solid var(--color-border-primary); }
+.region-menu.is-docked .region-menu-btn { white-space: nowrap; padding-inline: var(--space-2); gap: 6px; }
+.region-menu.is-docked .region-menu-long { display: none; }
+.region-menu.is-docked .region-menu-cancel { min-height: 44px; }
+.region-menu:focus { outline: none; }  /* holds the keyboard while Paint is off; nothing to do on it */
+
+/* Off while something's selected or a paint is being made (main.js
+   syncEditLocks). Held whole-room actions still answer a press, to say why. */
+.quick-edit-light-chip:disabled,
+.quick-edit-light-chip[aria-disabled="true"],
+#results-section .secondary-btn[aria-disabled="true"],
+#results-section .primary-btn[aria-disabled="true"],
+.design-history-thumb:disabled,
+.refinement-base-latest:disabled,
+.refinement-textarea:disabled,
+.quick-edit-input:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+/* The version being painted stays clear; the others step back. */
+.design-history-thumb.active:disabled { opacity: 1; }
+
 /* While the sheet is up it stands in for the composer and the feedback button
    that share the bottom of the screen. */
 body:has(.region-menu.is-docked:not(.hidden)) .quick-edit-composer,
@@ -9682,7 +10095,7 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   #results-section .results-actions > .secondary-btn,
   #results-section .results-actions > .primary-btn { width: auto; flex: none; }
   /* Left-aligned beside an icon-only Back, so it clears Save. */
-  #results-section .results-header h2 {
+  #results-section .results-title {
     grid-area: bar;
     align-self: center;
     justify-self: start;
@@ -9772,8 +10185,10 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
     padding: 0 var(--space-3);
     font-size: var(--text-sm);
   }
-  #results-section .feng-shui-action-btn { width: 40px; padding: 0; }
-  #results-section .feng-shui-action-btn span { display: none; }
+  #results-section .feng-shui-action-btn,
+  #results-section .light-action-btn { width: 40px; padding: 0; }
+  #results-section .feng-shui-action-btn span,
+  #results-section .light-action-btn span { display: none; }
   /* "Edit one thing" reads "Edit", leaving the versions room for three or
      four thumbnails. (The full name stays for screen readers.) */
   #results-section .region-select-btn span { font-size: 0; }
@@ -9791,8 +10206,6 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
     box-shadow: var(--shadow-sm);
   }
   #results-section .refinement-header { display: none; }
-  /* Full width plus the box's padding, which its negative margins reach into. */
-  #results-section .refine-top { flex: 1 1 calc(100% + 2 * var(--space-3)); }
   #results-section .refinement-textarea {
     flex: 1 1 100%;
     width: 100%;
@@ -9832,20 +10245,21 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   body:has(.region-menu.is-docked:not(.hidden)) #results-section .refinement-area { visibility: hidden; }
 }
 
-/* ── iPads: the results view is a full-window editor with a side panel ─────
-   On an iPad the results page fell between the phone editor and the desktop
-   page: in landscape the result was a 400px card (≈18% of the screen) that
-   started below the fold; in portrait it was big but cut off, with Refine and
-   Save a screen further down. Like iPad photo apps, it's now one window tall
-   with the image as the main area and the controls in a panel —
+/* ── iPads: the results view is one screen, with nothing to scroll ─────────
+   Like iPad photo apps: the photo is the main thing, the versions are a
+   filmstrip under it, and the controls keep to one panel.
 
-     landscape: image | panel on the right (Back · Save, subtitle, history,
-                Edit one thing, Feng Shui, refine box)
-     portrait:  image on top, panel below (history and tools, refine box)
+     landscape: Back · name ............ Sheet · Share · Download
+                photo                  | four tools, 2 × 2
+                versions               | refine box
 
-   The subtitle stays in place and only swaps its text while painting, so the
-   image never changes size. Same blocks as the phone layout, re-placed in a
-   grid; fitResultsEditor() measures where the view starts (--re-top).
+     portrait:  the same bar, then photo, versions, four tools across, refine
+
+   The frame hugs the photo: fitResultsPhoto() (main.js) shares out the height
+   the photo doesn't need (--re-image-row, --re-strip-h, --re-panel-w), and
+   fitResultsEditor() measures where the view starts (--re-top). The version
+   strip keeps its row while it's empty, so the photo doesn't move when the
+   first version arrives.
    Applies to iPad widths, plus larger touch screens (iPad Pro landscape). */
 @media (min-width: 768px) and (max-width: 1180px),
        (min-width: 768px) and (max-width: 1376px) and (pointer: coarse) {
@@ -9853,17 +10267,21 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   body:has(#results-section:not(.hidden)) .feedback-fab { display: none; }
 
   #results-section {
+    --re-gap: var(--space-3);
+    /* The same margin below as beside the app header, or the home bar's. */
+    --re-bottom: max(var(--space-6), var(--safe-bottom, 0px));
     display: grid;
     box-sizing: border-box;
-    height: calc(100dvh - var(--re-top, 118px));
+    height: calc(100dvh - var(--re-top, 118px) - var(--re-spare, 0px));
     margin-top: 0;
-    padding-bottom: max(var(--space-4), var(--safe-bottom, 0px));
-    gap: var(--space-3) var(--space-5);
+    margin-bottom: 0;
+    padding-bottom: var(--re-bottom);
+    gap: var(--re-gap) var(--space-6);
   }
   #results-section .results-header,
   #results-section .results-header-text { display: contents; }
 
-  /* Back · title · Save */
+  /* Back · name · Sheet, Share, Download */
   #results-section .results-actions {
     grid-area: bar;
     display: flex;
@@ -9879,30 +10297,38 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   }
   #results-section .results-actions > .secondary-btn,
   #results-section .results-actions > .primary-btn { width: auto; flex: none; }
-  #results-section #back-to-options-btn { width: 40px; min-height: 40px; padding: 0; }
+  #results-section #back-to-options-btn { width: var(--results-bar-btn); min-height: var(--results-bar-btn); padding: 0; }
   #results-section #back-to-options-btn span { display: none; }
-  #results-section #save-design-btn { min-height: 40px; padding: 0 var(--space-4); }
-  #results-section .results-header h2 {
+  #results-section #save-design-btn { min-height: var(--results-bar-btn); padding: 0 var(--space-5); }
+  #results-section .results-title {
     grid-area: bar;
     align-self: center;
     justify-self: start;
     position: relative;
     z-index: 1;
-    margin: 0 0 0 calc(40px + var(--space-3));
-    font-size: var(--text-xl);
+    margin: 0 0 0 calc(var(--results-bar-btn) + var(--space-4));
+    font-size: var(--text-2xl);
     white-space: nowrap;
     pointer-events: none;
   }
-  #results-section .results-header-hint { grid-area: hint; margin: 0; }
-  /* A bigger header, when the photo leaves room for one (fitResultsPhoto:
-     .re-roomy in portrait, .re-header-top in landscape). */
-  #results-section:is(.re-roomy, .re-header-top) #back-to-options-btn { width: 44px; min-height: 44px; }
-  #results-section:is(.re-roomy, .re-header-top) #save-design-btn { min-height: 44px; padding: 0 var(--space-5); }
-  #results-section:is(.re-roomy, .re-header-top) .results-header h2 { margin-left: calc(44px + var(--space-4)); font-size: var(--text-2xl); }
-  #results-section:is(.re-roomy, .re-header-top) .results-header-hint { font-size: var(--text-base); }
+  /* Only while selecting, when it says what to tap: it takes the name's
+     place in the bar, so it never adds a line or moves the photo. */
+  #results-section .results-header-hint { display: none; }
+  #results-section.is-region-editing .results-title { visibility: hidden; }
+  #results-section.is-region-editing .results-header-hint {
+    display: block;
+    grid-area: bar;
+    align-self: center;
+    justify-self: start;
+    max-width: calc(100% - 20rem);
+    margin: 0 0 0 calc(var(--results-bar-btn) + var(--space-4));
+    font-size: var(--text-base);
+    line-height: 1.25;
+  }
 
-  /* The image fills its area and shows the whole photo. */
-  #results-section .results-display { grid-area: image; min-height: 0; min-width: 0; }
+  /* The photo. (No padding: an iPad mini is exactly 768px wide, where the
+     phone rules above still give this some.) */
+  #results-section .results-display { grid-area: image; min-height: 0; min-width: 0; padding: 0; }
   #results-section .design-carousel { display: block; height: 100%; padding: 0; overflow: hidden; }
   #results-section .design-card { width: 100%; height: 100%; min-height: 0; margin: 0; flex: none; }
   #results-section .design-image-container { flex: 1 1 0; min-height: 0; }
@@ -9917,13 +10343,59 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   #results-section .design-info { display: none; }
   #results-section .image-loader { inset: 0; height: auto; min-height: 0; }
 
-  #results-section .design-history { grid-area: history; min-width: 0; margin: 0; }
-  #results-section .results-header-actions { grid-area: tools; flex-wrap: nowrap; margin: 0; }
+  /* The versions: a filmstrip that swipes sideways, as tall as its row. */
+  #results-section .design-history { grid-area: history; min-width: 0; min-height: 0; margin: 0; }
+  #results-section .design-history-label { display: none; }
+  #results-section .design-history-strip {
+    box-sizing: border-box;
+    height: 100%;
+    padding: 2px;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  #results-section .design-history-strip::-webkit-scrollbar { display: none; }
+  #results-section .design-history-thumb {
+    width: calc((var(--re-strip-h, 72px) - 28px) * 1.6);
+    height: 100%;
+  }
+  #results-section .design-history-thumb img { flex: 1 1 0; min-height: 0; height: auto; }
+  #results-section .design-history-thumb-label { padding: 0 6px; font-size: var(--text-xs); line-height: 22px; }
 
-  /* The refine box: label, a roomier text box, then Premium and Regenerate.
-     The premium explanation and sign-in note don't fit; a locked switch opens
-     sign-in or the token options when tapped. */
-  #results-section .refinement-area { grid-area: composer; margin: 0; box-shadow: var(--shadow-sm); }
+  /* The tools: four equal tiles, each an icon over its name. */
+  #results-section .results-header-actions {
+    grid-area: tools;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+    grid-auto-rows: var(--re-tile-h, 60px);
+    gap: var(--space-2);
+    margin: 0;
+  }
+  #results-section .results-header-actions > .secondary-btn {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    padding: 0 var(--space-2);
+    font-size: var(--text-sm);
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+  #results-section .results-header-actions > .secondary-btn > svg { width: 20px; height: 20px; margin: 0; }
+  #results-section .feng-shui-btn-text { font-size: 0; }
+  #results-section .feng-shui-btn-text::after { content: 'Feng shui'; font-size: var(--text-sm); }
+  #results-section .results-header-actions .fs-score-chip:not([hidden]) {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+  }
+
+  /* The refine box. The premium explanation and sign-in note don't fit; a
+     locked switch opens sign-in or the token options when tapped. */
+  #results-section .refinement-area { grid-area: composer; min-height: 0; margin: 0; box-shadow: var(--shadow-sm); }
   #results-section .refinement-header { padding: var(--space-3) var(--space-4) var(--space-2); }
   #results-section .refinement-hint { display: none; }
   #results-section .refinement-textarea {
@@ -9951,101 +10423,71 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
 
   body:has(.region-menu.is-docked:not(.hidden)) #results-section .refinement-area { visibility: hidden; }
 
-  /* Landscape: the panel sits to the right of the image. */
+  /* Landscape: photo and versions on the left, tools and refine box beside
+     them, both columns ending on the same line. */
   @media (orientation: landscape) {
-    /* The image runs the full height beside the panel; the panel is as wide
-       as the photo leaves room for (fitResultsPhoto sets --re-panel-w) and
-       its refine box takes whatever height the rest doesn't. When the photo
-       is too wide to fill that height, the header moves across the top
-       instead (.re-header-top): it gets bigger, and the height it takes was
-       only bands above and below the photo. */
     #results-section {
       --re-fit: landscape;
+      --re-tile-h: clamp(60px, 9dvh, 84px);
+      /* Below this the refine box would be squeezed: the page scrolls. */
+      min-height: 500px;
       grid-template-columns: minmax(0, 1fr) var(--re-panel-w, 320px);
-      /* The refine box takes the spare height, but never less than its
-         content: squeezed, it clipped and scrolled inside itself. */
-      grid-template-rows: auto auto auto auto minmax(min-content, 1fr);
+      grid-template-rows: var(--results-bar-btn) auto minmax(0, 1fr) var(--re-strip-h, 72px);
       grid-template-areas:
-        "image bar"
-        "image hint"
-        "image history"
-        "image tools"
-        "image composer";
+        "bar     bar"
+        "image   tools"
+        "image   composer"
+        "history composer";
     }
-    #results-section.re-header-top {
+    /* A big iPad: beside the photo alone there's room for both, so they end
+       with it and the versions run the full width. (The refine box stretched
+       past the versions was mostly an empty text box.) */
+    #results-section.re-roomy {
       grid-template-areas:
-        "bar   bar"
-        "hint  hint"
-        "image history"
-        "image tools"
-        "image composer";
+        "bar     bar"
+        "image   tools"
+        "image   composer"
+        "history history";
     }
-    /* In the panel, the subtitle stays small enough not to crowd it. */
-    #results-section:not(.re-header-top) .results-header-hint { font-size: var(--text-sm); }
-    #results-section .refinement-area { display: flex; flex-direction: column; min-height: 0; }
-    /* History as a grid of labelled thumbnails: two rows, the rest behind
-       "+N more" (historyFold.js) rather than a scrollbar of its own. */
-    #results-section .design-history-strip {
-      flex-wrap: wrap;
-      overflow: visible;
-    }
-    #results-section .design-history-thumb.is-folded { display: none; }
-    #results-section .design-history-more { display: flex; width: calc((100% - 2 * var(--space-2)) / 3); }
-    /* Ideas are one sideways row here too, as on a phone: wrapped, they took
-       three rows of 44px chips and pushed the refine box off the screen.
-       (The block after this one, with the "builds on" pill.) */
-    #results-section .design-history-thumb { width: calc((100% - 2 * var(--space-2)) / 3); }
-    #results-section .results-header-actions { flex-direction: column; align-items: stretch; gap: var(--space-2); }
-    #results-section .results-header-actions > .secondary-btn { width: 100%; }
-    #results-section .refinement-textarea { flex: 1 1 auto; height: auto; min-height: 6rem; }
+    #results-section .results-header-actions { grid-template-columns: 1fr 1fr; align-self: start; }
+    #results-section .refinement-area { display: flex; flex-direction: column; }
+    #results-section .refinement-textarea { flex: 1 1 auto; height: auto; min-height: 4rem; }
     #results-section .refinement-footer { display: flex; }
     #results-section #regenerate-btn { flex: 1; }
   }
 
-  /* Portrait: the panel sits below the image. */
+  /* Portrait: one column. */
   @media (orientation: portrait) {
-    /* When the photo is shorter than its slot, fitResultsPhoto sizes the image
-       row to the photo (--re-image-row), enlarges the header (.re-roomy) and
-       lets the refine box take the height that was bands above and below it
-       (--re-composer-row). A photo that already fills the height keeps the
-       compact header and refine box, so it stays as large as it can be. */
     #results-section {
       --re-fit: portrait;
-      grid-template-columns: minmax(0, 1fr) auto;
-      grid-template-rows: auto auto var(--re-image-row, minmax(0, 1fr)) auto var(--re-composer-row, auto);
-      grid-template-areas:
-        "bar     bar"
-        "hint    hint"
-        "image   image"
-        "history tools"
-        "composer composer";
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: var(--results-bar-btn) var(--re-image-row, minmax(0, 1fr)) var(--re-strip-h, 72px) auto var(--re-composer-row, auto);
+      grid-template-areas: "bar" "image" "history" "tools" "composer";
     }
-    #results-section .design-history { align-self: center; }
-    #results-section .design-history-label { display: none; }
-    #results-section .design-history-strip { padding: 2px; }
-    #results-section .design-history-thumb { width: 64px; }
-    #results-section .design-history-thumb img { height: 44px; }
-    #results-section .design-history-thumb-label { display: none; }
-    #results-section .results-header-actions { align-self: center; gap: var(--space-2); }
-    #results-section .results-header-actions > .secondary-btn { width: auto; flex: none; }
-    /* Composer: text box on the left, Premium and Regenerate on the right. */
+    /* Two lines at most, so the longest tip still fits the bar. */
+    #results-section.is-region-editing .results-header-hint { font-size: var(--text-sm); }
+    /* Short on height: the text box on the left, Premium and the button beside it. */
     #results-section .refinement-area {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
-      grid-template-rows: auto minmax(0, 1fr) auto;
-      grid-template-areas: "ideas ideas" "text premium" "text button";
+      grid-template-rows: minmax(0, 1fr) auto;
+      grid-template-areas: "text premium" "text button";
       align-items: center;
       gap: var(--space-2) var(--space-3);
       padding: var(--space-3);
     }
     #results-section .refinement-header { display: none; }
-    #results-section .refine-top { grid-area: ideas; }
     #results-section .refinement-textarea { grid-area: text; width: 100%; height: 5.5rem; min-height: 0; margin: 0; }
-    /* With spare room, the text box fills the taller refine box. */
-    #results-section.re-roomy .refinement-textarea { height: 100%; min-height: 5.5rem; }
-    #results-section .refinement-area .model-pref-row { align-self: start; }
-    #results-section .refinement-area .model-pref-row { grid-area: premium; padding: 0; }
+    #results-section .refinement-area .model-pref-row { grid-area: premium; align-self: start; padding: 0; }
     #results-section .refinement-footer { grid-area: button; padding: 0; }
+    /* Height to spare (.re-roomy): the text box across the full width, with
+       Premium and the button on a line under it. */
+    #results-section.re-roomy .refinement-area {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas: "text text text" "premium premium button";
+    }
+    #results-section.re-roomy .refinement-textarea { height: 100%; min-height: 4rem; }
+    #results-section.re-roomy .refinement-area .model-pref-row { align-self: center; padding-left: var(--space-1); }
   }
 }
 
@@ -10092,6 +10534,90 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
 }
 /* Not while painting a region: the brush needs the whole photo. */
 #results-section.is-region-editing .results-upscale-btn { display: none; }
+
+/* "Room changed" (src/roomStructure.js): top left of the photo, opposite
+   Upscale, opening what changed with Try again and Keep it. Laid over the
+   photo so it never takes height from the fitted layout. */
+.structure-flag {
+  position: absolute;
+  top: var(--space-3);
+  left: var(--space-3);
+  z-index: 13;
+  max-width: calc(100% - 2 * var(--space-3));
+}
+.structure-flag[hidden] { display: none; }
+#results-section.is-region-editing .structure-flag { display: none; }
+.structure-flag-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--color-text-inverse) 25%, transparent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--warning-600) 88%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: var(--color-text-inverse);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+.structure-flag-btn svg { width: 16px; height: 16px; }
+.structure-flag-btn:hover { background: var(--warning-600); }
+.structure-flag-btn:focus-visible { outline: 2px solid var(--brand-500); outline-offset: 2px; }
+.structure-pop {
+  margin-top: var(--space-2);
+  width: min(20rem, calc(100vw - 4 * var(--space-3)));
+  max-width: 100%;
+  padding: var(--space-3) var(--space-4) var(--space-4);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--color-bg-primary);
+  box-shadow: var(--shadow-lg);
+  color: var(--text-primary);
+}
+.structure-pop[hidden] { display: none; }
+.structure-pop-title {
+  margin: 0 0 var(--space-1);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-semibold);
+}
+.structure-pop-text {
+  margin: 0 0 var(--space-3);
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--text-secondary);
+  text-wrap: pretty;
+}
+.structure-pop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.structure-pop-actions .primary-btn,
+.structure-pop-actions .secondary-btn {
+  flex: 1 1 0;
+  width: auto;
+  justify-content: center;
+  min-height: 36px;
+  padding: 0 var(--space-4);
+  font-size: var(--text-sm);
+}
+.structure-pop-actions [hidden] { display: none; }
+.structure-pop-cost {
+  margin: var(--space-2) 0 0;
+  font-size: var(--text-xs, 0.75rem);
+  color: var(--text-secondary);
+}
+.structure-pop-cost[hidden] { display: none; }
+@media (pointer: coarse) {
+  .structure-flag-btn,
+  .structure-pop-actions .primary-btn,
+  .structure-pop-actions .secondary-btn { min-height: var(--tap-target-min, 2.75rem); }
+}
 @media (pointer: coarse) {
   .results-upscale-btn { min-height: var(--tap-target-min, 2.75rem); }
 }
@@ -10108,39 +10634,15 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
    The photo takes the height the controls leave. The note ("Your next change
    builds on v1, not the latest") was a row of its own, so picking an older
    version shrank the photo by ~60px and the latest grew it back. Now it's a
-   short pill at the start of the ideas row, which scrolls sideways past it:
-   no row appears, and the photo keeps its size. */
+   short note beside the text box, as tall as it is: no row appears, and the
+   photo keeps its size. */
 @media (max-width: 1180px), (max-width: 1376px) and (pointer: coarse) {
-  /* The row runs to the refine box's edges, so ideas scroll out of sight
-     at the border rather than 12px inside it. */
-  #results-section .refine-top {
-    display: flex;
-    align-items: center;
-    gap: var(--space-2);
-    min-width: 0;
-    margin-inline: calc(-1 * var(--space-3));
-    padding-left: var(--space-3);
-  }
-  #results-section .refine-top:has(> .refinement-base:not([hidden])) { padding-left: var(--space-3); }
-  #results-section .refine-top:has(> .refinement-base[hidden]) { padding-left: 0; }
-  #results-section .refine-ideas {
-    flex: 1 1 0;
-    min-width: 0;
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    padding: 0 var(--space-3);
-    scrollbar-width: none;
-  }
-  #results-section .refine-top:has(> .refinement-base:not([hidden])) .refine-ideas { padding-left: 0; }
-  #results-section .refine-ideas::-webkit-scrollbar { display: none; }
-  #results-section .refine-idea { flex: 0 0 auto; }
   #results-section .refinement-base {
     flex: none;
     flex-wrap: nowrap;
     gap: var(--space-1);
     margin: 0;
     padding: 0 0 0 var(--space-3);
-    border-radius: var(--radius-pill);
     font-size: var(--text-sm);
     white-space: nowrap;
   }
@@ -10163,16 +10665,54 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   }
   #results-section .refinement-base-latest::after { content: 'Use latest'; font-size: var(--text-sm); }
 
-  /* iPad landscape: the panel's refine box has no padding of its own; its
-     rows carry a 16px gutter, so this row starts there too. */
+  /* iPad landscape: the panel is too narrow for that, and as tall as the
+     photo, so the note stands in for the heading, on its line. */
   @media (min-width: 768px) and (orientation: landscape) {
-    #results-section .refine-top {
-      margin: 0 0 var(--space-3);
-      padding-left: var(--space-4);
+    #results-section .refinement-area { position: relative; }
+    #results-section .refinement-base {
+      position: absolute;
+      top: 2px;
+      left: var(--space-4);
+      gap: var(--space-3);
+      padding: 0;
+      background: none;
     }
-    #results-section .refine-top:has(> .refinement-base[hidden]) { padding-left: 0; }
-    #results-section .refine-ideas { padding: 0 var(--space-4); }
-    #results-section .refine-top:has(> .refinement-base:not([hidden])) .refine-ideas { padding-left: 0; }
+    #results-section .refinement-base-latest { padding: 0; }
+    /* Out of sight but still the box's name for screen readers. */
+    #results-section .refinement-area:has(> .refinement-base:not([hidden])) .refinement-header { opacity: 0; }
+  }
+  /* Beside the text box: "From v1" over "Use latest". */
+  @media (max-width: 767px), (orientation: portrait) {
+    #results-section .refinement-base:not([hidden]) {
+      --base-w: 6.5rem;
+      align-self: stretch;
+      flex-direction: column;
+      justify-content: center;
+      gap: 0;
+      box-sizing: border-box;
+      width: var(--base-w);
+      padding: var(--space-1) 0 0;
+    }
+    #results-section .refinement-base-short { line-height: 1.25; }
+    #results-section .refinement-base-latest { justify-content: center; width: 100%; padding: 0; }
+  }
+  @media (max-width: 767px) {
+    /* The row is full, so Premium and the button stay on the next one. */
+    #results-section .refinement-base:not([hidden]) + .refinement-textarea {
+      flex-basis: calc(100% - 6.5rem - var(--space-2));
+      width: auto;
+      min-width: 0;
+    }
+  }
+  @media (min-width: 768px) and (orientation: portrait) {
+    #results-section .refinement-area:has(> .refinement-base:not([hidden])) {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      grid-template-areas: "base text premium" "base text button";
+    }
+    #results-section.re-roomy .refinement-area:has(> .refinement-base:not([hidden])) {
+      grid-template-areas: "base text text" "premium premium button";
+    }
+    #results-section .refinement-base:not([hidden]) { grid-area: base; align-self: start; height: 5.5rem; }
   }
 }
 
@@ -10193,7 +10733,10 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   height: min(860px, calc(100dvh - 2rem));
   max-height: none;
 }
-.plan-review-modal .modal-header { padding: 1rem 1.25rem; gap: 1rem; }
+.plan-review-modal .modal-header { padding: 1.25rem 1.5rem 0.75rem; }
+.plan-review-modal .modal-header h2 { font-size: 1.75rem; }
+.plan-review-modal .modal-body { padding-inline: 1.5rem; -webkit-mask-image: none; mask-image: none; }
+.plan-review-modal .modal-footer { padding: 0.5rem 1.5rem 1.5rem; }
 .plan-review-heading { min-width: 0; }
 .plan-review-subtitle {
   margin: 2px 0 0;
@@ -10473,7 +11016,6 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
 @media (max-width: 860px) {
   .plan-review-content { height: calc(100dvh - 1rem); }
   .plan-review-hint { display: none; }
-  .plan-review-modal .modal-footer { flex-direction: row; }
   .plan-review-modal .modal-footer .primary-btn,
   .plan-review-modal .modal-footer .secondary-btn { flex: 1; width: auto; }
   .plan-review-size-pop { width: min(300px, calc(100vw - 2rem)); }
@@ -10487,9 +11029,8 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   width: min(1180px, 100%);
   height: min(780px, calc(100dvh - 2rem));
   background: var(--color-bg-primary);
-  border: 1px solid var(--warm-200);
-  border-radius: 16px;
-  box-shadow: 0 24px 60px rgba(32, 30, 26, 0.24);
+  border-radius: var(--border-radius-xl);
+  box-shadow: 0 32px 80px -16px rgba(32, 30, 26, 0.42), 0 0 0 1px rgba(32, 30, 26, 0.06);
   overflow: hidden;
   color: var(--color-text-primary);
 }
@@ -10512,15 +11053,16 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
 .rr-close {
   display: grid;
   place-items: center;
-  width: 36px;
-  height: 36px;
+  width: 40px;
+  height: 40px;
+  padding: 0;
   border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--warm-600);
+  border-radius: 50%;
+  background: var(--color-bg-tertiary);
+  color: var(--color-text-secondary);
   cursor: pointer;
 }
-.rr-close:hover { background: var(--warm-150); color: var(--color-text-primary); }
+.rr-close:hover { background: var(--warm-200); color: var(--color-text-primary); }
 
 .rr-body {
   display: grid;
@@ -10778,10 +11320,23 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   width: auto;
   flex: none;
 }
+/* Sheet and Share are squares as tall as Save. The bar's height is
+   --results-bar-btn: 50px on a desktop, where Save is sized by its padding
+   (12px above and below), 40px on a phone and 44px on a tablet. On a touch
+   screen the 44px minimum below raises all of them together. */
+#results-section { --results-bar-btn: 50px; }
+@media (max-width: 1180px), (max-width: 1376px) and (pointer: coarse) {
+  #results-section { --results-bar-btn: 40px; }
+}
+@media (min-width: 768px) and (max-width: 1180px),
+       (min-width: 768px) and (max-width: 1376px) and (pointer: coarse) {
+  #results-section { --results-bar-btn: 44px; }
+}
 #results-section #share-design-btn,
 #results-section #sheet-design-btn {
-  width: 40px;
-  min-height: 40px;
+  width: var(--results-bar-btn);
+  height: var(--results-bar-btn);
+  min-height: 0;
   padding: 0;
 }
 #results-section #share-design-btn span,
@@ -10792,7 +11347,7 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
 
 /* ── Share dialog ───────────────────────────────────────────────────────── */
 .share-modal-content {
-  max-width: 440px;
+  max-width: 480px;
 }
 
 /* The picture that will be shared. Capped in height so the actions below it
@@ -10917,6 +11472,12 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   align-self: center;
 }
 
+/* Where scroll bars take up room, keep it: opening Shop this look can make the
+   page long enough to need one, and the photo mustn't move over for it. */
+html:has(#results-section:not(.hidden)):not(:has(body:is(.layout-editor-active, .woodworking-active))) {
+  scrollbar-gutter: stable;
+}
+
 /* ── Desktop: the result beside its next step ───────────────────────────────
    Below this the phone and iPad layouts apply. On a desktop the result used
    to be a 400px card with the refine box below the fold. Now the image takes
@@ -10950,6 +11511,12 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
     position: sticky;
     top: calc(var(--header-height) + var(--space-6) + var(--space-6));
     min-width: 0;
+    /* One screen: what's left under the app header, main's padding (24 + 32)
+       and this section's margin (24). The photo takes what the title row
+       leaves, so a taller title can't make the page scroll by a few pixels;
+       opening Shop this look then dropped the photo back by as much. */
+    height: min(calc(100dvh - var(--header-height) - 5rem), calc(780px + 4.75rem));
+    min-height: calc(360px + 4.75rem);
   }
   #results-section .results-header {
     align-items: center;
@@ -10959,12 +11526,8 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   #results-section .results-display {
     position: relative;
     min-width: 0;
-    /* The screen less what sits above and below the photo: the app header,
-       main's padding (24 + 32), this section's margin (24), the results
-       header (60) and a row gap (16). 15rem in all was 10px short, so the
-       page always scrolled a little. */
-    height: min(calc(100dvh - var(--header-height) - 9.75rem), 780px);
-    min-height: 360px;
+    flex: 1 1 0;
+    min-height: 0;
   }
   #results-section .design-carousel { display: block; height: 100%; padding: 0; overflow: hidden; }
   #results-section .design-card { width: 100%; height: 100%; min-height: 0; margin: 0; flex: none; }
@@ -11017,8 +11580,7 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
   }
-  #results-section .refinement-area > *,
-  #results-section .refine-top > * { grid-column: 1 / -1; }
+  #results-section .refinement-area > * { grid-column: 1 / -1; }
   #results-section .refinement-area > .model-pref-row {
     grid-column: 1;
     margin: 0 0 var(--space-4) var(--space-4);
@@ -11056,24 +11618,31 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
 
 .library-modal .library-sheet {
   width: 100%;
-  max-width: 860px;
+  max-width: 1120px;
+  /* One height for every tab, so changing tab never moves the sheet. */
+  height: min(var(--modal-max-height), 820px);
   display: flex;
   flex-direction: column;
 }
 
 .library-header {
-  padding-bottom: 0.5rem;
+  gap: var(--space-6);
+  padding-bottom: 0.75rem;
 }
 
 .library-sheet:focus {
   outline: none;
 }
 
+/* The same pill switcher as the app's header. */
 .library-tabs {
   display: flex;
-  gap: 0.25rem;
-  padding: 0 1.5rem;
-  border-bottom: 1px solid var(--border-subtle);
+  align-items: center;
+  gap: 2px;
+  margin-right: auto;
+  padding: var(--space-1);
+  border-radius: var(--border-radius-full);
+  background: var(--color-bg-tertiary);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -11083,54 +11652,54 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
 }
 
 .library-tab {
-  position: relative;
   flex: none;
-  padding: 0.75rem 0.875rem;
-  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 2.25rem;
+  padding: 0 var(--space-4);
   border: 0;
+  border-radius: var(--border-radius-full);
   background: none;
   font: inherit;
-  font-size: 0.9375rem;
-  font-weight: 500;
-  color: var(--text-secondary);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text-secondary);
   cursor: pointer;
-  border-radius: var(--radius-md) var(--radius-md) 0 0;
-  transition: color 0.15s var(--ease-out);
+  transition: background-color 0.15s var(--ease-out), color 0.15s var(--ease-out);
 }
 
+.library-tab[hidden] { display: none; }
+
 .library-tab:hover {
-  color: var(--text-primary);
+  color: var(--color-text-primary);
 }
 
 .library-tab[aria-selected="true"] {
-  color: var(--text-primary);
-}
-
-.library-tab[aria-selected="true"]::after {
-  content: '';
-  position: absolute;
-  left: 0.875rem;
-  right: 0.875rem;
-  bottom: -1px;
-  height: 2px;
-  border-radius: 2px;
-  background: var(--brand-500, var(--color-accent-primary));
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  box-shadow: var(--shadow-sm);
 }
 
 .library-tab:focus-visible {
-  outline: 2px solid var(--brand-500, var(--color-accent-primary));
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
   outline-offset: -2px;
 }
 
 .library-tab-count {
-  margin-left: 0.25rem;
+  margin-left: 0.375rem;
   font-variant-numeric: tabular-nums;
-  color: var(--text-tertiary);
   font-weight: 400;
+  color: var(--color-text-tertiary);
+}
+.library-tab-count:empty { display: none; }
+
+@media (pointer: coarse) {
+  .library-tab { height: var(--tap-target-min); }
 }
 
 .library-body {
-  min-height: 320px;
+  min-height: 0;
 }
 
 .library-toolbar {
@@ -11142,7 +11711,7 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
 }
 
 .library-toolbar:has(> :not(.hidden)) {
-  margin-bottom: 1rem;
+  margin-bottom: 1.25rem;
 }
 
 .library-status {
@@ -11207,54 +11776,51 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
 
 .library-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
-  gap: 0.875rem;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 1.75rem 1.25rem;
 }
 
-.library-grid--list {
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+/* Rooms are the few big things an account has; their versions are the many. */
+@media (min-width: 641px) {
+  .library-grid[data-tab="rooms"] { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
 }
 
+/* A picture and its caption, with no box around them: the rooms are what's
+   worth looking at. The name is set as it is above the design itself. */
 .library-card {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 0.25rem;
-  padding: 0 0 0.625rem;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--color-bg-primary);
-  overflow: hidden;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--border-radius-lg);
+  background: none;
   text-align: left;
   font: inherit;
   color: inherit;
   cursor: pointer;
-  transition: border-color 0.15s var(--ease-out), box-shadow 0.15s var(--ease-out), transform 0.15s var(--ease-out);
-}
-
-button.library-card:hover,
-.library-card--row:hover {
-  border-color: var(--brand-400);
-  box-shadow: var(--shadow-sm);
-}
-
-button.library-card:active {
-  transform: scale(0.985);
-}
-
-.library-card:focus-visible,
-.library-card-main:focus-visible,
-.library-card-delete:focus-visible {
-  outline: 2px solid var(--brand-500, var(--color-accent-primary));
-  outline-offset: 2px;
 }
 
 .library-card-thumb {
   display: grid;
   place-items: center;
   aspect-ratio: 4 / 3;
-  background: var(--surface-sunken);
-  color: var(--text-tertiary);
+  border-radius: var(--border-radius-lg);
+  background: var(--color-bg-tertiary);
+  color: var(--color-text-tertiary);
   overflow: hidden;
+  transition: box-shadow 0.15s var(--ease-out);
+}
+
+.library-card:hover .library-card-thumb {
+  box-shadow: 0 0 0 3px var(--color-bg-primary), 0 0 0 5px var(--color-accent-primary);
+}
+
+.library-card:focus-visible,
+.library-card-main:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: 6px;
 }
 
 .library-card-thumb img {
@@ -11265,97 +11831,94 @@ button.library-card:active {
 }
 
 .library-card-thumb svg {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
 }
 
 .library-card-title,
 .library-card-meta {
-  padding: 0 0.75rem;
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .library-card-title {
-  margin-top: 0.375rem;
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: var(--text-primary);
+  margin-top: 0.625rem;
+  font-family: var(--font-family-display);
+  font-style: italic;
+  font-size: 1.3125rem;
+  line-height: 1.25;
+  letter-spacing: var(--letter-spacing-snug);
+  color: var(--color-text-primary);
 }
 
 .library-card-meta {
-  font-size: 0.75rem;
-  color: var(--text-tertiary);
+  margin-top: 0.125rem;
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  color: var(--color-text-tertiary);
 }
 
-/* Floor plans and builds: a row with a thumbnail, and delete on the side. */
-.library-card--row {
-  flex-direction: row;
-  align-items: stretch;
-  padding: 0;
-  cursor: default;
-}
-
+/* Rooms, floor plans and builds: the same tile, with delete on the picture. */
 .library-card-main {
-  flex: 1;
-  min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.5rem;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0;
   border: 0;
+  border-radius: var(--border-radius-lg);
   background: none;
   font: inherit;
   color: inherit;
   text-align: left;
   cursor: pointer;
-  border-radius: var(--radius-md);
-}
-
-.library-card--row .library-card-thumb {
-  flex: none;
-  width: 84px;
-  border-radius: calc(var(--radius-md) - 2px);
 }
 
 .library-card-text {
+  display: block;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-.library-card--row .library-card-title,
-.library-card--row .library-card-meta {
-  padding: 0;
-}
-
-.library-card--row .library-card-title {
-  margin: 0;
 }
 
 .library-card-delete {
-  flex: none;
-  width: 44px;
+  position: absolute;
+  top: 0.625rem;
+  right: 0.625rem;
   display: grid;
   place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
   border: 0;
-  border-left: 1px solid var(--border-subtle);
-  background: none;
-  color: var(--text-tertiary);
+  border-radius: 50%;
+  background: var(--color-bg-primary);
+  color: var(--color-text-secondary);
+  box-shadow: var(--shadow-md);
   cursor: pointer;
-  transition: color 0.15s var(--ease-out), background-color 0.15s var(--ease-out);
+  transition: opacity 0.15s var(--ease-out), color 0.15s var(--ease-out), background-color 0.15s var(--ease-out);
 }
 
 .library-card-delete:hover {
-  color: var(--error-500);
-  background: var(--surface-sunken);
+  background: var(--error-600);
+  color: var(--color-text-inverse);
+}
+
+.library-card-delete:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .library-card-delete svg {
   width: 16px;
   height: 16px;
+}
+
+/* With a mouse it waits for the pointer or the keyboard; on touch it's there. */
+@media (hover: hover) and (pointer: fine) {
+  .library-card:not(:hover, :focus-within) .library-card-delete { opacity: 0; }
+}
+@media (pointer: coarse) {
+  .library-card-delete { width: 44px; height: 44px; }
 }
 
 /* Loading: placeholders the size of the cards they stand in for. */
@@ -11366,9 +11929,11 @@ button.library-card:active {
 
 .library-card--skeleton .library-card-thumb,
 .library-skeleton-line {
-  background: linear-gradient(90deg, var(--surface-sunken) 0%, var(--gray-200) 50%, var(--surface-sunken) 100%);
-  background-size: 200% 100%;
-  animation: library-shimmer 1.4s ease-in-out infinite;
+  display: block;
+  height: 0.75rem;
+  margin: 0.875rem 0 0;
+  border-radius: 999px;
+  width: 60%;
 }
 
 .library-skeleton-line {
@@ -11380,23 +11945,9 @@ button.library-card:active {
 }
 
 .library-skeleton-line--short {
-  width: 40%;
-  margin-top: 0.25rem;
-}
-
-.library-card--skeleton.library-card--row {
-  padding: 0.5rem;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.library-card--skeleton.library-card--row .library-skeleton-line {
-  margin: 0;
-  flex: 1;
-}
-
-.library-card--skeleton.library-card--row .library-skeleton-line--short {
-  display: none;
+  width: 35%;
+  height: 0.625rem;
+  margin-top: 0.5rem;
 }
 
 @keyframes library-shimmer {
@@ -11418,7 +11969,7 @@ button.library-card:active {
   align-items: center;
   text-align: center;
   gap: 0.5rem;
-  padding: 2.5rem 1rem 2rem;
+  padding: clamp(2rem, 9vh, 6rem) 1rem 2rem;
 }
 
 .library-empty-art {
@@ -11439,9 +11990,12 @@ button.library-card:active {
 
 .library-empty-title {
   margin: 0;
-  font-size: 1.0625rem;
-  font-weight: 600;
-  color: var(--text-primary);
+  font-family: var(--font-family-display);
+  font-weight: var(--font-weight-normal);
+  font-size: 1.75rem;
+  line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-tight);
+  color: var(--color-text-primary);
 }
 
 .library-empty-text {
@@ -11493,34 +12047,66 @@ button.library-card:active {
   height: 16px;
 }
 
+.library-back-btn { margin-left: -0.5rem; }
+
+/* The picture, and beside it what it is and what can be done with it. */
+.library-preview-layout {
+  display: grid;
+  gap: 1.25rem 2rem;
+}
+.library-preview-name {
+  margin: 0;
+  font-family: var(--font-family-display);
+  font-style: italic;
+  font-weight: var(--font-weight-normal);
+  font-size: 2rem;
+  line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-tight);
+  overflow-wrap: anywhere;
+}
 .library-preview .my-designs-preview-actions {
-  margin-top: 1rem;
+  flex-wrap: nowrap;
+  margin-top: 1.25rem;
+}
+.library-preview .my-designs-preview-actions .primary-btn { flex: 1; min-height: 44px; }
+.library-preview .my-designs-preview-actions .secondary-btn { min-height: 44px; }
+@media (min-width: 800px) {
+  .library-preview-layout { grid-template-columns: minmax(0, 1fr) 300px; }
 }
 
-/* Phones: a full-height sheet, two designs per row. */
+/* Phones: a full-height sheet, the tabs on a row of their own, two a row. */
 @media (max-width: 640px) {
-  .library-modal {
-    padding: 0;
+  .library-modal .library-sheet {
+    height: 92dvh;
+    max-width: none;
   }
 
-  .library-modal .library-sheet {
-    min-height: 100dvh;
-    max-width: none;
-    border-radius: 0;
+  .library-modal .library-header {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0.75rem;
   }
 
   .library-tabs {
-    padding: 0 0.75rem;
+    order: 1;
+    flex: 1 0 100%;
+    margin: 0;
   }
+
+  .library-tab {
+    flex: 1 0 auto;
+    padding: 0 0.625rem;
+  }
+
+  /* Four tabs and four counts don't fit: the open tab keeps its own. */
+  .library-tab[aria-selected="false"] .library-tab-count { display: none; }
 
   .library-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.625rem;
+    gap: 1.25rem 0.75rem;
   }
 
-  .library-grid--list {
-    grid-template-columns: 1fr;
-  }
+  .library-card-title { font-size: 1.1875rem; }
 
   .library-search {
     flex: 1 1 100%;
@@ -11530,7 +12116,8 @@ button.library-card:active {
 /* ── Shop this look ────────────────────────────────────────────────────────
    Retailer searches for the selected version's style and items (src/shop.js).
    Phones and tablets keep the results view to one screen, so there it is a
-   bottom sheet opened from the Shop button; on desktop it sits in the panel. */
+   bottom sheet opened from the Shop button; on desktop it's one line in the
+   panel that opens to the list. */
 .shop-look {
   position: fixed;
   left: 0;
@@ -11578,8 +12165,11 @@ button.library-card:active {
   column-gap: 0.5rem;
 }
 
+/* Desktop only (below): the sheet has its own button and Close. */
+.shop-look-toggle { display: none; }
+
 .shop-look-close {
-  margin: -0.5rem -0.5rem -0.5rem 0;
+  margin: -0.25rem -0.25rem -0.25rem 0;
 }
 
 .shop-look-title {
@@ -11587,12 +12177,16 @@ button.library-card:active {
   align-items: center;
   gap: 0.5rem;
   margin: 0;
-  font-size: 1rem;
-  font-weight: 600;
+  font-family: var(--font-family-display);
+  font-size: 1.75rem;
+  font-weight: var(--font-weight-normal);
+  line-height: var(--line-height-tight);
+  letter-spacing: var(--letter-spacing-tight);
   color: var(--text-primary);
 }
 
 .shop-look-title svg {
+  display: none;
   width: 18px;
   height: 18px;
   color: var(--brand-600, var(--color-accent-primary));
@@ -11754,7 +12348,7 @@ button.library-card:active {
   }
 }
 
-/* Desktop: part of the panel beside the image, always open. */
+/* Desktop: part of the panel beside the image, one line until it's opened. */
 @media (min-width: 1181px) and (pointer: fine), (min-width: 1377px) {
   #results-section .shop-look {
     grid-area: shop;
@@ -11778,6 +12372,45 @@ button.library-card:active {
   .shop-look-backdrop {
     display: none !important;
   }
+  #results-section .shop-look-title { font: 600 1rem/1.5 var(--font-family-body); letter-spacing: 0; }
+  #results-section .shop-look-title svg { display: block; }
+  #results-section .shop-look-header { position: relative; }
+  #results-section .shop-look-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+  }
+  /* Pressed anywhere on the line, out to the card's edges. */
+  #results-section .shop-look-toggle::after {
+    content: '';
+    position: absolute;
+    inset: calc(-1 * var(--space-4)) calc(-1 * var(--space-5));
+    border-radius: var(--radius-lg, 1rem);
+  }
+  #results-section .shop-look.is-expanded .shop-look-toggle::after { bottom: auto; height: calc(1.5rem + 2 * var(--space-4)); }
+  #results-section .shop-look-toggle:hover { color: var(--text-primary); }
+  #results-section .shop-look-toggle:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ring-color);
+    outline-offset: 4px;
+    border-radius: var(--radius-sm);
+  }
+  #results-section .shop-look-toggle svg {
+    width: 18px;
+    height: 18px;
+    transition: transform 0.2s var(--ease-out);
+  }
+  #results-section .shop-look.is-expanded .shop-look-toggle svg { transform: rotate(180deg); }
+  #results-section .shop-look:not(.is-expanded) :is(.shop-look-hint, .shop-look-list, .shop-look-disclosure) { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #results-section .shop-look-toggle svg { transition: none; }
 }
 
 /* ============================================================
@@ -11912,7 +12545,10 @@ img.img-pending {
   padding: 1rem 0.5rem;
 }
 .library-empty--compact .library-empty-title {
+  font-family: var(--font-family-body);
+  font-weight: var(--font-weight-semibold);
   font-size: var(--font-size-sm, 0.875rem);
+  letter-spacing: 0;
 }
 .library-empty--compact .library-empty-text {
   font-size: 0.8125rem;
@@ -11950,6 +12586,10 @@ img.img-pending {
     scroll-behavior: auto !important;
   }
   .spinner,
+  .region-menu-progress-text::before,
+  #generate-btn[aria-busy="true"]::before,
+  #wizard-quick-edit-btn[aria-busy="true"]::before,
+  #wizard-feng-shui-btn[aria-busy="true"]::before,
   .image-loader-spinner,
   .feng-shui-spinner,
   .auth-submit-spinner,
@@ -12213,7 +12853,6 @@ img.img-pending {
   .feedback-fab,
   .primary-btn,
   .secondary-btn,
-  .refine-idea,
   .library-status-upsell,
   .model-pref-upsell-btn,
   .text-btn,
@@ -12262,6 +12901,7 @@ img.img-pending {
   }
   #results-section #back-to-options-btn,
   #results-section .feng-shui-action-btn,
+  #results-section .light-action-btn,
   #results-section .shop-look-btn,
   #results-section #share-design-btn,
   #results-section #sheet-design-btn {
@@ -12634,6 +13274,87 @@ header,
   max-width: 100%;
 }
 
+/* The heading and, beside it, whether it's saved (renderSaveStatus). Below
+   desktop the pair sits in the top bar, which sets its place and size. */
+.results-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  column-gap: var(--space-3);
+  min-width: 0;
+  margin-bottom: var(--space-2);
+}
+.results-title h2 { margin: 0; }
+
+.save-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  letter-spacing: normal;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  pointer-events: auto;
+}
+.save-status[hidden],
+.save-status:not([data-state="saved"]) svg { display: none; }
+.save-status svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--color-status-success);
+}
+.save-status[data-state="failed"] { color: var(--color-status-error); }
+.save-status button {
+  position: relative;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text-primary);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.save-status button[hidden] { display: none; }
+.save-status button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--focus-ring-color);
+  outline-offset: var(--focus-ring-offset);
+}
+
+@media (max-width: 1180px), (max-width: 1376px) and (pointer: coarse) {
+  #results-section .results-title h2 { font-size: inherit; }
+}
+
+/* Desktop: the name has its line to itself, and the note shares the hint's,
+   so it never shortens the name or moves the photo. */
+@media (min-width: 1181px) and (pointer: fine), (min-width: 1377px) {
+  #results-section .results-header-text:has(.save-status:not([hidden])) {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: var(--space-3);
+  }
+  #results-section .save-status { line-height: inherit; }
+  /* The name's 40px target reaches into the space around it, so the row is
+     as tall as it is for "Your design" and the photo starts at one place. */
+  #results-section :is(.room-title, .room-title-input) { margin-block: -0.284rem; }
+  #results-section .results-title { display: contents; }
+  #results-section .results-title h2 { flex: 0 0 100%; margin-bottom: var(--space-2); }
+  /* Not room for both: what went wrong comes before the tip, and what to tap
+     while selecting comes before either. */
+  #results-section:not(.is-region-editing) .results-title:has(.save-status[data-state="failed"]) + .results-header-hint { display: none; }
+  #results-section.is-region-editing .save-status { display: none; }
+  /* Back, Sheet, Share and Download on one row of the side panel. */
+  #results-section #back-to-options-btn,
+  #results-section #save-design-btn { padding-inline: var(--space-4); }
+}
+/* Narrower: the note alone, so the header stays two lines. */
+@media (min-width: 1181px) and (max-width: 1279px) and (pointer: fine) {
+  #results-section:not(.is-region-editing) .results-title:has(.save-status:not([hidden])) + .results-header-hint { display: none; }
+}
+
 .room-title,
 .room-title-input {
   /* Phone and tablet headers let taps through the heading to the bar. */
@@ -12714,9 +13435,213 @@ header,
   #results-section .room-title {
     gap: 0;
     padding: 0;
-    max-width: calc(100vw - 260px);
+    max-width: calc(100vw - 232px);
   }
+  #results-section .room-title:focus-visible { outline-offset: -2px; }  /* clear of the note below */
   #results-section .room-title svg { display: none; }
   #results-section .room-title-text { font-size: 1em; }
-  #results-section .room-title-input { width: calc(100vw - 260px); }
+  #results-section .room-title-input { width: calc(100vw - 232px); }
+  /* The note goes under the name, and Download is its icon. */
+  #results-section .results-title { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; }
+  #results-section .save-status { font-size: var(--text-xs); line-height: 1; }
+  #results-section .save-status svg { width: 12px; height: 12px; }
+  #results-section #save-design-btn span { display: none; }
+}
+
+/* ── Feng shui report (src/fengShuiReport.js) ────────────────────────────────
+   A score ring, five measures, then the suggestions, each with its own
+   Apply on a version. Colors follow the score: good (7+), fair (4–6), poor. */
+.fsr-band--good { --fsr-color: var(--color-status-success); --fsr-bg: var(--color-status-success-bg); }
+.fsr-band--fair { --fsr-color: var(--color-status-warning); --fsr-bg: var(--color-status-warning-bg); }
+.fsr-band--poor { --fsr-color: var(--color-status-error); --fsr-bg: var(--color-status-error-bg); }
+
+.fsr-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+.fsr-ring {
+  flex: none;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  padding-top: 22px;
+  box-sizing: border-box;
+  background:
+    radial-gradient(closest-side, var(--color-bg-primary) 80%, transparent 81%),
+    conic-gradient(var(--fsr-color) calc(var(--fsr-pct) * 1%), var(--color-border-subtle) 0);
+}
+.fsr-ring-num {
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--fsr-color);
+}
+.fsr-ring-of {
+  font-size: 13px;
+  color: var(--color-text-tertiary);
+  margin-left: 1px;
+}
+.fsr-summary {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.5;
+  color: var(--color-text-secondary);
+}
+
+.fsr-measures {
+  list-style: none;
+  margin: 0 0 var(--space-5);
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--color-border-subtle);
+  border-bottom: 1px solid var(--color-border-subtle);
+  display: grid;
+  gap: 8px;
+}
+.fsr-measure {
+  display: grid;
+  grid-template-columns: minmax(7.5rem, auto) 1fr 1.5rem;
+  align-items: center;
+  gap: var(--space-3);
+  font-size: 14px;
+}
+.fsr-measure-name { color: var(--color-text-secondary); }
+.fsr-measure-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--color-border-subtle);
+  overflow: hidden;
+}
+.fsr-measure-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--fsr-color);
+}
+.fsr-measure-num {
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-primary);
+}
+
+.fsr-suggestions { margin-bottom: var(--space-5); }
+.fsr-suggestions h4 {
+  margin: 0 0 var(--space-3);
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+}
+.fsr-suggestions ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.fsr-suggestion {
+  padding: 0.875rem 1rem;
+  border-radius: var(--border-radius-lg);
+  background: var(--color-bg-tertiary);
+}
+.fsr-suggestion-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+.fsr-priority {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: var(--color-status-warning);
+  background: var(--color-status-warning-bg);
+}
+.fsr-priority--high { color: var(--color-status-error); background: var(--color-status-error-bg); }
+.fsr-priority--low { color: var(--color-status-success); background: var(--color-status-success-bg); }
+.fsr-suggestion-title {
+  font-weight: 600;
+  font-size: 15px;
+  line-height: 1.35;
+  color: var(--color-text-primary);
+}
+.fsr-why {
+  margin: 6px 0 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--color-text-secondary);
+}
+.fsr-principle {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: var(--color-text-tertiary);
+}
+.fsr-suggestion-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin-top: 10px;
+}
+.fsr-where {
+  margin-right: auto;
+  font-size: 13px;
+  color: var(--color-text-tertiary);
+}
+.fsr-applied {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-status-success);
+}
+.fsr-applied svg { width: 14px; height: 14px; }
+.fsr-suggestion .fsr-apply {
+  min-height: 36px;
+  padding: 0 var(--space-4);
+}
+.fsr-suggestion .fsr-apply svg { width: 16px; height: 16px; }
+@media (pointer: coarse) {
+  .fsr-suggestion .fsr-apply { min-height: var(--tap-target-min); }
+}
+
+/* The score on the results button, once the version on screen has a report.
+   Beside the label where there's one; a badge on the icon where there isn't. */
+.fs-score-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-inverse);
+  background: var(--color-status-success);
+}
+.fs-score-chip[data-band="fair"] { background: var(--color-status-warning); }
+.fs-score-chip[data-band="poor"] { background: var(--color-status-error); }
+.fs-score-chip[hidden] { display: none; }
+#results-section .feng-shui-action-btn { position: relative; }
+@media (max-width: 767px) {
+  #results-section .feng-shui-action-btn .fs-score-chip:not([hidden]) {
+    display: inline-flex;
+    position: absolute;
+    top: -7px;
+    right: -7px;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 4px;
+    font-size: 11px;
+    box-shadow: 0 0 0 2px var(--color-bg-primary);
+  }
 }

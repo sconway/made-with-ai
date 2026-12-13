@@ -21,6 +21,7 @@
  */
 import { randomUUID } from 'crypto';
 import { parsePieces } from '../src/shopPieces.js';
+import { cleanFengShuiReport, latestFengShuiScore } from '../src/fengShuiReport.js';
 
 const TABLE = 'user_rooms';
 const DESIGNS_TABLE = 'user_generated_designs';
@@ -76,12 +77,16 @@ export function cleanVersionMeta(meta) {
         variation: m.variation && typeof m.variation === 'object' ? stripBulk(m.variation) : null,
     };
     if (Array.isArray(m.pieces)) out.pieces = parsePieces({ pieces: m.pieces });
+    // The feng shui report on this version (src/fengShuiReport.js): a few KB.
+    const fengShui = cleanFengShuiReport(m.fengShui);
+    if (fengShui) out.fengShui = fengShui;
     if (m.hd === true) out.hd = true;
     // Too much to keep: the parts that make the version, without the rest.
     if (JSON.stringify(out).length > ROOM_VERSION_META_MAX) {
         out.prompt = out.prompt ? out.prompt.slice(0, 500) : null;
         out.variation = null;
         out.metadata = { styleName: shortText(out.metadata?.styleName, 80) };
+        if (out.fengShui && JSON.stringify(out).length > ROOM_VERSION_META_MAX) delete out.fengShui;
     }
     return out;
 }
@@ -120,6 +125,20 @@ export function mergeVersions(existing, incoming) {
     }
     for (const v of incoming) if (!had.has(v.designId)) out.push(v);
     return out.slice(-ROOM_MAX_VERSIONS);
+}
+
+/**
+ * The name, or the first numbered one no room has: "Living room", "Living room 2".
+ * One that ends in a number takes brackets: "Room, Nov 27 (2)".
+ */
+export function nextRoomName(name, taken) {
+    const used = new Set((taken || []).map((t) => String(t).toLowerCase()));
+    if (!used.has(name.toLowerCase())) return name;
+    for (let n = 2; ; n++) {
+        const end = /\d$/.test(name) ? ` (${n})` : ` ${n}`;
+        const next = name.slice(0, ROOM_NAME_MAX - end.length).trimEnd() + end;
+        if (!used.has(next.toLowerCase())) return next;
+    }
 }
 
 const IMAGE_TYPES = { jpeg: 'jpg', png: 'png', webp: 'webp' };
@@ -214,12 +233,53 @@ export function createRooms({ supabase, bucket, signUrl, maxRooms = 100 }) {
                 id: r.id,
                 name: r.name,
                 versionCount: Array.isArray(r.versions) ? r.versions.length : 0,
+                fengShuiScore: latestFengShuiScore(r.versions),
                 coverUrl: path ? await signUrl(path) : null,
                 createdAt: r.created_at,
                 updatedAt: r.updated_at,
             });
         }
         return { ok: true, rooms };
+    }
+
+    /**
+     * Which room each saved design belongs to, so the library's Designs can be
+     * called what their room is called, and open in it. Empty when it can't be
+     * read: the designs are still worth listing.
+     * @returns {Promise<Map<string, { id: string, name: string }>>} by design id
+     */
+    async function designRooms(userId) {
+        const byDesign = new Map();
+        if (!supabase) return byDesign;
+        const { data, error } = await supabase
+            .from(TABLE)
+            .select('id, name, versions')
+            .eq('user_id', userId)
+            .order('updated_at', { ascending: false })
+            .limit(ROOMS_LIST_MAX);
+        if (error) {
+            console.error('[rooms] design lookup failed:', error);
+            return byDesign;
+        }
+        for (const r of data || []) {
+            for (const v of Array.isArray(r.versions) ? r.versions : []) {
+                if (v?.designId && !byDesign.has(v.designId)) byDesign.set(v.designId, { id: r.id, name: r.name });
+            }
+        }
+        return byDesign;
+    }
+
+    /**
+     * A name the app chose, told apart from the account's other rooms. If they
+     * can't be read it stays as it is: a room is worth keeping either way.
+     */
+    async function distinctName(userId, name, exceptId = null) {
+        const { data, error } = await supabase.from(TABLE).select('id, name').eq('user_id', userId).limit(ROOMS_LIST_MAX);
+        if (error) {
+            console.error('[rooms] name check failed:', error);
+            return name;
+        }
+        return nextRoomName(name, (data || []).filter((r) => r.id !== exceptId).map((r) => r.name));
     }
 
     /** One room, ready to open: the photo and the versions still in the library. */
@@ -259,8 +319,10 @@ export function createRooms({ supabase, bucket, signUrl, maxRooms = 100 }) {
     }
 
     /**
-     * A new room from a photo and its first versions.
-     * @returns {Promise<{ ok: true, room: { id, name } } | { ok: false, status, error, code? }>}
+     * A new room from a photo and its first versions. A design is only ever in
+     * one room: when one of these already has one (signed out and in again, or
+     * a save whose answer was lost), they join it, and `existing` says so.
+     * @returns {Promise<{ ok: true, room: { id, name, existing? } } | { ok: false, status, error, code? }>}
      */
     async function createRoom(userId, { name, original, versions }) {
         if (!supabase) return unavailable;
@@ -268,6 +330,13 @@ export function createRooms({ supabase, bucket, signUrl, maxRooms = 100 }) {
         if (!photo) return { ok: false, status: 400, error: 'The room photo was not a JPEG, PNG or WebP image, or was too large.' };
         const sent = parseVersions(versions);
         if (!sent) return { ok: false, status: 400, error: 'versions must be a list' };
+
+        const inRooms = await designRooms(userId);
+        const home = sent.map((v) => inRooms.get(v.designId)).find(Boolean);
+        if (home) {
+            const joined = await updateRoom(userId, home.id, { versions });
+            return joined.ok ? { ok: true, room: { id: home.id, name: home.name, existing: true } } : joined;
+        }
 
         const { count, error: countError } = await supabase
             .from(TABLE)
@@ -301,7 +370,8 @@ export function createRooms({ supabase, bucket, signUrl, maxRooms = 100 }) {
             console.error('[rooms] photo upload failed:', uploadError);
             return { ok: false, status: 502, error: 'Could not store the room photo. Please try again.' };
         }
-        const roomName = cleanRoomName(name) || 'Room';
+        // The app names a new room; renaming it (updateRoom) is the person's.
+        const roomName = await distinctName(userId, cleanRoomName(name) || 'Room');
         const { error: insertError } = await supabase.from(TABLE).insert({
             id, user_id: userId, name: roomName, original_path: path, versions: kept,
         });
@@ -314,8 +384,12 @@ export function createRooms({ supabase, bucket, signUrl, maxRooms = 100 }) {
         return { ok: true, room: { id, name: roomName } };
     }
 
-    /** Rename a room and/or add to its versions (see mergeVersions). */
-    async function updateRoom(userId, id, { name, versions } = {}) {
+    /**
+     * Rename a room and/or add to its versions (see mergeVersions).
+     * autoName: the app chose the name, so it may be numbered; a name someone
+     * typed is kept exactly, even if another room has it.
+     */
+    async function updateRoom(userId, id, { name, versions, autoName = false } = {}) {
         if (!supabase) return unavailable;
         const { row, error } = await loadRow(userId, id);
         if (error) return unavailable;
@@ -324,7 +398,7 @@ export function createRooms({ supabase, bucket, signUrl, maxRooms = 100 }) {
         if (name !== undefined) {
             const clean = cleanRoomName(name);
             if (!clean) return { ok: false, status: 400, error: 'A room needs a name.' };
-            patch.name = clean;
+            patch.name = autoName ? await distinctName(userId, clean, row.id) : clean;
         }
         if (versions !== undefined) {
             const sent = parseVersions(versions);
@@ -365,7 +439,7 @@ export function createRooms({ supabase, bucket, signUrl, maxRooms = 100 }) {
         return { ok: true };
     }
 
-    return { probe, listRooms, getRoom, createRoom, updateRoom, deleteRoom };
+    return { probe, listRooms, designRooms, getRoom, createRoom, updateRoom, deleteRoom };
 }
 
 /**
@@ -404,8 +478,8 @@ export function createRoomsRouter({ express, rooms, getAuthUser, isReady, writeL
         send(res, result, 201, result.ok ? result.room : null);
     }));
     router.patch('/:id', writeLimiter, guard(async (user, req, res) => {
-        const { name, versions } = req.body || {};
-        const result = await rooms.updateRoom(user.id, req.params.id, { name, versions });
+        const { name, versions, autoName } = req.body || {};
+        const result = await rooms.updateRoom(user.id, req.params.id, { name, versions, autoName: autoName === true });
         send(res, result, 200, result.ok ? result.room : null);
     }));
     router.delete('/:id', writeLimiter, guard(async (user, req, res) => {

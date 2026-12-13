@@ -23,8 +23,10 @@ furniture, fabrics and decor (`src/palettes.js`: a preset or up to three
 colors of your own; walls and floors keep theirs), optionally choose which
 items to include, and for a furnished room say whether to rearrange, add to, or
 start over. The free staging model draws only the styles it has a faithful
-name for, with no palette; anything else goes to the model that reads prompts. Generate, then compare against the original with a drag divider,
-refine in plain language, and keep every version in the history strip.
+name for, with no palette; anything else goes to the model that reads prompts. Generate, then compare against the original with a drag divider
+(or against any other version: the divider's Before label picks which, from
+`src/compare.js`), refine in plain language, and keep every version in the
+history strip.
 **Sheet**, beside Share, downloads a one-page PDF of the version on screen
 (US Letter, landscape): before and after, the style, its colors by name, and
 the Shop this look list with each store search as a link
@@ -38,6 +40,68 @@ photo** lets you paint an area and choose *Change this* (only the paint
 changes) or *Keep this* (everything except the paint changes). The same region
 tools sit in the refine area of the results view. You don't need to cover the
 whole item — paint part of it.
+
+**Tap to select** (`src/segments.js`, `lib/segment.js`): in the same tools, a
+tap selects the thing under it with its exact outline instead of painting a
+dab. Tapping the same spot again steps out to the next bigger thing (a pillow,
+then all the pillows, then the sofa with its pillows, then nothing); a tap on
+something else adds it. When the editor opens, the server outlines the photo
+with SAM 3 on Replicate (`POST /api/segment`, `mattsays/sam3-image` pinned to
+a version, one text prompt per kind of thing; a fraction of a cent per photo,
+limited per IP by `RATE_LIMIT_SEGMENT_MAX_PER_IP`). The model runs one prompt
+at a time, so the wall, floor and ceiling are asked for first (back in a second
+or two) and the furniture after. A tap made before the outlines arrive waits
+for them. Until a tap's selection is ready, a small marker pulses where it
+landed, the hint says what's happening, and Remove, Change and Paint wait. A tap
+on nothing outlined selects nothing and says to brush over it. A wall's outline has the doors, windows, art and furniture found in
+front of it cut out, and its edges are snapped to the photo's own edges
+(`src/refineMask.js`). Without an account (locally) or `REPLICATE_API_KEY`, a
+tap paints a dab, and the hint under the photo says so.
+A selected outline joins the brush strokes, so Remove, Change and Keep work
+the same way.
+
+**Paint color…** (`src/paintColor.js`), beside Remove and Change in the same
+menu, paints what's selected one exact color: one of 24 named swatches, any
+color from the picker, or a typed code. Picking a color previews it on the
+photo at once; Paint makes the version. No model runs: in the browser, each
+pixel keeps its light relative to the area's typical brightness and takes the
+new color, so where the wall is lit as usual it is exactly the code chosen and
+its shadows stay. It's free, so it needs no account. The version keeps the
+style, colors and pieces of the one it was painted on, and its paints (with
+their codes) head the colors on the design sheet.
+
+A tapped outline is close but never exact, so when Paint opens on one (signed
+in), the walls are fitted exactly (`src/paintOutline.js`, `POST
+/api/paint-outline`, `lib/paintOutline.js`). The photo with the selection
+marked, stretched to the image model's shape so it keeps the framing, goes to
+OpenAI's image model, which repaints the whole wall in a bright key color (green, or
+blue if the photo is full of green) with its light kept: up to the ceiling
+line, into the corners, around the lamp. The wall is found in that repaint by
+the key color, and only the wall and a few pixels around it are taken from it
+(everything else stays the photo), so its edges are the model's own, nothing
+has to line up across two pictures, and a wall that fills most of the photo
+works too. It's then keyed out like a
+green screen: each edge pixel is unmixed into how much of it is wall and what
+the rest is, so every color, painted in the browser in the key paint's light,
+goes in at the model's edge with no dark or green fringe, and key color the
+model let glow onto things beside the wall is taken back out. A thin
+frame between the wall and a picture keeps its own color, and paint the model
+lit with a lamp still counts as wall. It takes about half a
+minute (the preview uses the tap's outline meanwhile, and Paint waits for it),
+spends one of the day's free designs, and is asked for once per selection; the
+prompt is the server's, so the endpoint isn't a general image edit.
+`PAINT_OUTLINE_QUALITY` (`low` | `medium` | `high` | `xhigh` | `max`, default
+`high`) trades speed and cost for detail; on the sample rooms `high` found the
+walls better than `max` at under a third of the price. A brushed or erased selection is painted as marked,
+and if the fitting fails, Paint says so and its button becomes "Paint as
+selected", which paints the selection as it is.
+
+**Light** (`src/lighting.js`): the version on screen, or the photo in Quick
+edit, in another light, from five presets (Morning sun, Bright daylight,
+Golden hour, Evening with the lamps on, Night). Each is one tap to a version:
+a whole-image edit told that only the light changes and, for the lamp-lit
+ones, to light the fixtures already there rather than add new ones. It's kept
+to the room and checked like any typed change.
 
 How a "change this" region edit works (`src/maskEditor.js`):
 
@@ -68,8 +132,8 @@ traced, with AI-detected snap points. A three.js preview renders the room in 3D.
 **Woodworking** (`/build`) — a 3D board editor with a cut list, cut
 optimization, CSV/PNG export, and saved projects.
 
-**AI tools** — feng shui analysis (scored, five-element, works on both a photo
-and a plan), Quick Edit for targeted changes, image-to-SVG vectorization, and
+**AI tools** — feng shui analysis (a scored report on a photo or a version,
+kept with the room, each suggestion applied on its own; also works on a plan), Quick Edit for targeted changes, image-to-SVG vectorization, and
 AI floor-plan import.
 
 **Library** (`/library`) — saved designs, plans and builds.
@@ -85,7 +149,7 @@ AI floor-plan import.
 | --- | --- | --- |
 | Free, nothing for the enum to lose | `proplabs/virtual-staging` | Free, up to the daily cap |
 | Free, carries items / a style the enum can't express / refinement text | `google/nano-banana` | Free, up to the daily cap |
-| Premium toggle | OpenAI `gpt-image-2` | One generation against the monthly cap |
+| Premium toggle | OpenAI `gpt-image-2.6-sunburst` (`OPENAI_IMAGE_MODEL`, `lib/openaiImage.js`), in the photo's own shape (`src/editSize.js`) | One generation against the monthly cap |
 
    The free models are rate-limited per IP and per account and capped per
    account per UTC day (`FREE_DAILY_GENERATION_LIMIT`, default 30; subscribers
@@ -128,6 +192,26 @@ AI floor-plan import.
   `MAX_ROOMS_PER_USER` rooms (default 100). Run `sql/rooms.sql` once to turn
   rooms on; until then the Rooms tab is hidden and versions are saved one by
   one as before.
+- Feng shui report (`src/fengShuiReport.js`): Feng Shui Analysis on a photo or
+  a version asks Claude (`POST /api/feng-shui`, `claude-sonnet-5-5` at low
+  effort, `FENG_SHUI_MODEL` for another Claude model) for a score out of 10,
+  five measures (flow, command position, light, clear space, the elements),
+  the five elements, and up to six suggestions. Each suggestion says how it can
+  be shown: one thing replaced, recolored or removed (with its box, painted
+  into "Edit one thing" by Apply), something added or moved or the whole room
+  (a whole-image edit that keeps the room), or advice (no Apply). The report is kept on the version, with the session and the room;
+  the results button shows its score, and a room's card in the library shows
+  its newest one. Without `ANTHROPIC_API_KEY`, gpt-4o's older analysis
+  answers instead, every suggestion shown on the whole picture. Counted
+  against the generation rate limits (per IP and per account).
+- Keep the room (`src/roomStructure.js`): Nano Banana and the OpenAI model are told
+  on every whole-image run to keep the camera, walls, windows, doors, ceiling
+  and built-ins, and each version they make is compared with the image it
+  started from (`POST /api/structure-check`, `claude-haiku-5-5` at low effort,
+  limited per IP by `RATE_LIMIT_STRUCTURE_CHECK_MAX_PER_IP`). When the room
+  changed, "Room changed" on the photo says what, with Try again (a take of
+  the version naming what to bring back) and Keep it. Needs
+  `ANTHROPIC_API_KEY`; without it there is simply no flag.
 - "Shop this look" (`src/shop.js`) lists store searches for the pieces in the
   version on screen. Once a version is made, the server asks a vision model
   what's in it and where (`POST /api/shop/pieces`, `src/shopPieces.js`). Claude
@@ -349,6 +433,10 @@ Before opening the app to the public, complete this checklist:
      (see below). Without it the feature refuses every request and logs why.
    - `sql/rooms.sql` — keeps each redesign as a room on the account. Without it
      the Rooms tab is hidden and the server logs `[rooms] … rooms are off`.
+   - `sql/rate_limits.sql` — counts the rate limits on paid AI calls and email
+     in Supabase, so they hold across servers and deploys. Without it each
+     server counts in its own memory and logs `[rate-limit] … counting on this
+     server only`; once it is run, servers switch over within a minute.
 2. **Enable "Confirm email"** in Supabase (Authentication → Providers → Email). The
    server also enforces this on every paid endpoint (`requireConfirmed`), so disposable
    accounts can't farm the AI providers — but the dashboard toggle should be on too.
@@ -375,8 +463,15 @@ Before opening the app to the public, complete this checklist:
    or the result's Upscale button fails. Upscales are capped at 2× and don't
    use a free design.
 6. **Tune the rate limits** (`RATE_LIMIT_*` in `render.yaml`) to your expected traffic.
-   They are in-memory per-instance — if you scale to multiple instances, move the
-   counters to a shared store (e.g. Redis).
+   The limits on paid AI calls, share links, reports, feedback and design saves
+   are shared by every server once `sql/rate_limits.sql` is run (keys are
+   HMACed, so no IP addresses are stored). The general limit
+   (`RATE_LIMIT_GENERAL_MAX`, every request including page files and polling)
+   and the error-report limits stay per server, so with N servers a visitor
+   gets N times those; they guard nothing that costs money. If the database
+   is slow (over 500ms) or down, limits fall back to per-server counting for
+   a minute rather than holding requests. `RATE_LIMIT_STORE=local` keeps every
+   limit per server.
 
 ### Pre-signup generations
 

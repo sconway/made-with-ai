@@ -99,6 +99,16 @@
                             <i data-feather="star"></i>
                             <span>Subscribe</span>
                         </button>
+                        <!-- The policies live on the marketing site; a new tab keeps
+                             whatever is open here. -->
+                        <a class="dropdown-item dropdown-item--legal" href="https://decoraityourspace.com/privacy/" target="_blank" rel="noopener">
+                            <i data-feather="shield"></i>
+                            <span>Privacy Policy</span>
+                        </a>
+                        <a class="dropdown-item dropdown-item--legal" href="https://decoraityourspace.com/terms/" target="_blank" rel="noopener">
+                            <i data-feather="file-text"></i>
+                            <span>Terms of Service</span>
+                        </a>
                         <button id="logout-btn" class="dropdown-item" type="button">
                             <i data-feather="log-out"></i>
                             <span>Sign Out</span>
@@ -242,7 +252,7 @@
                             <!-- Quick edit: the photo itself is the region tool. -->
                             <p class="region-hint quick-edit-region-hint">
                                 <i data-feather="edit-3"></i>
-                                <span>Brush over anything to remove or change it.</span>
+                                <span>Tap or brush over anything to remove, change or paint it.</span>
                             </p>
                             <div class="wizard-upload-actions">
                                 <button type="button" id="wizard-feng-shui-btn" class="secondary-btn feng-shui-action-btn">
@@ -267,6 +277,12 @@
                                  meaningful for a targeted change, and the photo it's
                                  painted on is already on screen. -->
                             <section class="quick-edit-panel hidden" id="quick-edit-panel" aria-labelledby="quick-edit-title">
+
+                                <!-- The photo in another light (src/lighting.js): each
+                                     preset is one tap to a version. Filled by main.js. -->
+                                <div class="quick-edit-light" role="group" aria-labelledby="quick-edit-light-label">
+                                    <span class="quick-edit-light-label" id="quick-edit-light-label">Light</span>
+                                </div>
 
                                 <!-- Composer: prompt, region toggle, model and Apply in
                                      one place. Pinned to the bottom on mobile. -->
@@ -457,8 +473,17 @@
                 <div class="results-stage">
                 <div class="results-header">
                     <div class="results-header-text">
-                        <h2>Your <em>design</em></h2>
-                        <p class="results-header-hint" data-region-hint="Brush over anything to remove or change it.">Drag the divider to compare with your original.</p>
+                        <div class="results-title">
+                            <h2>Your <em>design</em></h2>
+                            <!-- Whether the versions on screen are kept on the
+                                 account (renderSaveStatus). Saving is automatic. -->
+                            <div class="save-status" id="save-status" hidden>
+                                <i data-feather="check" aria-hidden="true"></i>
+                                <span id="save-status-text" role="status"></span>
+                                <button type="button" id="save-status-retry" hidden>Try again</button>
+                            </div>
+                        </div>
+                        <p class="results-header-hint" data-region-hint="Tap or brush over anything to remove, change or paint it.">Drag the divider to compare.</p>
                     </div>
                     <div class="results-header-actions">
                         <!-- Region editing on the result. Off by default: dragging on
@@ -468,9 +493,18 @@
                             <i data-feather="edit-3"></i>
                             <span>Edit one thing</span>
                         </button>
+                        <!-- Once the version on screen has a report, it carries its
+                             score (src/fengShuiReport.js). -->
                         <button type="button" id="results-feng-shui-btn" class="secondary-btn feng-shui-action-btn" aria-label="Feng Shui Analysis" disabled>
                             <i data-feather="compass"></i>
-                            <span>Feng Shui Analysis</span>
+                            <span class="feng-shui-btn-text">Feng Shui Analysis</span>
+                            <span class="fs-score-chip" id="results-feng-shui-score" aria-hidden="true" hidden></span>
+                        </button>
+                        <!-- The version in another light (src/lighting.js): a menu
+                             of presets, each one tap to a new version. -->
+                        <button type="button" id="results-light-btn" class="secondary-btn light-action-btn" aria-label="Light" aria-haspopup="menu" aria-expanded="false" title="See this version in another light">
+                            <i data-feather="sun"></i>
+                            <span>Light</span>
                         </button>
                         <!-- Phones and tablets: the results view fits one screen,
                              so Shop this look opens as a sheet from here. -->
@@ -495,42 +529,45 @@
                         <i data-feather="maximize-2" aria-hidden="true"></i>
                         <span>Upscale</span>
                     </button>
+                    <!-- The version moved a wall, window or door it wasn't asked
+                         to (src/roomStructure.js). On the photo, top left, so it
+                         takes no room from the layout; main.js
+                         renderStructureFlag() shows it. -->
+                    <div class="structure-flag" id="structure-flag" hidden>
+                        <button type="button" class="structure-flag-btn" id="structure-flag-btn" aria-expanded="false" aria-controls="structure-pop">
+                            <i data-feather="alert-triangle" aria-hidden="true"></i>
+                            <span>Room changed</span>
+                        </button>
+                        <div class="structure-pop" id="structure-pop" role="group" aria-labelledby="structure-pop-title" hidden>
+                            <p class="structure-pop-title" id="structure-pop-title">This version changed the room</p>
+                            <p class="structure-pop-text" id="structure-pop-text"></p>
+                            <div class="structure-pop-actions">
+                                <button type="button" class="primary-btn" id="structure-retry-btn">Try again</button>
+                                <button type="button" class="secondary-btn" id="structure-keep-btn">Keep it</button>
+                            </div>
+                            <p class="structure-pop-cost" id="structure-pop-cost" hidden>Uses one premium generation.</p>
+                        </div>
+                    </div>
                 </div>
                 </div><!-- /.results-stage -->
-                <!-- The next step after a result: say what to change. Ideas fill
-                     the box rather than running, so they can be combined and
-                     edited first. Each run adds a version; none are lost. -->
+                <!-- The next step after a result: say what to change. Each
+                     run adds a version; none are lost. -->
                 <div class="refinement-area">
                     <div class="refinement-header">
                         <label class="refinement-label" for="refinement-input">
                             <i data-feather="edit-2"></i>
                             <span>What would you change?</span>
                         </label>
-                        <p class="refinement-hint">Describe it, or start from an idea. Each change makes a new version, and earlier ones stay above.</p>
+                        <p class="refinement-hint">Describe it. Each change makes a new version, and earlier ones stay above.</p>
                     </div>
-                    <!-- Which version the next change builds on, then the ideas. On
-                         phones and iPad portrait they share one row (the note as a
-                         short pill), so the photo above doesn't shrink when an
-                         older version is picked. Elsewhere this box is
-                         display: contents. -->
-                    <div class="refine-top">
-                        <p class="refinement-base" id="refinement-base" hidden>
-                            <span class="refinement-base-text"></span>
-                            <span class="refinement-base-short" aria-hidden="true"></span>
-                            <button type="button" class="refinement-base-latest" id="refinement-base-latest">Use the latest</button>
-                        </p>
-                        <div class="refine-ideas" role="group" aria-label="Ideas to start from">
-                            <button type="button" class="refine-idea" data-key="warmer" data-idea="Use warmer, cozier colors." aria-pressed="false">Warmer</button>
-                            <button type="button" class="refine-idea" data-key="brighter" data-idea="Make it lighter and brighter." aria-pressed="false">Brighter</button>
-                            <button type="button" class="refine-idea" data-key="plants" data-idea="Add a few more plants." aria-pressed="false">More plants</button>
-                            <button type="button" class="refine-idea" data-key="art" data-idea="Add art to the walls." aria-pressed="false">Wall art</button>
-                            <button type="button" class="refine-idea" data-key="rug" data-idea="Swap the rug for a different one." aria-pressed="false">New rug</button>
-                            <button type="button" class="refine-idea" data-key="minimal" data-idea="Pare it back to fewer, simpler pieces." aria-pressed="false">Simpler</button>
-                            <button type="button" class="refine-idea" data-key="accent" data-idea="Add one bold accent color." aria-pressed="false">Bold accent</button>
-                            <button type="button" class="refine-idea" data-key="lighting" data-idea="Change the light fixtures." aria-pressed="false">New lighting</button>
-                        </div>
-                    </div>
-
+                    <!-- Which version the next change builds on. On phones and iPad
+                         portrait it's a short note beside the text box, so the
+                         photo above doesn't shrink when an older version is picked. -->
+                    <p class="refinement-base" id="refinement-base" hidden>
+                        <span class="refinement-base-text"></span>
+                        <span class="refinement-base-short" aria-hidden="true"></span>
+                        <button type="button" class="refinement-base-latest" id="refinement-base-latest">Use the latest</button>
+                    </p>
                     <textarea
                         id="refinement-input"
                         class="refinement-textarea"
@@ -559,7 +596,7 @@
                         <i data-feather="arrow-left"></i>
                         <span>Back</span>
                     </button>
-                    <!-- Share and Save sit together: both are "take this with me". -->
+                    <!-- Share and Download sit together: both are "take this with me". -->
                     <div class="results-actions-end">
                         <!-- A one-page PDF of the version on screen: before and
                              after, style, colors, shopping list (src/designSheet.js). -->
@@ -571,9 +608,9 @@
                             <i data-feather="share-2"></i>
                             <span>Share</span>
                         </button>
-                        <button id="save-design-btn" class="primary-btn">
+                        <button id="save-design-btn" class="primary-btn" type="button" aria-label="Download this design" title="Download this version as a picture">
                             <i data-feather="download"></i>
-                            <span>Save</span>
+                            <span>Download</span>
                         </button>
                     </div>
                 </div>
@@ -587,6 +624,11 @@
                         </h3>
                         <button type="button" class="close-modal-btn shop-look-close" id="shop-look-close" aria-label="Close Shop this look">
                             <i data-feather="x"></i>
+                        </button>
+                        <!-- Desktop: the whole line opens and closes the list. -->
+                        <button type="button" class="shop-look-toggle" id="shop-look-toggle" aria-expanded="false" aria-controls="shop-look-list" aria-labelledby="shop-look-title shop-look-count">
+                            <span id="shop-look-count"></span>
+                            <i data-feather="chevron-down" aria-hidden="true"></i>
                         </button>
                         <p class="shop-look-hint" id="shop-look-hint"></p>
                     </div>
@@ -707,8 +749,8 @@
             <div class="ww-modal-backdrop" data-action="cutopt-close"></div>
             <div class="ww-modal-panel">
                 <div class="ww-modal-header">
-                    <h3>Cut Optimization</h3>
-                    <button type="button" class="ww-btn ww-btn--ghost ww-modal-close" data-action="cutopt-close" aria-label="Close">&times;</button>
+                    <h3>Cut optimization</h3>
+                    <button type="button" class="ww-modal-close" data-action="cutopt-close" aria-label="Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
                 </div>
                 <div class="ww-cutopt-controls">
                     <label>Saw kerf (in)<input type="number" min="0" step="0.0625" value="0.125" id="ww-cutopt-kerf"></label>
@@ -726,7 +768,7 @@
             <div class="ww-modal-panel">
                 <div class="ww-modal-header">
                     <h3>Projects</h3>
-                    <button type="button" class="ww-btn ww-btn--ghost ww-modal-close" data-action="projects-close" aria-label="Close">&times;</button>
+                    <button type="button" class="ww-modal-close" data-action="projects-close" aria-label="Close"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
                 </div>
                 <div class="ww-projects-toolbar">
                     <button type="button" class="ww-btn ww-btn--primary" data-action="project-new">New project</button>
@@ -1075,7 +1117,7 @@
         <div id="my-layouts-panel" class="modal my-layouts-modal hidden" role="dialog" aria-modal="true" aria-labelledby="my-layouts-modal-title">
             <div class="modal-content">
                 <div class="modal-header">
-                    <h2 id="my-layouts-modal-title">My Layouts</h2>
+                    <h2 id="my-layouts-modal-title">My layouts</h2>
                     <button type="button" id="my-layouts-close" class="close-modal-btn" aria-label="Close">
                         <i data-feather="x"></i>
                     </button>
@@ -1192,6 +1234,9 @@
                         <p id="auth-switch-text">New here?</p>
                         <button type="button" id="auth-switch-btn" class="text-btn">Create an account</button>
                     </div>
+                    <p class="auth-legal" id="auth-legal">By continuing, you agree to the
+                        <a href="https://decoraityourspace.com/terms/" target="_blank" rel="noopener">Terms of Service</a>
+                        and <a href="https://decoraityourspace.com/privacy/" target="_blank" rel="noopener">Privacy Policy</a>.</p>
                 </div>
             </div>
         </div>
@@ -1205,7 +1250,7 @@
                     <i data-feather="compass"></i>
                     <span id="room-feng-shui-title">Feng Shui Analysis</span>
                 </div>
-                <button type="button" id="room-feng-shui-close" class="feng-shui-close" aria-label="Close">
+                <button type="button" id="room-feng-shui-close" class="close-modal-btn feng-shui-close" aria-label="Close">
                     <i data-feather="x"></i>
                 </button>
             </div>
@@ -1389,15 +1434,15 @@
         <div class="modal-content library-sheet" tabindex="-1">
             <div class="modal-header library-header">
                 <h2 id="library-title">Library</h2>
+                <div class="library-tabs" role="tablist" aria-label="Library sections">
+                    <button type="button" role="tab" class="library-tab" id="library-tab-rooms" data-tab="rooms" aria-controls="library-tabpanel" aria-selected="false" tabindex="-1" hidden>Rooms<span class="library-tab-count" aria-hidden="true"></span></button>
+                    <button type="button" role="tab" class="library-tab" id="library-tab-designs" data-tab="designs" aria-controls="library-tabpanel" aria-selected="true">Designs<span class="library-tab-count" aria-hidden="true"></span></button>
+                    <button type="button" role="tab" class="library-tab" id="library-tab-plans" data-tab="plans" aria-controls="library-tabpanel" aria-selected="false" tabindex="-1">Floor plans<span class="library-tab-count" aria-hidden="true"></span></button>
+                    <button type="button" role="tab" class="library-tab" id="library-tab-builds" data-tab="builds" aria-controls="library-tabpanel" aria-selected="false" tabindex="-1">Builds<span class="library-tab-count" aria-hidden="true"></span></button>
+                </div>
                 <button type="button" id="library-close" class="close-modal-btn" aria-label="Close library">
                     <i data-feather="x"></i>
                 </button>
-            </div>
-            <div class="library-tabs" role="tablist" aria-label="Library sections">
-                <button type="button" role="tab" class="library-tab" id="library-tab-rooms" data-tab="rooms" aria-controls="library-tabpanel" aria-selected="false" tabindex="-1" hidden>Rooms<span class="library-tab-count" aria-hidden="true"></span></button>
-                <button type="button" role="tab" class="library-tab" id="library-tab-designs" data-tab="designs" aria-controls="library-tabpanel" aria-selected="true">Designs<span class="library-tab-count" aria-hidden="true"></span></button>
-                <button type="button" role="tab" class="library-tab" id="library-tab-plans" data-tab="plans" aria-controls="library-tabpanel" aria-selected="false" tabindex="-1">Floor plans<span class="library-tab-count" aria-hidden="true"></span></button>
-                <button type="button" role="tab" class="library-tab" id="library-tab-builds" data-tab="builds" aria-controls="library-tabpanel" aria-selected="false" tabindex="-1">Builds<span class="library-tab-count" aria-hidden="true"></span></button>
             </div>
             <div class="modal-body library-body" id="library-tabpanel" role="tabpanel" aria-labelledby="library-tab-designs">
                 <div class="library-browse" id="library-browse">
@@ -1426,15 +1471,20 @@
                             <span>All designs</span>
                         </button>
                     </div>
-                    <img id="my-designs-preview-img" class="my-designs-preview-img" alt="Saved generated design">
-                    <div class="my-designs-preview-actions">
-                        <button type="button" id="my-designs-open-btn" class="primary-btn">Open in results</button>
-                        <button type="button" id="my-designs-delete-btn" class="secondary-btn my-designs-delete-btn">Delete</button>
-                    </div>
-                    <div id="my-designs-preview-details" class="my-designs-preview-details" role="list"></div>
-                    <div id="my-designs-preview-prompt-wrap" class="my-designs-preview-prompt-wrap hidden">
-                        <h4 class="my-designs-preview-prompt-label">Prompt</h4>
-                        <p id="my-designs-preview-prompt" class="my-designs-preview-prompt"></p>
+                    <div class="library-preview-layout">
+                        <img id="my-designs-preview-img" class="my-designs-preview-img" alt="Saved generated design">
+                        <div class="library-preview-side">
+                            <h3 class="library-preview-name" id="my-designs-preview-name"></h3>
+                            <div class="my-designs-preview-actions">
+                                <button type="button" id="my-designs-open-btn" class="primary-btn">Open in results</button>
+                                <button type="button" id="my-designs-delete-btn" class="secondary-btn my-designs-delete-btn">Delete</button>
+                            </div>
+                            <div id="my-designs-preview-details" class="my-designs-preview-details" role="list"></div>
+                            <div id="my-designs-preview-prompt-wrap" class="my-designs-preview-prompt-wrap hidden">
+                                <h4 class="my-designs-preview-prompt-label">Prompt</h4>
+                                <p id="my-designs-preview-prompt" class="my-designs-preview-prompt"></p>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -1474,7 +1524,7 @@
     <div class="modal" id="feedback-modal" role="dialog" aria-modal="true" aria-labelledby="feedback-modal-title">
         <div class="modal-content feedback-modal-content">
             <div class="modal-header">
-                <h2 id="feedback-modal-title">Send Feedback</h2>
+                <h2 id="feedback-modal-title">Send feedback</h2>
                 <button type="button" id="feedback-close-btn" class="close-modal-btn" aria-label="Close">
                     <i data-feather="x"></i>
                 </button>
@@ -1492,7 +1542,7 @@
                     <!-- Honeypot: hidden from real users, catches bots -->
                     <input type="text" id="feedback-website" name="website" class="feedback-honeypot" tabindex="-1" autocomplete="off" aria-hidden="true">
                     <div id="feedback-error" class="auth-error hidden" role="alert"></div>
-                    <button type="submit" id="feedback-submit-btn" class="primary-btn feedback-submit-btn">Send Feedback</button>
+                    <button type="submit" id="feedback-submit-btn" class="primary-btn feedback-submit-btn">Send feedback</button>
                 </form>
                 <div id="feedback-success" class="auth-success hidden">
                     <div class="success-icon">

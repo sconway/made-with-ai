@@ -13,7 +13,7 @@ import {
 } from './router.js';
 import { initSheets, trapFocus } from './sheets.js';
 import { initWaitState, waitStateMarkup } from './waitState.js';
-import { initCompare, enhanceCompare } from './compare.js';
+import { initCompare, enhanceCompare, onCompareEnhanced, setCompareLabels } from './compare.js';
 import { showToast } from './toast.js';
 import { placeholderMarkup, watchImage } from './placeholders.js';
 import { useSavedEmpty, emptyStateElement } from './emptyStates.js';
@@ -35,9 +35,18 @@ import { buildPieceList, parsePieces, PIECES_HINT, imageContentRect, markerPosit
 import { sheetContent, imagePdf } from './designSheet.js';
 import { drawDesignSheet } from './designSheetCanvas.js';
 import { loadImage } from './shareImage.js';
+import { cleanSegments, groupSegments, cutFromSurfaces, isSurface, isFurniture, isOpening, selectionText } from './segments.js';
+import { fitSurface, squareOpening } from './refineMask.js';
+import { requestExactWall, paintExactWall } from './paintOutline.js';
+import { editSize } from './editSize.js';
+import { nanoInputSize } from './nanoShape.js';
+import { PAINT_SWATCHES, paintImage, parseHex, toHex, colorName } from './paintColor.js';
+import { LIGHTING_PRESETS, lightingEdit } from './lighting.js';
 import { conformToFrame } from './resultFrame.js';
 import { parseAuthReturnError, authReturnMessage, isFirstSignIn } from './authReturn.js';
-import { suggestRoomName, roomCardMeta, roomVersions, tidyRoomName } from './rooms.js';
+import { withRoomKept, parseStructureCheck, structureNoteText } from './roomStructure.js';
+import { cleanFengShuiReport, fengShuiApplyPlan, markApplied, scoreBand, scoreOf, FENG_SHUI_MEASURES } from './fengShuiReport.js';
+import { suggestRoomName, roomCardMeta, roomVersions, tidyRoomName, designFileName, saveState } from './rooms.js';
 import { foldedHistoryIds, HISTORY_GRID_CELLS } from './historyFold.js';
 import { variationMeta, variationBase, isHd } from './variations.js';
 import { DESIGN_STYLES, popularStyles, stylesByGroup, findStyle, mapPromptToProplabsStyle, proplabsCanExpressStyle, FURNISH_EMPTY_ROOM_PROMPT, styleThumbnail } from './styleCatalog.js';
@@ -79,6 +88,8 @@ let supabase = null;
 let authInitError = null;
 /** False until the first auth/config check in initializeApp() finishes. */
 let authReady = false;
+/** True once sign-in is known and the address has been read (finishStarting). */
+let appStarted = false;
 let appConfig = null;
 let currentUser = null;
 let currentSession = null;
@@ -130,6 +141,12 @@ const refinementInput = document.getElementById('refinement-input');
 let maskEditor = null;
 let maskScope = null; // 'configure' | 'results'
 let regionMenu = null;
+/**
+ * A paint that was asked for and is waiting for its edges: { editor, label }.
+ * It can take a minute, so what would change the selection or start another
+ * version is off until it's done or cancelled (syncEditLocks).
+ */
+let paintWait = null;
 
 const MASK_TARGETS = {
     configure: () => {
@@ -177,7 +194,7 @@ function setResultsRegionUi(on) {
     }
     if (hint) {
         hint.dataset.defaultText ||= hint.textContent;
-        hint.textContent = on ? hint.dataset.regionHint : hint.dataset.defaultText;
+        hint.textContent = on ? regionHintText() : hint.dataset.defaultText;
     }
     // On phones the hint has its own row, shown only while painting.
     resultsSection?.classList.toggle('is-region-editing', on);
@@ -186,12 +203,16 @@ function setResultsRegionUi(on) {
 /** Tear the live editor down, with its menu. */
 function destroyMaskEditor() {
     const scope = maskScope;
+    paintWait = null; // Back, Done, another photo: a waiting paint goes too.
     if (maskEditor) maskEditor.destroy();
     maskEditor = null;
     maskScope = null;
+    clearTimeout(regionStatus?.timer);
+    regionStatus = null;
     resetRegionMenu();
     document.querySelectorAll('.masking').forEach((el) => el.classList.remove('masking'));
     if (scope === 'results') setResultsRegionUi(false);
+    syncEditLocks();
 }
 
 /** Make a scope's image paintable. False when there's no image to paint on. */
@@ -209,6 +230,13 @@ function startRegionEditor(scope) {
     maskEditor.onChange = updateRegionMenu;
     maskEditor.onStrokeStart = hideRegionMenu;
     maskEditor.onLayout = positionRegionMenu;
+    maskEditor.onPick = (seg) => track('tap_select', { label: seg.label, group: !!seg.group, scope });
+    maskEditor.onMiss = () => showRegionStatus(TAP_MISS_TEXT);
+    maskEditor.onBusy = () => {
+        refreshRegionHint();
+        if (maskEditor?.hasMask()) updateRegionMenu();
+    };
+    attachSegments(maskEditor);
     maskEditor.onSourceChanged = () => {
         destroyMaskEditor();
         // Quick Edit's photo stays paintable when it's swapped for another.
@@ -217,6 +245,357 @@ function startRegionEditor(scope) {
         }
     };
     return true;
+}
+
+// ── Tap to select (src/segments.js, lib/segment.js) ──────────────────────────
+// When a photo becomes paintable, its outlines are asked for in the
+// background: the wall, floor and ceiling first (a second or two), then the
+// furniture (the model runs one kind at a time). A tap made meanwhile waits
+// for them; after, a tap selects the thing under it.
+
+/** Outlines per image, so reopening the editor on the same image asks once. */
+const segmentCache = new Map();
+const SEGMENT_CACHE_MAX = 12;
+const SEGMENT_GRID = 200; // hit-test grid width; the height follows the photo
+
+/**
+ * The photo's outlines, decoded for hit-testing (not yet cleaned). Rejects on
+ * failure (not cached).
+ * @param {'surfaces'|'things'} set
+ */
+function segmentsFor(src, set) {
+    const cacheKey = `${set}:${src}`;
+    if (segmentCache.has(cacheKey)) return segmentCache.get(cacheKey);
+    const job = (async () => {
+        const t0 = performance.now();
+        const image = await piecesImage(durableImageCache.get(src) || src);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 40_000);
+        let body;
+        try {
+            const resp = await fetch(SEGMENT_URL, {
+                method: 'POST',
+                credentials: 'include',
+                headers: {
+                    'Content-Type': 'application/json',
+                    ...(currentSession ? { 'Authorization': `Bearer ${currentSession.access_token}` } : {}),
+                },
+                body: JSON.stringify({ image, set }),
+                signal: controller.signal,
+            });
+            if (!resp.ok) throw Object.assign(new Error(`HTTP ${resp.status}`), { status: resp.status });
+            body = await resp.json();
+        } finally {
+            clearTimeout(timer);
+        }
+        const decoded = [];
+        for (const [i, m] of (body?.masks || []).entries()) {
+            if (typeof m?.png !== 'string' || !m.png.startsWith('data:image/png;base64,')) continue;
+            const img = await loadImage(m.png).catch(() => null);
+            if (!img?.naturalWidth) continue;
+            const gw = SEGMENT_GRID;
+            const gh = Math.max(1, Math.round(SEGMENT_GRID * img.naturalHeight / img.naturalWidth));
+            const c = document.createElement('canvas');
+            c.width = gw;
+            c.height = gh;
+            const cx = c.getContext('2d', { willReadFrequently: true });
+            cx.drawImage(img, 0, 0, gw, gh);
+            const { data } = cx.getImageData(0, 0, gw, gh);
+            const bits = new Uint8Array(gw * gh);
+            for (let k = 0; k < bits.length; k++) bits[k] = data[k * 4] > 127 ? 1 : 0;
+            decoded.push({ id: `${m.label}-${i}`, label: String(m.label || 'area'), png: m.png, bits, gw, gh });
+        }
+        track('segments_ready', { set, count: decoded.length, ms: Math.round(performance.now() - t0) });
+        return decoded;
+    })();
+    segmentCache.set(cacheKey, job);
+    job.catch(() => segmentCache.delete(cacheKey));
+    if (segmentCache.size > SEGMENT_CACHE_MAX) segmentCache.delete(segmentCache.keys().next().value);
+    return job;
+}
+
+/** The photo's pixels at w × h, for snapping outlines to its edges. Cached per editor and size. */
+function photoPixels(editor, w, h) {
+    editor._photoPx ||= new Map();
+    const key = `${w}x${h}`;
+    if (!editor._photoPx.has(key)) {
+        editor._photoPx.set(key, (async () => {
+            const img = await loadImage(durableImageCache.get(editor.sourceSrc) || editor.sourceSrc);
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            const cx = c.getContext('2d', { willReadFrequently: true });
+            cx.drawImage(img, 0, 0, w, h);
+            return cx.getImageData(0, 0, w, h).data;
+        })());
+    }
+    return editor._photoPx.get(key);
+}
+
+/** The longest side a wall is fitted at (src/refineMask.js fitSurface): about a third of a second. */
+const SURFACE_FIT_MAX = 2048;
+
+/** The size to fit a surface at: the photo's own, at most SURFACE_FIT_MAX, in the outline's shape. */
+function surfaceFitSize(editor, mask) {
+    const nat = editor.sourceImg;
+    const pw = nat?.naturalWidth || mask.naturalWidth, ph = nat?.naturalHeight || mask.naturalHeight;
+    const k = Math.min(1, SURFACE_FIT_MAX / Math.max(pw, ph));
+    return { w: Math.max(1, Math.round(pw * k)), h: Math.max(1, Math.round(ph * k)) };
+}
+
+/**
+ * Where anything was outlined, at w × h (nonzero = something's there); or
+ * only furniture, or only things (not a wall, floor or ceiling). Cached per
+ * set of outlines.
+ */
+const outlinedCache = new WeakMap();
+function outlinedAt(all, w, h, { furnitureOnly = false, thingsOnly = false } = {}) {
+    const key = `${w}x${h}${furnitureOnly ? '|furniture' : ''}${thingsOnly ? '|things' : ''}`;
+    let bySize = outlinedCache.get(all);
+    if (!bySize) outlinedCache.set(all, (bySize = new Map()));
+    if (!bySize.has(key)) {
+        bySize.set(key, (async () => {
+            const c = document.createElement('canvas');
+            c.width = w;
+            c.height = h;
+            const cx = c.getContext('2d', { willReadFrequently: true });
+            cx.fillStyle = '#000';
+            cx.fillRect(0, 0, w, h);
+            cx.globalCompositeOperation = 'lighten';
+            for (const s of all) {
+                if (s.group || !s.png || (furnitureOnly && !isFurniture(s.label)) || (thingsOnly && isSurface(s.label))) continue;
+                const img = await loadImage(s.png).catch(() => null);
+                if (img) cx.drawImage(img, 0, 0, w, h);
+            }
+            const { data } = cx.getImageData(0, 0, w, h);
+            const out = new Uint8Array(w * h);
+            for (let k = 0; k < out.length; k++) out[k] = data[k * 4] > 127 ? 1 : 0;
+            return out;
+        })());
+    }
+    return bySize.get(key);
+}
+
+/**
+ * An outline as a canvas at the mask's full size: opaque inside, clear outside.
+ * A wall, floor or ceiling is what gets painted, so it's made to fit
+ * (src/refineMask.js): it loses what was found in front of it (seg.cut),
+ * grows into the parts of it the model missed (up to the beam, behind the
+ * chair), and has its edges snapped to the photo's.
+ */
+function segmentAlpha(seg, all, editor) {
+    seg._alpha ||= (async () => {
+        // A group ("All pillows") or a thing with what's on it: the union of its parts.
+        if (seg.members) {
+            const members = await Promise.all(seg.members.map((id) => all.find((s) => s.id === id)).filter(Boolean).map((m) => segmentAlpha(m, all, editor)));
+            const first = members.find(Boolean);
+            if (!first) return null;
+            const c = document.createElement('canvas');
+            c.width = first.width;
+            c.height = first.height;
+            const cx = c.getContext('2d');
+            for (const m of members) if (m) cx.drawImage(m, 0, 0, c.width, c.height);
+            return c;
+        }
+        const img = await loadImage(seg.png);
+        const c = document.createElement('canvas');
+        // A surface is fitted at the photo's own size (up to SURFACE_FIT_MAX):
+        // an edge made at the outline's size and scaled up would be soft.
+        const size = isSurface(seg.label) && editor ? surfaceFitSize(editor, img) : { w: img.naturalWidth, h: img.naturalHeight };
+        c.width = size.w;
+        c.height = size.h;
+        const cx = c.getContext('2d', { willReadFrequently: true });
+        cx.drawImage(img, 0, 0, c.width, c.height);
+        const px = cx.getImageData(0, 0, c.width, c.height);
+        const d = px.data;
+        for (let k = 0; k < d.length; k += 4) {
+            d[k + 3] = d[k]; // white inside → opaque
+            d[k] = d[k + 1] = d[k + 2] = 0;
+        }
+        cx.putImageData(px, 0, 0);
+        if (!isSurface(seg.label)) return c;
+        // What's in front of the wall (the doors, a print) is not the wall.
+        cx.globalCompositeOperation = 'destination-out';
+        for (const id of seg.cut || []) {
+            const thing = all.find((s) => s.id === id);
+            const cutOut = thing && await segmentAlpha(thing, all, editor).catch(() => null);
+            if (cutOut) cx.drawImage(cutOut, 0, 0, c.width, c.height);
+        }
+        cx.globalCompositeOperation = 'source-over';
+        if (editor) {
+            try {
+                const photo = await photoPixels(editor, c.width, c.height);
+                const blocked = Uint8Array.from(await outlinedAt(all, c.width, c.height));
+                const furniture = await outlinedAt(all, c.width, c.height, { furnitureOnly: true });
+                const objects = Uint8Array.from(await outlinedAt(all, c.width, c.height, { thingsOnly: true }));
+                const cut = cx.getImageData(0, 0, c.width, c.height);
+                const a = new Uint8ClampedArray(c.width * c.height);
+                // The outline scaled up: in or out, decided at half.
+                for (let k = 0; k < a.length; k++) a[k] = cut.data[k * 4 + 3] >= 128 ? 255 : 0;
+                // Windows, doors and their frames come out as the clean shapes they are.
+                for (const shape of await openingShapes(seg, all, editor, c.width, c.height)) {
+                    for (let k = 0; k < a.length; k++) if (shape[k]) { a[k] = 0; blocked[k] = 1; objects[k] = 1; }
+                }
+                const fitted = fitSurface(photo, a, blocked, c.width, c.height, { furniture, objects });
+                for (let k = 0; k < a.length; k++) cut.data[k * 4 + 3] = fitted[k];
+                cx.putImageData(cut, 0, 0);
+            } catch (err) {
+                // A photo the canvas can't read: the model's own edge will do.
+                console.warn('[segment] could not snap the outline to the photo:', err?.message || err);
+            }
+        }
+        return c;
+    })();
+    seg._alpha.catch(() => { seg._alpha = null; });
+    return seg._alpha;
+}
+
+/**
+ * The windows, doors and frames on a wall, each as a four-sided shape at
+ * w × h (squareOpening): the ones cut from it, and the ones beside it (a
+ * frame the model left off the wall's outline but drew only in part). Not
+ * one that covers most of the wall (cutFromSurfaces leaves those: a "door"
+ * that's the wall itself).
+ */
+async function openingShapes(seg, all, editor, w, h) {
+    const shapes = [];
+    for (const t of all) {
+        if (t.group || !t.png || !isOpening(t.label)) continue;
+        let beside = !(seg.cut || []).includes(t.id);
+        if (beside) {
+            if (t.gw !== seg.gw || t.gh !== seg.gh) continue;
+            let both = 0;
+            for (let i = 0; i < t.bits.length; i++) if (t.bits[i] && seg.bits[i]) both++;
+            if (both) continue;
+        }
+        const img = await segmentAlpha(t, all, editor).catch(() => null);
+        if (!img) continue;
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const cx = c.getContext('2d', { willReadFrequently: true });
+        cx.drawImage(img, 0, 0, w, h);
+        const d = cx.getImageData(0, 0, w, h).data;
+        const m = new Uint8Array(w * h);
+        for (let k = 0; k < m.length; k++) if (d[k * 4 + 3] >= 128) m[k] = 1;
+        const shape = squareOpening(m, w, h);
+        if (shape) shapes.push(shape);
+    }
+    return shapes;
+}
+
+/**
+ * Give a new editor its photo's outlines when they arrive (if it's still the
+ * live one). Without them a tap only marks a dab, so the hint under the photo
+ * says why and what to do instead (sign in, or brush over the whole thing).
+ */
+function attachSegments(editor) {
+    const live = () => maskEditor === editor && editor.isValid();
+    const show = (raw) => {
+        const segs = groupSegments(cutFromSurfaces(cleanSegments(raw)));
+        editor.outlines = segs.length ? 'ready' : 'none';
+        if (segs.length) {
+            editor.setSegments(segs, (seg) => segmentAlpha(seg, segs, editor));
+            // Get the walls' masks ready while nobody's tapping: snapping takes a moment.
+            const walls = segs.filter((s) => isSurface(s.label) && !s.group);
+            const warm = () => { const s = walls.shift(); if (s && live()) segmentAlpha(s, segs, editor).catch(() => {}).finally(() => setTimeout(warm, 0)); };
+            setTimeout(warm, 50);
+        }
+        refreshRegionHint();
+        updateRegionMenuNote();
+    };
+    editor.outlines = 'loading';
+    editor.setOutlinesPending(true);
+    refreshRegionHint();
+    (async () => {
+        const surfaces = await segmentsFor(editor.sourceSrc, 'surfaces');
+        if (!live()) return;
+        // An older server answers with everything at once: nothing more to ask.
+        if (surfaces.some((s) => !isSurface(s.label))) {
+            show(surfaces);
+            editor.setOutlinesPending(false);
+            return;
+        }
+        show(surfaces);
+        const things = await segmentsFor(editor.sourceSrc, 'things').catch((err) => {
+            console.warn('[segment] no furniture outlines; walls still work:', err?.message || err);
+            return null;
+        });
+        if (!live()) return;
+        // Taps still waiting are resolved with everything; any left are dabs.
+        if (things) show([...surfaces, ...things]);
+        editor.setOutlinesPending(false);
+    })().catch((err) => {
+        console.warn('[segment] no outlines for this photo; brushing still works:', err?.message || err);
+        if (maskEditor !== editor) return;
+        editor.setOutlinesPending(false);
+        editor.outlines = err?.status === 401 ? 'signin' : 'failed';
+        refreshRegionHint();
+        updateRegionMenuNote();
+    });
+}
+
+const REGION_HINTS = {
+    loading: 'Finding the walls and furniture… tap now and it selects as soon as they’re found, or brush over anything.',
+    ready: 'Tap anything to select it, or brush over it. Then remove, change or paint it.',
+    signin: 'Sign in to select a whole wall or piece with one tap. Until then, brush over all of what you want to change.',
+    failed: "Couldn't outline this photo, so brush over all of what you want to change.",
+    none: "Couldn't outline this photo, so brush over all of what you want to change.",
+};
+const REGION_HINT_DEFAULT = 'Tap or brush over anything to remove, change or paint it.';
+
+const TAP_MISS_TEXT = 'Nothing’s outlined there, so nothing was selected. Brush over it instead.';
+// A note in place of the hint for a few seconds (a tap that found nothing).
+let regionStatus = null;
+
+/** Say something in the hint's place for a few seconds, then back to the hint. */
+function showRegionStatus(text, ms = 4000) {
+    clearTimeout(regionStatus?.timer);
+    regionStatus = { text, timer: setTimeout(() => { regionStatus = null; refreshRegionHint(); }, ms) };
+    refreshRegionHint();
+}
+
+/** What the hint under the photo says, for the live editor's outlines (and a tap being worked on). */
+function regionHintText() {
+    if (paintWait) return 'Painting… this can take up to a minute. To change the color, cancel first.';
+    if (maskEditor?.busy()) {
+        return maskEditor.hasPendingTap()
+            ? 'Finding the walls and furniture… your tap will select as soon as they’re found.'
+            : 'Selecting…';
+    }
+    if (regionStatus) return regionStatus.text;
+    return REGION_HINTS[maskEditor?.outlines] || REGION_HINT_DEFAULT;
+}
+
+/** Keep the live editor's hint (Quick edit's line, or the results header) current. */
+function refreshRegionHint() {
+    if (maskScope === 'configure') {
+        const span = document.querySelector('.quick-edit-region-hint span');
+        if (span) span.textContent = regionHintText();
+        fitQuickEdit();
+    } else if (maskScope === 'results') {
+        const { hint } = resultsRegionEls();
+        if (hint) hint.textContent = regionHintText();
+    }
+}
+
+/**
+ * The line in Paint color… that says what will be painted: when nothing was
+ * tap-selected, only what's marked, so a single tap doesn't paint a dot and
+ * look broken.
+ */
+function updateRegionMenuNote() {
+    const note = regionMenu?.querySelector('.region-menu-paint-note');
+    if (!note) return;
+    const tapped = !!maskEditor?.selectedLabels().length;
+    const text = tapped ? exactWallNote() : maskEditor?.outlines === 'signin'
+        ? 'Only what you\'ve marked gets painted. Brush over all of it, or sign in to tap a whole wall.'
+        : maskEditor?.outlines === 'loading'
+            ? 'Only what you\'ve marked gets painted. Brush over all of it, or tap again in a moment to select the whole thing.'
+            : 'Only what you\'ve marked gets painted. Brush over all of it.';
+    note.hidden = !text;
+    note.textContent = text;
+    regionMenu.querySelector('.region-menu-paint-apply').textContent = paintWait?.label || paintApplyLabel();
 }
 
 /** "Edit one thing" on a result: on, or back to the compare view. */
@@ -234,7 +613,9 @@ function buildRegionMenu() {
     el.className = 'region-menu hidden';
     el.setAttribute('role', 'group');
     el.setAttribute('aria-label', 'Edit what you painted');
+    el.tabIndex = -1;
     el.innerHTML = `
+        <p class="region-menu-picked" hidden></p>
         <div class="region-menu-actions">
             <button type="button" class="region-menu-btn is-primary" data-act="remove">
                 <i data-feather="trash-2"></i><span>Remove it</span>
@@ -242,7 +623,24 @@ function buildRegionMenu() {
             <button type="button" class="region-menu-btn" data-act="change" aria-expanded="false">
                 <i data-feather="edit-2"></i><span>Change it…</span>
             </button>
+            <button type="button" class="region-menu-btn" data-act="paint" aria-expanded="false">
+                <i data-feather="droplet"></i><span>Paint<span class="region-menu-long"> color</span>…</span>
+            </button>
         </div>
+        <form class="region-menu-paint hidden">
+            <p class="region-menu-paint-label">Paint it <strong class="region-menu-paint-name">— pick a color</strong></p>
+            <p class="region-menu-paint-note" hidden></p>
+            <div class="region-menu-swatches" role="radiogroup" aria-label="Paint colors">
+                ${PAINT_SWATCHES.map((c) => `
+                    <button type="button" class="region-menu-swatch" role="radio" aria-checked="false"
+                        data-hex="${c.hex}" aria-label="${c.name}" title="${c.name}" style="--swatch: ${c.hex}"></button>`).join('')}
+            </div>
+            <div class="region-menu-paint-row">
+                <input type="color" class="region-menu-picker" value="#a3b09a" aria-label="Any color" title="Any color">
+                <input type="text" class="region-menu-hex" placeholder="#A3B09A" aria-label="Color code" maxlength="7" autocomplete="off" spellcheck="false">
+                <button type="submit" class="region-menu-apply region-menu-paint-apply" disabled>Paint</button>
+            </div>
+        </form>
         <form class="region-menu-change hidden">
             <input type="text" class="region-menu-input" placeholder="Make it green velvet" aria-label="How should it change?" maxlength="300" autocomplete="off">
             <button type="submit" class="region-menu-apply">Apply</button>
@@ -256,6 +654,10 @@ function buildRegionMenu() {
                         title="${{ s: 'Small', m: 'Medium', l: 'Large' }[k]} brush"><span class="region-menu-dot"></span></button>`).join('')}
             </div>
             <div class="region-menu-edits">
+                <button type="button" class="region-menu-tool region-menu-erase" data-act="erase" aria-pressed="false"
+                    title="Brush over what shouldn't be selected">
+                    <i data-feather="minus-circle"></i><span>Erase</span>
+                </button>
                 <button type="button" class="region-menu-tool" data-act="undo" aria-label="Undo last stroke" title="Undo">
                     <i data-feather="corner-up-left"></i>
                 </button>
@@ -263,6 +665,10 @@ function buildRegionMenu() {
                     <i data-feather="x"></i>
                 </button>
             </div>
+        </div>
+        <div class="region-menu-progress" hidden>
+            <span class="region-menu-progress-text" role="status"></span>
+            <button type="button" class="region-menu-cancel">Cancel</button>
         </div>`;
     document.body.appendChild(el);
 
@@ -287,6 +693,54 @@ function buildRegionMenu() {
         changeBtn.focus();
         positionRegionMenu();
     });
+    // Paint color… (src/paintColor.js): pick a color, see it on the photo
+    // at once, Paint makes the version. No model, so it's instant and free.
+    const paintForm = el.querySelector('.region-menu-paint');
+    const paintBtn = el.querySelector('[data-act="paint"]');
+    const hexInput = el.querySelector('.region-menu-hex');
+    const picker = el.querySelector('.region-menu-picker');
+    paintBtn.addEventListener('click', () => {
+        const open = paintForm.classList.toggle('hidden') === false;
+        paintBtn.setAttribute('aria-expanded', String(open));
+        if (open) {
+            form.classList.add('hidden');
+            changeBtn.setAttribute('aria-expanded', 'false');
+            const key = exactWallKey(maskEditor);
+            if (key && exactWalls.get(key)?.status === 'failed' && exactWalls.get(key).retry) exactWalls.delete(key);
+            previewPaint();
+            scheduleExactWall({ now: true });
+            updateRegionMenuNote();
+        } else {
+            maskEditor?.setPreview(null);
+        }
+        positionRegionMenu();
+    });
+    changeBtn.addEventListener('click', () => {
+        if (form.classList.contains('hidden')) return;
+        paintForm.classList.add('hidden');
+        paintBtn.setAttribute('aria-expanded', 'false');
+        maskEditor?.setPreview(null);
+    });
+    el.querySelectorAll('.region-menu-swatch').forEach((b) => b.addEventListener('click', () => choosePaint(b.dataset.hex)));
+    picker.addEventListener('input', () => choosePaint(picker.value));
+    hexInput.addEventListener('input', () => { if (parseHex(hexInput.value)) choosePaint(hexInput.value, { typed: true }); });
+    paintForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (parseHex(hexInput.value)) paintChoice = toHex(parseHex(hexInput.value));
+        runRegionPaint();
+    });
+    // Erase: brushing takes away from the selection (a tap that took in a
+    // little too much: the skirting board, a corner of the ceiling).
+    const eraseBtn = el.querySelector('[data-act="erase"]');
+    eraseBtn.addEventListener('click', () => {
+        const on = eraseBtn.getAttribute('aria-pressed') !== 'true';
+        eraseBtn.setAttribute('aria-pressed', String(on));
+        maskEditor?.setErasing(on);
+    });
+    el.querySelector('.region-menu-cancel').addEventListener('click', () => {
+        endPaintWait();
+        el.querySelector('.region-menu-paint-apply').focus();
+    });
     el.querySelector('[data-act="undo"]').addEventListener('click', () => maskEditor?.undo());
     el.querySelector('[data-act="clear"]').addEventListener('click', () => maskEditor?.clear());
     el.querySelectorAll('.region-menu-size').forEach((btn) => {
@@ -302,18 +756,137 @@ function buildRegionMenu() {
     return el;
 }
 
+/** One thing at a time: a version is being made, or a paint is waiting to be. */
+function isEditBusy() {
+    return isDesignGenerationInProgress() || !!paintWait;
+}
+
+const WHOLE_ROOM_LOCKED = 'Clear the selection to change the whole room.';
+
+/** Is something selected or brushed on this view's photo? */
+function hasSelectionIn(scope) {
+    return maskScope === scope && !!maskEditor?.hasMask();
+}
+
+/**
+ * What the rest of the page may do while one thing is being edited.
+ * - A paint is waiting: nothing that changes the selection or the picture
+ *   under it, or starts another version. Cancel, Back, Done, and what only
+ *   reads the picture (Save, Share, Feng Shui) stay. Colors are off too:
+ *   Paint means this color, and one only being tried (or a code half typed:
+ *   #123 of #123456) mustn't be what gets painted when the edges are ready.
+ * - Something is selected: the one-click whole-room actions (Light, Another
+ *   take) would throw the selection away. They stay clickable to say so
+ *   (aria-disabled), since a phone has no tooltip.
+ */
+function syncEditLocks() {
+    const painting = !!paintWait;
+    const generating = isDesignGenerationInProgress();
+    const wait = painting ? 'Wait for the paint to finish, or cancel it' : '';
+    maskEditor?.setLocked(painting);
+
+    const lock = (el, { disabled = painting, selected = false, title = '' } = {}) => {
+        if (!el) return;
+        el.disabled = disabled;
+        const held = selected && !disabled;
+        if (held) el.setAttribute('aria-disabled', 'true');
+        else el.removeAttribute('aria-disabled');
+        el.dataset.freeTitle ??= el.title;
+        el.title = disabled ? title || wait : held ? WHOLE_ROOM_LOCKED : el.dataset.freeTitle;
+    };
+    const onPhoto = hasSelectionIn('configure');
+    const onResult = hasSelectionIn('results');
+    document.querySelectorAll('.quick-edit-light-chip').forEach((b) => lock(b, { selected: onPhoto }));
+    lock(document.getElementById('results-light-btn'), { selected: onResult });
+    // With words in the box it's a change to the whole room, asked for in words: that stays.
+    lock(regenerateBtn, {
+        disabled: generating || painting,
+        selected: onResult && !refinementInput?.value.trim(),
+        title: generating ? 'Wait for image generation to finish' : '',
+    });
+    for (const el of [refinementInput, quickEditInput, document.getElementById('refinement-base-latest'),
+        ...document.querySelectorAll('.design-history-thumb')]) lock(el);
+    if (quickEditApplyBtn) quickEditApplyBtn.disabled = painting || !(quickEditInput?.value || '').trim();
+    const label = document.querySelector('.refinement-label span');
+    if (label) {
+        label.dataset.defaultText ||= label.textContent;
+        label.textContent = onResult ? 'Or change the whole room' : label.dataset.defaultText;
+    }
+}
+
+/** A whole-room action pressed while something's selected: say why not. */
+function wholeRoomHeld(scope) {
+    if (!hasSelectionIn(scope)) return false;
+    showToastMessage(WHOLE_ROOM_LOCKED, 'info');
+    return true;
+}
+
+/** Paint was pressed: hold everything else until it's made or cancelled. */
+function beginPaintWait(editor) {
+    paintWait = { editor, label: 'Painting…' };
+    // Paint is about to be disabled: keep the keyboard in the menu. Not on Cancel, or a second Enter would cancel.
+    if (regionMenu.querySelector('.region-menu-paint').contains(document.activeElement)) regionMenu.focus({ preventScroll: true });
+    updateRegionMenu();
+    refreshRegionHint();
+    return paintWait;
+}
+
+/** The paint is going ahead, or was cancelled. The selection, the color and the edges being fitted all stay. */
+function endPaintWait() {
+    if (!paintWait) return;
+    paintWait = null;
+    updateRegionMenu();
+    refreshRegionHint();
+}
+
+/** Paint's button, and the line that stands in for the brush tools while a paint is waiting. */
+function updatePaintControls() {
+    if (!regionMenu) return;
+    const painting = !!paintWait;
+    regionMenu.querySelector('.region-menu-paint-apply').disabled = !paintChoice || isEditBusy() || !!maskEditor?.busy();
+    regionMenu.querySelectorAll('[data-act="change"], [data-act="paint"], .region-menu-input, .region-menu-swatch, .region-menu-picker, .region-menu-hex').forEach((b) => { b.disabled = painting; });
+    regionMenu.querySelector('.region-menu-tools').hidden = painting;
+    regionMenu.querySelector('.region-menu-progress').hidden = !painting;
+    regionMenu.querySelector('.region-menu-progress-text').textContent = painting && paintChoice ? `Painting it ${colorName(paintChoice)}…` : '';
+}
+
 /** Show the menu while something is painted; hide it otherwise. */
 function updateRegionMenu() {
-    if (!maskEditor || !maskEditor.hasMask()) { hideRegionMenu(); return; }
+    syncEditLocks();
+    if (!maskEditor || !maskEditor.hasMask()) {
+        hideRegionMenu();
+        // Nothing left to erase: back to selecting, or the next tap would do nothing.
+        maskEditor?.setErasing(false);
+        regionMenu?.querySelector('[data-act="erase"]')?.setAttribute('aria-pressed', 'false');
+        return;
+    }
     regionMenu ||= buildRegionMenu();
-    const busy = isDesignGenerationInProgress();
+    // What a tap selected, by name ("Selected: sofa and wall").
+    const picked = regionMenu.querySelector('.region-menu-picked');
+    const names = selectionText(maskEditor.selectedLabels());
+    if (picked) {
+        picked.hidden = !names;
+        picked.textContent = names ? `Selected: ${names}${maskEditor.hasBrushed() ? ', plus what you brushed' : ''}` : '';
+    }
+    // Not while a design is being made, or while a tap is still selecting (the selection isn't what it will be).
+    const busy = isEditBusy() || maskEditor.busy();
+    regionMenu.setAttribute('aria-busy', String(maskEditor.busy() || !!paintWait));
     regionMenu.querySelectorAll('[data-act="remove"], .region-menu-apply').forEach((b) => { b.disabled = busy; });
+    updatePaintControls();
+    updateRegionMenuNote();
+    // The selection changed: a color being tried follows it, and its exact wall is fitted.
+    if (paintPanelOpen()) {
+        previewPaint();
+        scheduleExactWall();
+    }
     regionMenu.classList.remove('hidden');
     positionRegionMenu();
 }
 
 function hideRegionMenu() {
     regionMenu?.classList.add('hidden');
+    // A new stroke is starting, or the selection is gone: the preview was of the old one.
+    if (maskEditor?.hasPreview()) maskEditor.setPreview(null);
 }
 
 /** Hide the menu and forget a half-typed change. */
@@ -324,6 +897,229 @@ function resetRegionMenu() {
     regionMenu.querySelector('[data-act="change"]')?.setAttribute('aria-expanded', 'false');
     const input = regionMenu.querySelector('.region-menu-input');
     if (input) input.value = '';
+    regionMenu.querySelector('.region-menu-paint')?.classList.add('hidden');
+    regionMenu.querySelector('[data-act="paint"]')?.setAttribute('aria-expanded', 'false');
+    regionMenu.querySelector('[data-act="erase"]')?.setAttribute('aria-pressed', 'false');
+    maskEditor?.setErasing(false);
+    choosePaint(null);
+}
+
+// ── Paint color (src/paintColor.js) ──────────────────────────────────────────
+
+/** The color chosen in Paint color… ("#A3B09A"), or null. */
+let paintChoice = null;
+let paintPreviewRun = 0;
+
+/** Choose a color: mark its swatch, name it, and show it on the photo. */
+function choosePaint(hex, { typed = false } = {}) {
+    const rgb = parseHex(hex);
+    paintChoice = rgb ? toHex(rgb) : null;
+    if (!regionMenu) return;
+    regionMenu.querySelectorAll('.region-menu-swatch').forEach((b) => {
+        b.setAttribute('aria-checked', String(b.dataset.hex.toUpperCase() === paintChoice));
+    });
+    regionMenu.querySelector('.region-menu-paint-name').textContent = paintChoice ? colorName(paintChoice) : '— pick a color';
+    const hexInput = regionMenu.querySelector('.region-menu-hex');
+    if (!typed) hexInput.value = paintChoice || '';
+    if (paintChoice) regionMenu.querySelector('.region-menu-picker').value = paintChoice.toLowerCase();
+    updatePaintControls();
+    if (paintChoice) previewPaint();
+    else maskEditor?.setPreview(null);
+}
+
+/** The photo with the chosen color, drawn over it at screen size. The latest choice wins. */
+async function previewPaint() {
+    const editor = maskEditor;
+    const hex = paintChoice;
+    if (!editor || !hex || !editor.hasMask()) { editor?.setPreview(null); return; }
+    const run = ++paintPreviewRun;
+    const shown = editor.canvas.getBoundingClientRect();
+    const maxSide = Math.min(1600, Math.round(Math.max(shown.width, shown.height) * (window.devicePixelRatio || 1)) || 1024);
+    try {
+        const src = durableImageCache.get(editor.sourceSrc) || editor.sourceSrc;
+        // The exact wall once it's back (src/paintOutline.js); until then, the tap's outline.
+        const wall = exactWallFor(editor);
+        const canvas = wall?.status === 'ready'
+            ? paintExactWall(wall, hex)
+            : await paintImage(src, (w, h) => editor.selectionCanvas(w, h), hex, { maxSide });
+        if (run !== paintPreviewRun || maskEditor !== editor || paintChoice !== hex) return;
+        editor.setPreview(canvas);
+    } catch (err) {
+        console.warn('[paint] preview failed:', err?.message || err);
+    }
+}
+
+/** Paint: the chosen color on the selection, as a new version. Waits for the exact wall if it's on its way. */
+async function runRegionPaint() {
+    const scope = maskScope;
+    const editor = activeMask(scope);
+    if (!editor?.hasMask() || !paintChoice || isEditBusy()) return;
+    const wait = beginPaintWait(editor);
+    const going = () => paintWait === wait;
+    const step = (label) => { wait.label = label; updateRegionMenuNote(); };
+    let wall = null;
+    let waited = false;
+    do {
+        // A wall whose outline is still coming or being redrawn (a door being cut out of it) is painted as it will be.
+        if (editor.outlinesPending()) step('Finishing outline…');
+        await editor.settled();
+        if (!going()) return;
+        // Not started yet (the outlines were still coming, or the selection just changed): start it now, and wait.
+        wall = ensureExactWall(editor);
+        if (wall?.status === 'loading') {
+            waited = true;
+            step('Fitting edges…');
+            await wall.promise;
+            if (!going()) return;
+        }
+        // The furniture's outlines came in meanwhile and cut the wall: fit that one.
+    } while (exactWallFor(editor) !== wall);
+    endPaintWait();
+    // Off to another screen meanwhile (Floor Plan, home): don't pull them back with a new version.
+    if (activeMask(scope) !== editor || !editor.hasMask() || !paintChoice || !editor.canvas.getClientRects().length) return;
+    // It couldn't be fitted: say so, and paint the rough outline only if asked again ("Paint as selected").
+    if (waited && wall.status === 'failed') {
+        showToastMessage(wall.message || EXACT_WALL_FAILED, 'info');
+        return;
+    }
+    const what = selectionText(editor.selectedLabels());
+    const ready = wall?.status === 'ready';
+    generateDesigns({
+        regionPaint: {
+            scope,
+            hex: paintChoice,
+            name: colorName(paintChoice),
+            what: what && !editor.hasBrushed() ? what.charAt(0).toLowerCase() + what.slice(1) : '',
+            // The exact wall (src/paintOutline.js): painted by paintExactWall; its mask is the area.
+            exactWall: ready ? wall : null,
+            stroke: ready ? wall.mask.toDataURL('image/png') : null,
+        },
+    });
+}
+
+// ── Exact wall for Paint color (src/paintOutline.js) ─────────────────────────
+// A tapped selection is close, never exact. With Paint open on one, the image
+// model repaints that wall in a key color (about half a minute; one of today's free
+// designs), and every color is then painted on that version, through its
+// outline: edges as clean as the model draws them, and the color exact.
+// Until it's back, the preview uses the tap's outline. Brushed or erased
+// selections are painted as marked: the model would paint the whole wall.
+
+const PAINT_OUTLINE_URL = `${PROXY_SERVER_URL}/api/paint-outline`;
+/** Per photo and selection: { status: 'loading'|'ready'|'failed', promise, base, mask, message }. */
+const exactWalls = new Map();
+const EXACT_WALLS_MAX = 8;
+const EXACT_WALL_FAILED = 'The edges couldn\u2019t be fitted exactly, so Paint uses your selection as it is.';
+let exactWallTimer = null;
+
+function exactWallKey(editor) {
+    return editor?.hasMask() && editor.isTapOnly() ? `${editor.sourceSrc}|${editor.selectionKey()}` : null;
+}
+
+function exactWallFor(editor) {
+    const key = exactWallKey(editor);
+    return key ? exactWalls.get(key) || null : null;
+}
+
+function paintPanelOpen() {
+    return !!regionMenu && !regionMenu.querySelector('.region-menu-paint')?.classList.contains('hidden');
+}
+
+/** What the Paint panel says about the exact wall, for a tapped selection. */
+function exactWallNote() {
+    const editor = maskEditor;
+    if (!editor?.hasMask()) return '';
+    if (!editor.isTapOnly()) return 'What you brushed or erased is painted as you marked it.';
+    if (!currentUser) return '';
+    const wall = exactWallFor(editor);
+    if (wall?.status === 'ready') return 'Edges fitted exactly.';
+    if (wall?.status === 'failed') return wall.message || EXACT_WALL_FAILED;
+    if (paintWait) return 'Fitting the edges exactly, about half a minute. Then it\u2019s painted in this color.';
+    return 'Fitting the edges exactly, about half a minute. Try colors meanwhile: this preview is approximate until then.';
+}
+
+/** Fit the exact wall for the current selection, once the selection has settled (taps and outlines still arriving). */
+function scheduleExactWall({ now = false } = {}) {
+    clearTimeout(exactWallTimer);
+    const editor = maskEditor;
+    exactWallTimer = setTimeout(() => startExactWall(editor), now ? 0 : 1200);
+}
+
+async function startExactWall(editor) {
+    if (!editor || editor !== maskEditor || !paintPanelOpen() || !currentUser) return;
+    // The furniture's outlines refine the wall when they arrive: wait for them.
+    if (editor.outlines === 'loading') { scheduleExactWall(); return; }
+    await editor.settled();
+    if (editor !== maskEditor || !paintPanelOpen()) return;
+    if (ensureExactWall(editor)) updateRegionMenuNote();
+}
+
+/** The exact wall for this selection: fitted, being fitted, or started now. Null when it can't be (signed out, brushed). */
+function ensureExactWall(editor) {
+    if (!editor || !currentUser) return null;
+    const key = exactWallKey(editor);
+    if (!key) return null;
+    if (exactWalls.has(key)) return exactWalls.get(key);
+    const entry = { status: 'loading' };
+    exactWalls.set(key, entry);
+    if (exactWalls.size > EXACT_WALLS_MAX) exactWalls.delete(exactWalls.keys().next().value);
+    const stroke = editor.toStrokeMaskDataUrl();
+    const src = durableImageCache.get(editor.sourceSrc) || editor.sourceSrc;
+    entry.promise = (async () => {
+        const marked = await buildRegionMarkup(src, stroke);
+        return requestExactWall({
+            src,
+            marked,
+            stroke,
+            post: postPaintOutline,
+        });
+    })().then((wall) => {
+        Object.assign(entry, wall ? { status: 'ready', ...wall } : { status: 'failed', message: EXACT_WALL_FAILED, retry: true });
+        if (!wall) console.warn('[paint] exact wall: the model\u2019s repaint didn\u2019t match the selection');
+    }, (err) => {
+        console.warn('[paint] exact wall failed:', err?.message || err);
+        // A fault (not today's limit) is tried again the next time Paint color… is opened.
+        Object.assign(entry, { status: 'failed', message: err?.userMessage || EXACT_WALL_FAILED, retry: !err?.userMessage });
+    }).then(() => {
+        if (exactWallFor(maskEditor) !== entry) return;
+        // The highlight becomes the fitted outline: what's shown selected is what gets painted.
+        if (entry.status === 'ready') maskEditor.setFitted(entry.mask, maskEditor.selectionKey());
+        updateRegionMenuNote();
+        if (paintPanelOpen()) previewPaint();
+    });
+    return entry;
+}
+
+/** Paint's button: "Paint as selected" once the exact fit has failed, so the rough outline is never a surprise. */
+function paintApplyLabel(editor = maskEditor) {
+    return exactWallFor(editor)?.status === 'failed' ? 'Paint as selected' : 'Paint';
+}
+
+async function postPaintOutline(body) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 180_000);
+    try {
+        const resp = await fetch(PAINT_OUTLINE_URL, {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(currentSession ? { 'Authorization': `Bearer ${currentSession.access_token}` } : {}),
+            },
+            body: JSON.stringify(body),
+            signal: controller.signal,
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || typeof data.image !== 'string') {
+            throw Object.assign(new Error(data.error || `HTTP ${resp.status}`), {
+                // Today's free designs used up: say so, it's not a fault.
+                userMessage: resp.status === 429 && data.error ? data.error : null,
+            });
+        }
+        return data.image;
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 /**
@@ -413,17 +1209,22 @@ function fitResultsEditor() {
 }
 
 /**
- * iPad results layout: fit the image's space to the photo, so it isn't framed
- * by empty bands, and hand the room to the header and refine box. The CSS
- * says which case applies through --re-fit (unset everywhere else):
- *   portrait  — if the photo is shorter than its slot, size the image row to
- *               the photo, enlarge the header (.re-roomy) and let the refine
- *               box take the rest;
- *   landscape — if the photo is too wide to fill the height beside the
- *               panel, move the header across the top (.re-header-top);
- *               then make the panel as wide as the photo leaves room for,
- *               so it isn't flanked by side bands either.
+ * iPad results layout: one screen, with a frame that hugs the photo, so it
+ * isn't flanked by empty bands. The height the photo doesn't need goes to the
+ * versions under it and the refine box. The CSS says which way up the iPad is
+ * through --re-fit (unset everywhere else):
+ *   landscape — the panel is as wide as the photo leaves room for, the
+ *               versions take the height under it, and what's still left is
+ *               margin below both columns (--re-spare). On a big iPad the
+ *               panel ends with the photo (.re-roomy);
+ *   portrait  — the image row is the photo's height, and with enough to spare
+ *               the refine box spreads out (.re-roomy).
  */
+const RE_STRIP = { min: 72, max: 96 };    // the versions, with their labels
+const RE_PANEL = { min: 300, max: 420 };  // landscape: tools and refine box
+const RE_COLUMN_MIN = 440;                // landscape: the least those two need
+const RE_COLUMN_ROOMY = 540;              // ...and enough not to need the versions' height too
+
 function fitResultsPhoto() {
     const section = resultsSection;
     if (!section || section.classList.contains('hidden')) return;
@@ -434,14 +1235,20 @@ function fitResultsPhoto() {
     section.classList.add('re-fitting');
     try {
         fitResultsPhotoNow(section);
+        // Laid out before transitions are back, or the photo slides from the
+        // default size to the fitted one every time a version loads.
+        void section.offsetWidth;
     } finally {
         section.classList.remove('re-fitting');
     }
+    // The versions changed size: keep the one on screen in view.
+    const strip = document.getElementById('design-history-strip');
+    if (strip) revealActiveThumb(strip);
 }
 
 function fitResultsPhotoNow(section) {
-    for (const v of ['--re-image-row', '--re-composer-row', '--re-panel-w']) section.style.removeProperty(v);
-    section.classList.remove('re-header-top', 're-roomy');
+    for (const v of ['--re-image-row', '--re-composer-row', '--re-panel-w', '--re-strip-h', '--re-spare', '--re-tile-h']) section.style.removeProperty(v);
+    section.classList.remove('re-roomy');
     const mode = getComputedStyle(section).getPropertyValue('--re-fit').trim();
     if (!mode) return;
     // Fitted to the original photo, not the version on screen: every version
@@ -452,33 +1259,42 @@ function fitResultsPhotoNow(section) {
     if (!photo?.naturalWidth) return; // refits when it loads
     const ratio = photo.naturalWidth / photo.naturalHeight;
     const display = section.querySelector('.results-display');
-    let slot = display?.getBoundingClientRect();
+    const slot = display?.getBoundingClientRect();
     if (!slot?.width || !slot.height) return;
+    const clamp = (n, lo, hi) => Math.round(Math.min(hi, Math.max(lo, n)));
+    const set = (name, px) => section.style.setProperty(name, `${px}px`);
 
     if (mode === 'portrait') {
-        const photoHeight = Math.floor(slot.width / ratio);
-        if (photoHeight < slot.height - 8) {
-            // Spare height: a bigger header, if the photo still fits with it.
+        const photoHeight = Math.round(slot.width / ratio);
+        const spare = slot.height - photoHeight;
+        // A tall photo takes everything the compact controls leave.
+        if (spare < 0) return;
+        set('--re-image-row', photoHeight);
+        if (spare > 56) {
+            // The refine box spreads out (~40px more), and the versions grow
+            // with part of the rest. Capped: past that it's an empty box.
             section.classList.add('re-roomy');
-            slot = display.getBoundingClientRect();
-            if (photoHeight > slot.height) {
-                section.classList.remove('re-roomy');
-                return;
-            }
-            section.style.setProperty('--re-image-row', `${photoHeight}px`);
-            section.style.setProperty('--re-composer-row', 'minmax(auto, 1fr)');
+            section.style.setProperty('--re-composer-row', 'minmax(auto, 20rem)');
+            set('--re-strip-h', clamp(RE_STRIP.min + (spare - 56) * 0.25, RE_STRIP.min, RE_STRIP.max));
+        } else {
+            // A little over: the versions take it, then the tools.
+            const strip = clamp(RE_STRIP.min + spare, RE_STRIP.min, RE_STRIP.max);
+            set('--re-strip-h', strip);
+            set('--re-tile-h', Math.floor(60 + RE_STRIP.min + spare - strip));
         }
     } else if (mode === 'landscape') {
-        // Too wide to fill the height beside the panel: the header goes across
-        // the top, taking height that would only have been bands.
-        if (slot.width / ratio < slot.height - 8) {
-            section.classList.add('re-header-top');
-            slot = display.getBoundingClientRect();
-        }
-        const gap = parseFloat(getComputedStyle(section).columnGap) || 0;
-        const photoWidth = slot.height * ratio;
-        const panel = Math.round(Math.min(440, Math.max(320, section.clientWidth - gap - photoWidth)));
-        section.style.setProperty('--re-panel-w', `${panel}px`);
+        const style = getComputedStyle(section);
+        const gap = parseFloat(style.rowGap) || 0;
+        const width = section.clientWidth - (parseFloat(style.columnGap) || 0);
+        // The left column: the photo, a gap, the versions.
+        const column = slot.height + gap + RE_STRIP.min;
+        const panel = clamp(width - slot.height * ratio, RE_PANEL.min, RE_PANEL.max);
+        const photoHeight = Math.min(slot.height, Math.round((width - panel) / ratio));
+        const strip = clamp(column - gap - photoHeight, RE_STRIP.min, RE_STRIP.max);
+        set('--re-panel-w', panel);
+        set('--re-strip-h', strip);
+        section.classList.toggle('re-roomy', photoHeight >= RE_COLUMN_ROOMY);
+        set('--re-spare', Math.max(0, Math.floor(Math.min(column - gap - photoHeight - strip, column - RE_COLUMN_MIN))));
     }
 }
 
@@ -634,6 +1450,8 @@ async function finishResult(design, imageUrl) {
 async function applyRegion(design, imageUrl) {
     const r = design?.region;
     if (!r || !imageUrl) return imageUrl;
+    // A paint changed only the selection, at full size: nothing to put back.
+    if (r.mode === 'paint') return imageUrl;
     // A shop piece's keep has no exact mask (its box holds wall and floor
     // too): the model, told what to keep by name, keeps it.
     if (r.mode === 'keep') return r.composite ? compositeMaskedResult(r.source, imageUrl, r.composite) : imageUrl;
@@ -937,6 +1755,7 @@ function trackGenerationFailed(kind, error) {
 }
 
 let selectedHistoryId = null; // explicit user pick; null = use the latest entry
+let compareWithId = null; // the version on the slider's before side; null = the original photo
 let historyExpanded = false; // "+N more" opened in the versions grid
 let upscalingId = null; // the version being upscaled, while it runs
 let selectedRoomItems = new Set(); // Track selected room items
@@ -963,6 +1782,8 @@ let isRoomActuallyEmpty = true; // Track if the uploaded room is actually empty
 const fengShuiAnalysisCache = new Map();
 // Active analysis shown in the modal (for apply action).
 let currentFengShuiContext = null;
+/** The report being asked for, so a late answer doesn't replace a newer one. */
+let currentFengShuiRequest = null;
 
 // Confirm dialog state
 let confirmResolve = null;
@@ -1081,6 +1902,8 @@ const OPENAI_IMAGE_EDIT_URL = `${PROXY_SERVER_URL}/openai/image-edit`;
 const FENG_SHUI_API_URL = `${PROXY_SERVER_URL}/api/feng-shui`;
 const IDENTIFY_REGION_URL = `${PROXY_SERVER_URL}/api/identify-region`;
 const SHOP_PIECES_URL = `${PROXY_SERVER_URL}/api/shop/pieces`;
+const STRUCTURE_CHECK_URL = `${PROXY_SERVER_URL}/api/structure-check`;
+const SEGMENT_URL = `${PROXY_SERVER_URL}/api/segment`;
 const REPLICATE_MODEL_VERSION = 'stability-ai/stable-diffusion-3.5-large'; // Example version, check replicate for latest/best
 
 function setHeaderActionsEnabled(enabled) {
@@ -1190,6 +2013,8 @@ async function initializeApp() {
                     await fetchSavedLayout();
                     await fetchUserTokens();
                     await fetchUserSubscription();
+                    // Signed in with the editor open: tap to select works now.
+                    if (maskEditor && !maskEditor.hasSegments() && maskEditor.outlines !== 'loading') attachSegments(maskEditor);
                 } else {
                     savedLayoutState = null;
                     savedLayoutId = null;
@@ -2331,6 +3156,7 @@ async function autoSaveGeneratedDesign(imageUrl, {
             body: JSON.stringify({ imageUrl, prompt, model, sourceType, metadata }),
         });
         // 409: not kept (an account over its limit). The library explains it.
+        designSaveRefused = res.status === 409;
         if (!res.ok) {
             if (res.status !== 409) console.warn('autoSaveGeneratedDesign failed:', res.status);
             return null;
@@ -2343,7 +3169,14 @@ async function autoSaveGeneratedDesign(imageUrl, {
     }
 }
 
-async function onGenerationSuccess(imageUrl, saveMeta = {}) {
+/**
+ * @param {string} imageUrl
+ * @param {object} saveMeta  saved with the design
+ * @param {{ structureCheck?: { source: string, instruction: string }|null }} [extras]
+ *   structureCheck: compare the new version with the image it started from
+ *   (src/roomStructure.js); not saved, so the source image isn't uploaded
+ */
+async function onGenerationSuccess(imageUrl, saveMeta = {}, { structureCheck = null } = {}) {
     track('generation_succeeded', {
         model: saveMeta.model,
         source_type: saveMeta.sourceType || 'room-design',
@@ -2358,7 +3191,11 @@ async function onGenerationSuccess(imageUrl, saveMeta = {}) {
         sourceType: saveMeta.sourceType || 'room-design',
         metadata: saveMeta.metadata && typeof saveMeta.metadata === 'object' ? saveMeta.metadata : {},
         variation: saveMeta.variation || null,
+        // A paint moved no furniture: it has the pieces of the version it was painted on.
+        ...(Array.isArray(saveMeta.pieces) ? { pieces: saveMeta.pieces } : {}),
     });
+    // In the background: the picture is already on screen.
+    if (entry && structureCheck) requestStructureCheck(entry, structureCheck);
     // Saved to the library, then to its room (src/rooms.js). Signed out, it
     // waits: signing in saves it then (syncRoom).
     if (currentUser) await saveVersionToAccount(entry, () => autoSaveGeneratedDesign(imageUrl, saveMeta));
@@ -2373,6 +3210,7 @@ async function onGenerationSuccess(imageUrl, saveMeta = {}) {
 /** The library's first page: designs plus how many the account keeps. */
 async function fetchSavedDesignsPage(bustCache = false) {
     if (!currentSession?.access_token) return { designs: [], total: 0, limit: 0, subscriber: false };
+    await roomRename; // so the list has the name just typed
     const url = `${PROXY_SERVER_URL}/api/designs?limit=100` + (bustCache ? `&_=${Date.now()}` : '');
     const res = await fetch(url, { headers: { Authorization: `Bearer ${currentSession.access_token}` } });
     if (!res.ok) throw new Error(`designs ${res.status}`);
@@ -2414,6 +3252,11 @@ function formatDesignTitle(design) {
     const style = design?.metadata?.style;
     if (typeof style === 'string' && style.trim()) return style.trim();
     return formatDesignSourceLabel(design?.sourceType);
+}
+
+/** What the library calls a design: its room's name, or else its style. */
+function designName(design) {
+    return design?.roomName || formatDesignTitle(design);
 }
 
 function formatDesignDate(iso) {
@@ -2537,6 +3380,7 @@ function isLibraryOpen() {
 function libraryItemText(tab, item) {
     if (tab === 'designs') {
         return [
+            item.roomName,
             formatDesignTitle(item),
             item.prompt,
             formatDesignSourceLabel(item.sourceType),
@@ -2692,7 +3536,7 @@ function renderLibrary() {
     });
 
     grid.innerHTML = '';
-    grid.classList.toggle('library-grid--list', tab !== 'designs');
+    grid.dataset.tab = tab;
     status?.classList.add('hidden');
     searchWrap?.classList.add('hidden');
     empty.classList.add('hidden');
@@ -2708,7 +3552,7 @@ function renderLibrary() {
         grid.setAttribute('aria-busy', 'true');
         for (let i = 0; i < LIBRARY_SKELETON_COUNT; i++) {
             const sk = document.createElement('div');
-            sk.className = `library-card library-card--skeleton${tab !== 'designs' ? ' library-card--row' : ''}`;
+            sk.className = 'library-card library-card--skeleton';
             sk.setAttribute('aria-hidden', 'true');
             sk.innerHTML = '<span class="library-card-thumb"></span><span class="library-skeleton-line"></span><span class="library-skeleton-line library-skeleton-line--short"></span>';
             grid.appendChild(sk);
@@ -2815,7 +3659,9 @@ function designCard(design) {
     card.type = 'button';
     card.className = 'library-card';
     card.dataset.designId = design.id;
-    card.setAttribute('aria-label', `${formatDesignTitle(design)}, ${formatLayoutDate(design.createdAt)}. View details`);
+    // Versions of one room share its name, so the style tells them apart.
+    const meta = design.roomName ? design.metadata?.styleName : null;
+    card.setAttribute('aria-label', `${[designName(design), meta, formatLayoutDate(design.createdAt)].filter(Boolean).join(', ')}. View details`);
     const thumb = document.createElement('span');
     thumb.className = 'library-card-thumb';
     const img = document.createElement('img');
@@ -2828,11 +3674,11 @@ function designCard(design) {
     thumb.appendChild(img);
     const title = document.createElement('span');
     title.className = 'library-card-title';
-    title.textContent = formatDesignTitle(design);
-    const meta = document.createElement('span');
-    meta.className = 'library-card-meta';
-    meta.textContent = formatLayoutDate(design.createdAt);
-    card.append(thumb, title, meta);
+    title.textContent = designName(design);
+    const metaLine = document.createElement('span');
+    metaLine.className = 'library-card-meta';
+    metaLine.textContent = [meta, formatLayoutDate(design.createdAt)].filter(Boolean).join(' · ');
+    card.append(thumb, title, metaLine);
     card.addEventListener('click', () => openSavedDesignPreview(design));
     return card;
 }
@@ -2840,7 +3686,7 @@ function designCard(design) {
 /** A floor plan or build: open on the main part, delete on the side. */
 function itemCard({ name, updatedAt, meta: metaText = null, thumbSrc, icon, openLabel, onOpen, onDelete }) {
     const card = document.createElement('div');
-    card.className = 'library-card library-card--row';
+    card.className = 'library-card';
     const main = document.createElement('button');
     main.type = 'button';
     main.className = 'library-card-main';
@@ -3015,7 +3861,8 @@ function openSavedDesignPreview(design) {
     if (!panel || !img) return;
 
     img.src = design.imageUrl || '';
-    img.alt = formatDesignTitle(design);
+    img.alt = designName(design);
+    document.getElementById('my-designs-preview-name').textContent = designName(design);
     renderDesignPreviewDetails(design);
     panel.dataset.designId = design.id;
     panel.classList.remove('hidden');
@@ -3024,7 +3871,7 @@ function openSavedDesignPreview(design) {
     document.getElementById('my-designs-preview-close')?.focus();
 
     if (openBtn) {
-        openBtn.onclick = () => loadSavedDesignIntoResults(design);
+        openBtn.onclick = () => openSavedDesign(design);
     }
     if (deleteBtn) {
         deleteBtn.onclick = () => deleteSavedDesignById(design.id);
@@ -3040,6 +3887,27 @@ function closeSavedDesignPreview() {
     const back = libraryState.previewFrom;
     libraryState.previewFrom = null;
     if (back && document.contains(back)) back.focus();
+}
+
+/**
+ * "Open in results" for one saved design: its room, with that version on
+ * screen. One with no room (made before rooms, or its room was deleted) opens
+ * alone, as its own starting photo: whatever photo was loaded isn't its room.
+ * Opening never saves anything (see syncRoom).
+ */
+async function openSavedDesign(design) {
+    if (!design?.imageUrl) return;
+    if (design.roomId && roomsAvailable()) {
+        const opened = await openRoom(design.roomId, { designId: design.id });
+        if (opened !== 'gone') return;
+    }
+    const picture = await toDurableImage(design.imageUrl);
+    currentUploadedImage = typeof picture === 'string' && picture.startsWith('data:') ? picture : null;
+    clearFengShuiCache();
+    if (roomPreview) roomPreview.src = currentUploadedImage || '';
+    isRoomActuallyEmpty = design.metadata?.roomType === 'empty';
+    applyDetectedRoomType();
+    await loadSavedDesignIntoResults(design);
 }
 
 async function loadSavedDesignIntoResults(design) {
@@ -3063,6 +3931,8 @@ async function loadSavedDesignIntoResults(design) {
         model: design.model || null,
         sourceType: design.sourceType || 'room-design',
         metadata: design.metadata && typeof design.metadata === 'object' ? design.metadata : {},
+        // Already in the library: never saved to it again.
+        ...(design.id ? { designId: design.id, fromLibrary: true } : {}),
     });
 
     const savedDesign = {
@@ -3725,7 +4595,10 @@ function showConfirmDialog(message, title = 'Confirm', confirmLabel = 'OK', canc
     }
     if (confirmModalTitle) confirmModalTitle.textContent = title;
     confirmModalMessage.textContent = message;
-    if (confirmModalConfirmBtn) confirmModalConfirmBtn.textContent = confirmLabel;
+    if (confirmModalConfirmBtn) {
+        confirmModalConfirmBtn.textContent = confirmLabel;
+        confirmModalConfirmBtn.classList.toggle('is-danger', /^(delete|remove)\b/i.test(confirmLabel));
+    }
     if (confirmModalCancelBtn) confirmModalCancelBtn.textContent = cancelLabel;
     confirmModal.classList.add('show');
     confirmModal.style.opacity = '1';
@@ -3797,7 +4670,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     initMaskControls();
     setupProtectedHeaderActions();
     initFeedbackWidget();
-    await initializeApp();
+    // Who's signed in comes from the server, which can be slow to answer. Ask
+    // now, and set up the page meanwhile: choosing a photo needs no account.
+    const signInKnown = initializeApp();
+    holdUntilStarted();
 
     // Populate design style grids on load
     initStyleAndPaletteControls();
@@ -3826,6 +4702,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         if (e.target instanceof HTMLImageElement && e.target.classList.contains('generated-image')) updateUpscaleButton();
     }, true);
     if (saveDesignBtn) saveDesignBtn.addEventListener('click', saveCurrentDesign);
+    document.getElementById('save-status-retry')?.addEventListener('click', retrySave);
     document.getElementById('share-design-btn')?.addEventListener('click', shareCurrentDesign);
     document.getElementById('sheet-design-btn')?.addEventListener('click', downloadDesignSheet);
     initShareDialog({
@@ -3852,7 +4729,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         resultsFengShuiBtn.addEventListener('click', () => {
             const target = getFengShuiAnalysisTarget();
             if (!target) return;
-            startRoomFengShuiAnalysis(target.src, { label: target.label });
+            startRoomFengShuiAnalysis(target.src, { label: target.label, entry: target.entry });
         });
     }
     if (wizardQuickEditBtn) {
@@ -3903,6 +4780,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     if (roomFengShuiCloseBtn) roomFengShuiCloseBtn.addEventListener('click', hideRoomFengShuiModal);
     if (fengShuiApplyBtn) fengShuiApplyBtn.addEventListener('click', applyFengShuiFromAnalysis);
+    // Each suggestion's own Apply.
+    roomFengShuiBody?.addEventListener('click', (e) => {
+        const btn = e.target.closest?.('.fsr-apply');
+        if (btn) applyFengShuiSuggestion(btn.dataset.id);
+    });
     if (fengShuiContinueWizardBtn) {
         fengShuiContinueWizardBtn.addEventListener('click', hideRoomFengShuiModal);
     }
@@ -4046,6 +4928,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     initShopLook();
     if (userMenuBtn && userDropdown) {
         userMenuBtn.addEventListener('click', () => userDropdown.classList.toggle('hidden'));
+        // Privacy and Terms open in a new tab; close the menu left behind here.
+        userDropdown.querySelectorAll('a.dropdown-item').forEach((link) => {
+            link.addEventListener('click', () => userDropdown.classList.add('hidden'));
+        });
     }
     document.addEventListener('click', (e) => {
         if (userMenu && !userMenu.contains(e.target)) {
@@ -4072,9 +4958,63 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     initPhotoDrop();
 
-    // Initialize the app UI (feather icons)
     initializeAppUI();
+    takeEarlyPhoto();
+
+    await signInKnown;
+    finishStarting();
 });
+
+// ── While the app is starting ────────────────────────────────────────────────
+// Everything on the page works before the server has said who's signed in,
+// except what depends on it. Pressing one of those shows it's busy, and it
+// runs when the answer is in.
+
+/** The control pressed while starting: { el, label, text }. */
+let heldControl = null;
+
+const NEEDS_SIGN_IN_KNOWN = '#generate-btn, #wizard-quick-edit-btn, #wizard-feng-shui-btn, .model-pref-toggle';
+
+function holdControl(e) {
+    const el = e.target.closest?.(NEEDS_SIGN_IN_KNOWN);
+    if (!el) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (heldControl?.el === el) return;
+    dropHeldControl(); // the last one pressed is the one they want
+    const label = el.matches('button') ? el.querySelector('span') : null;
+    heldControl = { el, label, text: label?.textContent };
+    if (label) label.textContent = 'Getting ready…';
+    el.setAttribute('aria-busy', 'true');
+}
+
+function holdUntilStarted() {
+    document.addEventListener('click', holdControl, true);
+}
+
+/** Forget what was pressed while starting. @returns {HTMLElement|null} it */
+function dropHeldControl() {
+    if (!heldControl) return null;
+    const { el, label, text } = heldControl;
+    heldControl = null;
+    if (label) label.textContent = text;
+    el.removeAttribute('aria-busy');
+    return el;
+}
+
+/** Sign-in is known: open what the address asks for, and run what was pressed. */
+function finishStarting() {
+    appStarted = true;
+    syncDefaultModelToggles();
+    // Already past the home page with a photo: the address catches up.
+    if (wizardContainer && !wizardContainer.classList.contains('hidden')) syncUrl('design');
+    startRouter(applyRoute);
+    openAuthFromUrl();
+    restoreRedesignSession().finally(markSessionRestored);
+    document.removeEventListener('click', holdControl, true);
+    const held = dropHeldControl();
+    if (held?.offsetParent) held.click();
+}
 
 // Functions
 function initializeAppUI() {
@@ -4082,11 +5022,20 @@ function initializeAppUI() {
     initSheets();
     initWaitState();
     initCompare();
+    initComparePicker();
+    initLighting();
     initShell();
-    startRouter(applyRoute);
-    openAuthFromUrl();
     initRefinement();
-    restoreRedesignSession().finally(markSessionRestored);
+    initStructureFlag();
+}
+
+/**
+ * A photo picked before this script had loaded: the upload button works as soon
+ * as the page shows. The file is still in its box, so use it now.
+ */
+function takeEarlyPhoto() {
+    const input = [roomUpload, roomCapture].find((el) => el?.files?.length);
+    if (input) handleImageUpload({ target: input });
 }
 
 // ── App shell: workspace switcher + mobile tab bar ───────────────────────────
@@ -4342,7 +5291,9 @@ function showWizard() {
     applyConfigureDefaults();
     updateConfigureSections();
     scrollPageToTop();
-    syncUrl('design');
+    // Not while starting: the address may still hold a sign-in to be read
+    // (finishStarting sets it).
+    if (appStarted) syncUrl('design');
 }
 
 /** Hide the configure view, show the upload drop zone, and fully reset state. */
@@ -4586,6 +5537,7 @@ function resetRoomTypeSelection() {
 
 function goBackToUpload() {
     // The next photo starts on the redesign options.
+    dropHeldControl();
     exitQuickEdit();
     hideWizard();
     resetImageUpload();
@@ -4691,7 +5643,7 @@ function renderUseSavedGrid() {
             const card = document.createElement('button');
             card.type = 'button';
             card.className = 'use-saved-card';
-            card.setAttribute('aria-label', `Use ${formatDesignTitle(design)} as the starting photo`);
+            card.setAttribute('aria-label', `Use ${designName(design)} as the starting photo`);
 
             const img = document.createElement('img');
             img.className = 'use-saved-card-img';
@@ -4703,7 +5655,7 @@ function renderUseSavedGrid() {
 
             const label = document.createElement('span');
             label.className = 'use-saved-card-label';
-            label.textContent = formatDesignTitle(design);
+            label.textContent = designName(design);
 
             card.append(img, label);
             card.addEventListener('click', () => useSavedDesignAsSource(design));
@@ -4797,7 +5749,11 @@ async function acceptRoomPhoto(photo, source) {
     hideUploadProblem();
     hideResumeOffer();
     clearFengShuiCache();
+    dropHeldControl();
     currentUploadedImage = photo;
+    // Another photo is another room: the last one keeps its versions.
+    resetDesignHistory();
+    lastGeneratedImageUrl = null;
     if (roomPreview) roomPreview.src = currentUploadedImage;
     isRoomActuallyEmpty = await detectEmptyRoom(currentUploadedImage);
     track('photo_added', { source, room_empty: isRoomActuallyEmpty });
@@ -5979,39 +6935,10 @@ async function generateEmptyRoomWithTextToImage(prompt, negativePrompt) {
     throw lastError || new Error('All model attempts failed');
 }
 
-// Pick a gpt-image-1 output size that matches the input image's aspect ratio.
-// gpt-image-1 only supports 1024x1024, 1024x1536 (portrait), and 1536x1024 (landscape).
-// Using 'auto' lets the model pick — which often results in a square crop that zooms
-// into part of the source image. Matching aspect ratio keeps the full original framing.
-function pickGptImageSize(imageBase64) {
-    return new Promise((resolve) => {
-        try {
-            const img = new Image();
-            img.onload = () => {
-                const w = img.naturalWidth || 1;
-                const h = img.naturalHeight || 1;
-                const ratio = w / h;
-                // Square supported sizes have ratios: 1.0, 1.5 (landscape), 0.667 (portrait).
-                // Pick whichever is closest in log-space to the input ratio.
-                const candidates = [
-                    { size: '1024x1024', ratio: 1.0 },
-                    { size: '1536x1024', ratio: 1536 / 1024 },
-                    { size: '1024x1536', ratio: 1024 / 1536 }
-                ];
-                let best = candidates[0];
-                let bestDist = Math.abs(Math.log(ratio / best.ratio));
-                for (const c of candidates.slice(1)) {
-                    const d = Math.abs(Math.log(ratio / c.ratio));
-                    if (d < bestDist) { best = c; bestDist = d; }
-                }
-                resolve(best.size);
-            };
-            img.onerror = () => resolve('1024x1024');
-            img.src = imageBase64.startsWith('data:image') ? imageBase64 : `data:image/jpeg;base64,${imageBase64}`;
-        } catch (_) {
-            resolve('1024x1024');
-        }
-    });
+/** The premium model's output size for a photo: its own shape (src/editSize.js). */
+async function premiumOutputSize(dataUri) {
+    const img = await loadImage(dataUri).catch(() => null);
+    return editSize(img?.naturalWidth, img?.naturalHeight);
 }
 
 // Map free-form prompt text to proplabs/virtual-staging's `room` enum.
@@ -6254,7 +7181,7 @@ async function generateImageWithControlNet(imageBase64, prompt, negativePrompt, 
 }
 
 // Exposed so the floor plan editor can turn a rendered room blockout into a
-// photoreal eye-level interior. Uses the premium gpt-image-2 edit path: it
+// photoreal eye-level interior. Uses the premium OpenAI edit path: it
 // follows the blockout's room shape, camera and furniture placement while
 // producing a fully photorealistic result. Counts against the monthly quota.
 window.__decoraitGenerateRoomRender = async function (guideBase64, opts = {}) {
@@ -6358,6 +7285,11 @@ async function generateImageWithReplicate(imageBase64, prompt) {
 
 // Generate a single design image
 async function generateDesigns(options = {}) {
+    // A paint is on its way (its own run starts once the wait is over): one version at a time.
+    if (paintWait) {
+        showToastMessage('Your paint is still being made. Wait for it, or cancel it first.', 'info');
+        return;
+    }
     const fengShuiApply = options.fengShuiResult && options.imageSource;
     const quickEditApply = !!(options.quickEdit && options.imageSource);
     // "Remove it": the painted area goes to the eraser model.
@@ -6365,15 +7297,19 @@ async function generateDesigns(options = {}) {
     // it…) is another take of that edit on the same area — its mask went
     // with the old card, but the design kept the region.
     const priorRegionDesign = generatedDesigns?.[0];
-    const repeatRegion = !options.regionRemove && !fengShuiApply && !quickEditApply && !options.variationOf
+    const repeatRegion = !options.regionRemove && !options.regionPaint && !fengShuiApply && !quickEditApply && !options.variationOf
         && resultsSection && !resultsSection.classList.contains('hidden')
         && priorRegionDesign && !priorRegionDesign.loading && priorRegionDesign.region
+        // A paint is exact: doing it again would give the same picture.
+        && priorRegionDesign.region.mode !== 'paint'
         && !refinementInput?.value?.trim()
         ? priorRegionDesign.region
         : null;
     const repeatErase = repeatRegion?.mode === 'remove' ? repeatRegion : null;
     const regionRemoveApply = !!options.regionRemove || !!repeatErase;
-    const specialApply = fengShuiApply || quickEditApply || regionRemoveApply;
+    // "Paint color…": the chosen color on the selection, in the browser (src/paintColor.js).
+    const regionPaintApply = !!options.regionPaint;
+    const specialApply = fengShuiApply || quickEditApply || regionRemoveApply || regionPaintApply;
 
     // Signed in but unconfirmed → ask them to confirm. Signed OUT must fall
     // through to the gates below, which choose between the pre-signup run and
@@ -6386,7 +7322,7 @@ async function generateDesigns(options = {}) {
     }
 
     // An erase is one model on every tier, so it never spends a premium token.
-    const usePremium = regionRemoveApply
+    const usePremium = regionRemoveApply || regionPaintApply
         ? false
         : fengShuiApply
             ? !!options.usePremium
@@ -6398,19 +7334,22 @@ async function generateDesigns(options = {}) {
     // signed-in users — we gate on auth so anonymous traffic can't abuse it.
     // If a gate blocks us, remember the attempt so it resumes after sign-in
     // rather than stranding the user on a form.
-    setPendingGatedAction(() => generateDesigns(options));
-    if (usePremium) {
-        if (!hasTokensAvailable()) return;
-    } else {
-        if (!ensureLoggedIn()) return;
+    // A paint runs no model, so it needs no account and spends nothing.
+    if (!regionPaintApply) {
+        setPendingGatedAction(() => generateDesigns(options));
+        if (usePremium) {
+            if (!hasTokensAvailable()) return;
+        } else {
+            if (!ensureLoggedIn()) return;
+        }
+        setPendingGatedAction(null);
     }
-    setPendingGatedAction(null);
 
     // Captured before the request: if the gate let us through without an
     // account, this run is spending the device's one pre-signup generation.
-    const wasAnonymousRun = !currentUser;
+    const wasAnonymousRun = !currentUser && !regionPaintApply;
     trackGenerationStarted(
-        regionRemoveApply ? 'erase' : fengShuiApply ? 'feng-shui' : quickEditApply ? 'quick-edit' : 'redesign',
+        regionPaintApply ? 'paint' : regionRemoveApply ? 'erase' : fengShuiApply ? 'feng-shui' : quickEditApply ? 'quick-edit' : 'redesign',
         usePremium ? 'premium' : 'free',
     );
 
@@ -6426,12 +7365,14 @@ async function generateDesigns(options = {}) {
         ? null
         : options.regionRemove
             ? activeMask(options.regionRemove.scope)
-            : options.regionScope
+            : options.regionPaint
+                ? activeMask(options.regionPaint.scope)
+                : options.regionScope
                 ? activeMask(options.regionScope)
                 : null;
-    const strokeMask = regionEditor ? regionEditor.toStrokeMaskDataUrl() : null;
+    const strokeMask = regionEditor ? (options.regionPaint?.stroke || regionEditor.toStrokeMaskDataUrl()) : null;
     const region = repeatRegion || (strokeMask ? {
-        mode: options.regionRemove ? 'remove' : (options.regionMode === 'keep' ? 'keep' : 'change'),
+        mode: options.regionRemove ? 'remove' : options.regionPaint ? 'paint' : (options.regionMode === 'keep' ? 'keep' : 'change'),
         // What the user painted — the anchor for "which change to keep".
         stroke: strokeMask,
         // "Keep this": the feathered inverse used to restore the kept area.
@@ -6442,13 +7383,17 @@ async function generateDesigns(options = {}) {
             : null,
         // "Remove this": what the eraser model gets (white = erase).
         eraseMask: options.regionRemove ? regionEditor.toEraseMaskDataUrl() : null,
+        // "Paint": the color, by code; the stroke mask is the area.
+        paint: options.regionPaint ? { hex: options.regionPaint.hex, name: options.regionPaint.name } : null,
+        // The exact wall (src/paintOutline.js): painted on instead of the original.
+        exactWall: options.regionPaint?.exactWall || null,
         // The image the mask was painted on is the one to edit — not
         // whatever history entry happens to be selected.
         source: regionEditor.sourceSrc,
     } : null);
     // A shop piece is already named: no need to ask what the strokes are on.
     if (region && !repeatRegion && options.regionTarget) region.targetLookup = Promise.resolve(options.regionTarget);
-    if ((regionRemoveApply || options.regionScope) && !region) {
+    if ((regionRemoveApply || regionPaintApply || options.regionScope) && !region) {
         showToastMessage('Brush over the item you want to edit first.', 'info');
         return;
     }
@@ -6479,7 +7424,17 @@ async function generateDesigns(options = {}) {
     // the version, which may not be the photo on the Style tile now.
     let runReference = null;
 
-    if (regionRemoveApply) {
+    if (regionPaintApply) {
+        const { name, hex, what } = options.regionPaint;
+        basePrompt = '';
+        style = `Paint: ${name}`;
+        description = `Painting ${what || 'the area'} ${name}…`;
+        // Not sent to any model; it labels the version in history and My Designs.
+        fullPrompt = `Paint ${what || 'the selected area'} ${name}${name === hex ? '' : ` (${hex})`}`;
+        negativePrompt = '';
+        prompts = { shouldGenerate: true };
+        nanoRouteReason = 'paint';
+    } else if (regionRemoveApply) {
         basePrompt = '';
         style = 'Removed item';
         description = 'Removing what you painted…';
@@ -6736,11 +7691,14 @@ async function generateDesigns(options = {}) {
             // Only genuine instruction edits are stored as 'quick-edit'. A full
             // wizard run is still a room design even when it routes to Nano
             // Banana for fidelity, so My Designs keeps labelling it correctly.
-            : (['quick-edit', 'refinement', 'erase'].includes(nanoRouteReason)
+            : (['quick-edit', 'refinement', 'erase', 'paint'].includes(nanoRouteReason)
                 ? 'quick-edit'
                 : 'room-design');
 
-        if (nanoRouteReason === 'erase') {
+        if (nanoRouteReason === 'paint') {
+            imageUrl = await paintRegion(region);
+            modelUsed = 'paint';
+        } else if (nanoRouteReason === 'erase') {
             // Mask-based eraser on every tier — no prompt to misread.
             imageUrl = await generateEraseWithBria(region);
             modelUsed = 'bria-eraser';
@@ -6748,6 +7706,7 @@ async function generateDesigns(options = {}) {
             // Premium path — counts against quota. Endpoint reserves a slot.
             const premiumResult = await callPremiumImageEdit(regionEdit?.image || modelInputImage, fullPrompt, {
                 referenceImage: runReference,
+                keepChanges: options.keepChanges || [],
                 sourceType: designSourceType,
                 metadata: { style, roomType: currentRoomType, masked: !!region, ...shopMetadata() },
                 // A masked run is composited client-side, so the server's
@@ -6765,7 +7724,9 @@ async function generateDesigns(options = {}) {
             // Free to the user; never counts against quota.
             const nanoResult = await generateQuickEditWithNanoBanana(regionEdit?.image || modelInputImage, nanoEditPrompt, {
                 referenceImage: runReference,
+                keepChanges: options.keepChanges || [],
                 skipSave: !!region,
+                composited: !!region,
                 regionPrompt: regionEdit?.prompt,
             });
             imageUrl = nanoResult.imageUrl;
@@ -6805,17 +7766,33 @@ async function generateDesigns(options = {}) {
         // Remember this image for subsequent regenerations
         if (imageUrl) {
             lastGeneratedImageUrl = imageUrl;
+            // A paint is the version it was painted on, plus the paint: it
+            // keeps that version's style, colors and pieces, and adds its
+            // paint to any it had (the walls navy, then the ceiling white).
+            const paintedOn = region?.paint ? designHistory.find((h) => !h.isOriginal && h.imageUrl === region.source) : null;
+            const ownMetadata = { style, roomType: currentRoomType, ...shopMetadata() };
+            const metadata = region?.paint
+                ? { ...(paintedOn?.meta?.metadata || ownMetadata), paints: addPaint(paintedOn?.meta?.metadata?.paints, region.paint) }
+                : ownMetadata;
             await onGenerationSuccess(imageUrl, {
                 prompt: fullPrompt,
                 model: modelUsed,
                 sourceType: designSourceType,
-                metadata: { style, roomType: currentRoomType, ...shopMetadata() },
+                metadata,
                 savedDesignId,
+                pieces: paintedOn?.meta?.pieces,
                 // Whole-image runs only: a region edit's mask isn't kept, and
                 // feng shui's prompt comes from its analysis.
                 variation: region || specialApply
                     ? null
                     : variationMeta({ base: runBase, route: nanoRouteReason, negativePrompt, reference: runReference }),
+            }, {
+                // The instruction models can move walls and windows; the
+                // staging model keeps the room, and an area edit only changes
+                // the painted area.
+                structureCheck: !region && (modelUsed === 'nano-banana' || modelUsed === 'openai')
+                    ? { source: sourceImage, instruction: nanoEditPrompt || fullPrompt }
+                    : null,
             });
         }
 
@@ -7040,6 +8017,27 @@ async function retryImageGeneration() {
 
     // Retry the generation
     try {
+        // A paint retries as a paint.
+        if (design.route === 'paint' && design.region?.paint) {
+            const painted = await finishResult(design, await paintRegion(design.region));
+            design.imageUrl = painted;
+            design.loading = false;
+            design.needsRetry = false;
+            design.modelUsed = 'paint';
+            design.sourceImage = design.region.source;
+            if (painted) {
+                lastGeneratedImageUrl = painted;
+                await onGenerationSuccess(painted, {
+                    prompt: design.prompt,
+                    model: 'paint',
+                    sourceType: 'quick-edit',
+                    metadata: { roomType: currentRoomType, paints: [design.region.paint], ...shopMetadata() },
+                });
+            }
+            updateDesignCard(design, 0);
+            return;
+        }
+
         // An erase retries as an erase: same photo, same mask, same model.
         if (design.route === 'erase' && design.region?.eraseMask) {
             const erased = await finishResult(design, await generateEraseWithBria(design.region));
@@ -7131,6 +8129,7 @@ async function retryImageGeneration() {
             const nanoResult = await generateQuickEditWithNanoBanana(retryEdit?.image || retryInput, retryNanoPrompt, {
                 referenceImage: design.referencePhoto || referencePhoto,
                 skipSave: !!design.region,
+                composited: !!design.region,
                 regionPrompt: retryEdit?.prompt,
             });
             imageUrl = nanoResult.imageUrl;
@@ -7353,7 +8352,8 @@ function syncDefaultModelToggles() {
         row.classList.remove('hidden');
         // Rebuild the upsell message on every sync (avoids stale event listeners).
         row.querySelector('.model-pref-upsell')?.remove();
-        if (!canUsePremium) {
+        // Not before it's known who's signed in: finishStarting asks again.
+        if (!canUsePremium && appStarted) {
             const upsell = document.createElement('p');
             upsell.className = 'model-pref-upsell';
             if (!currentUser) {
@@ -7416,18 +8416,19 @@ async function toDataUri(source) {
 // counts against the user's monthly quota.
 async function callPremiumImageEdit(sourceImage, prompt, saveOptions = {}) {
     const imageInput = await toDataUri(sourceImage);
-    const outputSize = await pickGptImageSize(imageInput);
+    const outputSize = await premiumOutputSize(imageInput);
     const sourceType = saveOptions.sourceType || 'room-design';
-    const skipPromptFraming = sourceType === 'quick-edit' || sourceType === 'feng-shui';
     const skipSave = !!saveOptions.skipSave;
     // A "change this" region run brings its own prompt wrapper (explaining
     // the marker, or naming the target to remove), which also asks for the
-    // same framing so the composite lines up.
+    // same framing so the composite lines up. The floor plan's blockout
+    // render keeps its framing; every other run keeps the room
+    // (src/roomStructure.js), and a Try again names what to restore.
     const apiPrompt = saveOptions.regionPrompt
         ? saveOptions.regionPrompt(prompt)
-        : skipPromptFraming
-        ? prompt
-        : `${prompt} Keep the exact same camera framing, field of view, zoom level, and composition as the input image — do not crop, zoom in, or recompose. The output must show the entire original scene with no parts of the room cut off.`;
+        : sourceType === 'room3d'
+        ? `${prompt} Keep the exact same camera framing, field of view, zoom level, and composition as the input image — do not crop, zoom in, or recompose. The output must show the entire original scene with no parts of the room cut off.`
+        : withRoomKept(prompt, saveOptions.keepChanges || []);
 
     // gpt-image-1 high-quality edits take 30–90s — never retry, each
     // retry would be a duplicate billable call.
@@ -7814,9 +8815,11 @@ function displayDesigns(designs) {
 /** Reset history when starting a fresh upload. */
 function resetDesignHistory() {
     // A new photo, or a saved design opened on its own: not the room it was.
+    roomSyncFailed = false;
     setCurrentRoom(null);
     designHistory = [];
     selectedHistoryId = null;
+    compareWithId = null;
     historyExpanded = false;
     renderDesignHistory();
 }
@@ -8000,13 +9003,71 @@ function hideResumeOffer() {
 // listed in the library, and opened again on any device.
 
 const ROOMS_URL = `${PROXY_SERVER_URL}/api/rooms`;
-/** The room on screen: { id, name, auto } (auto: the app chose the name). Null until made. */
+/** The room on screen: { id, name, auto, nameUnsaved } (auto: the app chose the name). Null until made. */
 let currentRoom = null;
+/** The last rename being saved, so the library waits for it. Never rejects. */
+let roomRename = Promise.resolve();
 /** History entry id → the save of its design, so each version is saved once. */
 const versionSaves = new Map();
 let roomSyncTimer = null;
 let roomSyncChain = Promise.resolve();
 let roomLimitSaid = false;
+/** Saves of versions, rooms and names on their way, for the note by the name. */
+let savesInFlight = 0;
+let roomSyncFailed = false;
+/** The account's last design was turned away (409), rather than lost on the way. */
+let designSaveRefused = false;
+
+/** Count a save while it runs, so the note by the name follows it. */
+async function trackSave(work) {
+    savesInFlight += 1;
+    renderSaveStatus();
+    try {
+        return await work();
+    } finally {
+        savesInFlight -= 1;
+        renderSaveStatus();
+    }
+}
+
+/** "Saving…", "Saved" or "Not saved" beside the room's name. */
+function renderSaveStatus() {
+    const box = document.getElementById('save-status');
+    const text = document.getElementById('save-status-text');
+    const retry = document.getElementById('save-status-retry');
+    if (!box || !text || !retry) return;
+    const state = saveState({
+        signedIn: !!currentUser,
+        history: designHistory,
+        busy: savesInFlight > 0 || roomSyncTimer !== null,
+        settling: !!currentRoom?.nameUnsaved || (roomsAvailable() && !currentRoom),
+        failed: roomSyncFailed || !!currentRoom?.nameUnsaved,
+    });
+    box.hidden = !state;
+    if (state) box.dataset.state = state;
+    const words = { saving: 'Saving…', saved: 'Saved', failed: 'Not saved' }[state] || '';
+    // Only when it changes, so it's read out once.
+    if (text.textContent !== words) text.textContent = words;
+    box.title = state === 'saved' ? 'Kept in your library. Changes save on their own.' : '';
+    retry.hidden = state !== 'failed';
+}
+
+/** "Try again" beside "Not saved". */
+async function retrySave() {
+    // Saves that failed are remembered as done (saveVersionToAccount): let them run again.
+    for (const entry of designHistory) if (!entry.meta?.designId) versionSaves.delete(entry.id);
+    roomSyncFailed = false;
+    // The button goes while it saves; the name keeps the keyboard's place.
+    document.getElementById('room-title')?.focus();
+    track('save_retried', {});
+    await trackSave(saveUnsavedVersions);
+    if (designHistory.some((h) => !h.isOriginal && !h.meta?.designId)) {
+        showToastMessage(designSaveRefused
+            ? 'This design wasn’t kept. Your library may be over its limit: delete some designs, then try again.'
+            : 'This design still wasn’t saved. Check your connection and try again.', 'error');
+    }
+    scheduleRoomSync();
+}
 
 function roomsAvailable() {
     return !!(currentUser && currentSession?.access_token && appConfig?.roomsEnabled);
@@ -8024,8 +9085,9 @@ function roomFetch(path = '', method = 'GET', body = undefined) {
 }
 
 function setCurrentRoom(room) {
-    currentRoom = room ? { id: room.id, name: room.name, auto: !!room.auto, guessed: !!room.guessed } : null;
+    currentRoom = room ? { id: room.id, name: room.name, auto: !!room.auto, guessed: !!room.guessed, nameUnsaved: !!room.nameUnsaved } : null;
     renderRoomTitle();
+    renderSaveStatus();
 }
 
 /** Save a version's design to the library once, remembering its id on the version. */
@@ -8033,11 +9095,11 @@ function saveVersionToAccount(entry, save) {
     if (!entry || entry.isOriginal) return Promise.resolve(null);
     if (entry.meta?.designId) return Promise.resolve(entry.meta.designId);
     if (!versionSaves.has(entry.id)) {
-        versionSaves.set(entry.id, (async () => {
+        versionSaves.set(entry.id, trackSave(async () => {
             const id = await save();
             if (id) entry.meta = { ...(entry.meta || {}), designId: id };
             return id;
-        })());
+        }));
     }
     return versionSaves.get(entry.id);
 }
@@ -8046,8 +9108,28 @@ function scheduleRoomSync() {
     if (!roomsAvailable()) return;
     clearTimeout(roomSyncTimer);
     roomSyncTimer = setTimeout(() => {
-        roomSyncChain = roomSyncChain.then(syncRoom).catch((err) => console.warn('[rooms] sync failed:', err));
+        roomSyncTimer = null;
+        roomSyncChain = roomSyncChain.then(() => trackSave(async () => {
+            try {
+                await syncRoom();
+                roomSyncFailed = false;
+            } catch (err) {
+                // At the room limit the versions are still kept, in Designs.
+                roomSyncFailed = err?.code !== 'ROOM_LIMIT';
+                console.warn('[rooms] sync failed:', err);
+            }
+        }));
     }, 400);
+    renderSaveStatus();
+}
+
+/** Save the versions on screen that the library doesn't have yet. */
+async function saveUnsavedVersions() {
+    for (const entry of designHistory) {
+        if (entry.isOriginal || entry.meta?.designId) continue;
+        const image = durableImageCache.get(entry.imageUrl) || await toDurableImage(entry.imageUrl);
+        await saveVersionToAccount(entry, () => autoSaveGeneratedDesign(image, entry.meta || {}));
+    }
 }
 
 /**
@@ -8058,32 +9140,39 @@ function scheduleRoomSync() {
 async function syncRoom() {
     if (!roomsAvailable() || !currentUploadedImage) return;
     const photo = currentUploadedImage;
-    for (const entry of designHistory) {
-        if (entry.isOriginal || entry.meta?.designId) continue;
-        const image = durableImageCache.get(entry.imageUrl) || await toDurableImage(entry.imageUrl);
-        await saveVersionToAccount(entry, () => autoSaveGeneratedDesign(image, entry.meta || {}));
-    }
+    await saveUnsavedVersions();
     if (currentUploadedImage !== photo) return;
     const versions = roomVersions(designHistory);
     if (!versions.length) return;
+    // A design opened from the library and only looked at isn't a new room.
+    if (!currentRoom && designHistory.every((h) => h.isOriginal || h.meta?.fromLibrary)) return;
     const firstPieces = designHistory.find((h) => !h.isOriginal && h.meta?.pieces?.length)?.meta?.pieces || null;
 
     if (currentRoom) {
         const room = currentRoom;
         // A name the app chose from the date gives way to one the pieces suggest.
         const better = room.auto && !room.guessed ? suggestRoomName({ pieces: firstPieces }) : null;
-        const resp = await roomFetch(`/${room.id}`, 'PATCH', { versions, ...(better?.guessed ? { name: better.name } : {}) });
+        const resp = await roomFetch(`/${room.id}`, 'PATCH', {
+            versions,
+            ...(better?.guessed ? { name: better.name, autoName: true } : {}),
+            // A name they typed that didn't reach the server goes again.
+            ...(room.nameUnsaved ? { name: room.name } : {}),
+        });
         if (resp.status === 404) {
             // Deleted, or another account's: start a new one.
             if (currentRoom?.id === room.id) setCurrentRoom(null);
             return syncRoom();
         }
         if (!resp.ok) throw new Error(`PATCH ${resp.status}`);
+        if (room.nameUnsaved) roomNameSaved(room);
         if (better?.guessed && currentRoom?.id === room.id && currentRoom.auto) {
-            setCurrentRoom({ ...currentRoom, name: better.name, guessed: true });
+            // The server numbers it if another room has that name.
+            const saved = await resp.json().catch(() => ({}));
+            if (currentRoom?.id === room.id && currentRoom.auto) setCurrentRoom({ ...currentRoom, name: saved.name || better.name, guessed: true });
             persistRedesignSession();
         }
         libraryState.items.rooms = null;
+        libraryState.items.designs = null;
         return;
     }
 
@@ -8097,14 +9186,24 @@ async function syncRoom() {
             roomLimitSaid = true;
             showToastMessage(data.error, 'info');
         }
-        throw new Error(`POST ${resp.status}`);
+        throw Object.assign(new Error(`POST ${resp.status}`), { code: data.code });
     }
     const made = await resp.json();
     if (currentUploadedImage !== photo) return;
-    setCurrentRoom({ id: made.id, name: made.name, auto: true, guessed });
+    // `existing`: these designs already had a room, whose name may be their own.
+    setCurrentRoom({ id: made.id, name: made.name, auto: !made.existing, guessed });
     libraryState.items.rooms = null;
+    libraryState.items.designs = null;
     persistRedesignSession();
     track('room_created', { versions: versions.length, named_from_pieces: guessed });
+}
+
+/** The server has this name now (unless it was changed again meanwhile). */
+function roomNameSaved({ id, name }) {
+    if (currentRoom?.id !== id || currentRoom.name !== name || !currentRoom.nameUnsaved) return;
+    currentRoom.nameUnsaved = false; // in place: redrawing the heading would drop a rename being typed
+    renderSaveStatus();
+    persistRedesignSession();
 }
 
 /** Signing in saves the session as a room; signing out (or in as someone else) leaves it. */
@@ -8116,6 +9215,7 @@ function onRoomAuthChange() {
     roomAuthUserId = id;
     if (before && currentRoom) setCurrentRoom(null);
     if (id) scheduleRoomSync();
+    renderSaveStatus();
 }
 
 /** The results heading: the room's name, which renames it when picked. */
@@ -8170,18 +9270,23 @@ function startRoomRename() {
             document.getElementById('room-title')?.focus();
             return;
         }
-        setCurrentRoom({ ...room, name, auto: false });
+        setCurrentRoom({ ...room, name, auto: false, nameUnsaved: true });
         document.getElementById('room-title')?.focus();
         persistRedesignSession();
-        try {
-            const resp = await roomFetch(`/${room.id}`, 'PATCH', { name });
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            libraryState.items.rooms = null;
-            track('room_renamed', {});
-        } catch (err) {
-            console.warn('[rooms] rename failed:', err);
-            showToastMessage('The new name wasn’t saved. Try again in a moment.', 'error');
-        }
+        // Both lists show the name, so both are read again next time.
+        libraryState.items.rooms = null;
+        libraryState.items.designs = null;
+        roomRename = trackSave(async () => {
+            try {
+                const resp = await roomFetch(`/${room.id}`, 'PATCH', { name });
+                if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+                roomNameSaved({ id: room.id, name });
+                track('room_renamed', {});
+            } catch (err) {
+                console.warn('[rooms] rename failed:', err);
+                showToastMessage('The new name wasn’t saved. Try again in a moment.', 'error');
+            }
+        });
     };
     input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') { e.preventDefault(); finish(true); }
@@ -8193,45 +9298,54 @@ function startRoomRename() {
     input.select();
 }
 
-/** Open a room from the library: its photo and every version still kept. */
-async function openRoom(id) {
+/**
+ * Open a room from the library: its photo and every version still kept, with
+ * the newest on screen, or the version saved as `designId`.
+ * @returns {Promise<'opened'|'failed'|'gone'>}  gone (only with designId, and
+ *   said to nobody): no such room, or that version isn't in it
+ */
+async function openRoom(id, { designId = null } = {}) {
     closeLibrary({ leaveUrl: true });
     let room;
     try {
         const resp = await roomFetch(`/${id}`);
+        if (designId && resp.status === 404) return 'gone';
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         room = await resp.json();
     } catch (err) {
         console.warn('[rooms] open failed:', err);
         showToastMessage('That room didn’t open. Try again in a moment.', 'error');
-        return;
+        return 'failed';
     }
+    if (designId && !room.versions?.some((v) => v.designId === designId)) return 'gone';
     if (!room.versions?.length) {
         showToastMessage('This room’s versions are no longer in your library.', 'info');
-        return;
+        return 'failed';
     }
     // A copy of the photo that outlives its signed link.
     const original = await toDurableImage(room.originalUrl);
-    const latest = room.versions[room.versions.length - 1];
+    const shown = room.versions.find((v) => v.designId === designId) || room.versions[room.versions.length - 1];
+    let pickedEntry = null;
     restoringSession = true;
     try {
         currentUploadedImage = original;
         if (roomPreview) roomPreview.src = original;
-        isRoomActuallyEmpty = latest.meta?.metadata?.roomType === 'empty';
+        isRoomActuallyEmpty = shown.meta?.metadata?.roomType === 'empty';
         applyDetectedRoomType();
         await loadSavedDesignIntoResults({
-            id: latest.designId,
-            imageUrl: latest.imageUrl,
-            prompt: latest.meta?.prompt || '',
-            model: latest.meta?.model || null,
-            sourceType: latest.meta?.sourceType || 'room-design',
-            metadata: latest.meta?.metadata || {},
+            id: shown.designId,
+            imageUrl: shown.imageUrl,
+            prompt: shown.meta?.prompt || '',
+            model: shown.meta?.model || null,
+            sourceType: shown.meta?.sourceType || 'room-design',
+            metadata: shown.meta?.metadata || {},
         });
         resetDesignHistory();
         seedDesignHistoryWithOriginal();
         for (const v of room.versions) {
             const entry = pushDesignHistory(v.imageUrl, { ...(v.meta || {}), designId: v.designId });
             if (entry) versionSaves.set(entry.id, Promise.resolve(v.designId));
+            if (v.designId === designId) pickedEntry = entry;
         }
         setCurrentRoom({ id: room.id, name: room.name, auto: false });
     } catch (err) {
@@ -8239,17 +9353,20 @@ async function openRoom(id) {
     } finally {
         restoringSession = false;
     }
-    renderShopLook();
+    if (pickedEntry) selectHistoryEntry(pickedEntry.id);
+    else renderShopLook();
     persistRedesignSession();
     if (room.missing > 0) {
         const n = room.missing;
         showToastMessage(`${n} older ${n === 1 ? 'version is' : 'versions are'} no longer in your library, so ${n === 1 ? 'it isn’t' : 'they aren’t'} shown.`, 'info');
     }
-    track('room_opened', { versions: room.versions.length, missing: room.missing || 0 });
+    track('room_opened', { versions: room.versions.length, missing: room.missing || 0, from: designId ? 'design' : 'room' });
+    return 'opened';
 }
 
 async function fetchRooms() {
     if (!currentSession?.access_token) return [];
+    await roomRename; // so the list has the name just typed
     const resp = await roomFetch('');
     if (!resp.ok) throw new Error(`rooms ${resp.status}`);
     const data = await resp.json();
@@ -8279,6 +9396,7 @@ async function deleteRoomFromLibrary(room) {
         const resp = await roomFetch(`/${room.id}`, 'DELETE');
         if (!resp.ok && resp.status !== 204) throw new Error(`HTTP ${resp.status}`);
         if (currentRoom?.id === room.id) setCurrentRoom(null);
+        libraryState.items.designs = null; // they go back to their style's name
         showToastMessage('Room deleted.', 'success');
         loadLibraryTab('rooms', true);
     } catch (err) {
@@ -8324,6 +9442,8 @@ function renderShopLook() {
     const config = appConfig?.shop;
     const shopBtn = document.getElementById('shop-look-btn');
     renderPieceMarkers();
+    renderStructureFlag(); // the other per-version extra on the photo
+    applyComparePair();
     const hide = () => {
         closeShopSheet({ restoreFocus: false });
         section.hidden = true;
@@ -8337,6 +9457,7 @@ function renderShopLook() {
     if (version && version.meta?.pieces === undefined && !restoringSession) requestPieces(version);
     const built = pieces?.length ? buildPieceList(pieces, config) : shop ? buildShopList(shop, config) : null;
     if (!built?.rows.length) return hide();
+    document.getElementById('shop-look-count').textContent = `${built.rows.length} ${built.rows.length === 1 ? 'piece' : 'pieces'}`;
     document.getElementById('shop-look-hint').textContent = built.fromImage ? PIECES_HINT : shopHint(built);
     list.innerHTML = '';
     list.classList.toggle('is-numbered', !!built.fromImage);
@@ -8400,6 +9521,133 @@ async function piecesImage(src) {
     canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
     canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL('image/jpeg', 0.85);
+}
+
+// ── Keep the room (src/roomStructure.js) ─────────────────────────────────────
+
+/** Versions already sent for a check this session. */
+const structureAsked = new Set();
+
+/**
+ * Compare a new version with the image it started from and keep the answer
+ * on it (saved with the session and the room), then show it if the version
+ * is still on screen. A failure leaves no flag: nothing is claimed.
+ */
+async function requestStructureCheck(entry, { source, instruction }) {
+    if (!entry?.imageUrl || !source || entry.meta?.structure || structureAsked.has(entry.id)) return;
+    structureAsked.add(entry.id);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45_000);
+    try {
+        const [before, after] = await Promise.all([
+            piecesImage(durableImageCache.get(source) || source),
+            piecesImage(durableImageCache.get(entry.imageUrl) || entry.imageUrl),
+        ]);
+        const resp = await fetch(STRUCTURE_CHECK_URL, {
+            method: 'POST',
+            credentials: 'include',
+            headers: {
+                'Content-Type': 'application/json',
+                ...(currentSession ? { 'Authorization': `Bearer ${currentSession.access_token}` } : {}),
+            },
+            body: JSON.stringify({ before, after, instruction: instruction || '' }),
+            signal: controller.signal,
+        });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const structure = parseStructureCheck(await resp.json());
+        entry.meta = { ...(entry.meta || {}), structure };
+        track('structure_checked', { same: structure.same, changes: structure.changes.length, model: entry.meta.model || 'unknown' });
+        persistRedesignSession();
+        scheduleRoomSync();
+        if (getSelectedHistoryEntry()?.id === entry.id) renderStructureFlag();
+    } catch (err) {
+        console.warn('[structure] could not compare this version with its photo:', err);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+/** The changed room, as the version on screen records it, or null. */
+function structureFlagEntry() {
+    const entry = getSelectedHistoryEntry();
+    const s = entry && !entry.isOriginal ? entry.meta?.structure : null;
+    if (!s || s.kept) return null;
+    const parsed = parseStructureCheck(s); // a restored session comes back from storage
+    return parsed.same ? null : { entry, changes: parsed.changes };
+}
+
+/** "Room changed" on the photo, top left: it takes no room from the layout. */
+function renderStructureFlag() {
+    const flag = document.getElementById('structure-flag');
+    if (!flag) return;
+    const found = structureFlagEntry();
+    if (!found) {
+        closeStructurePop();
+        flag.hidden = true;
+        return;
+    }
+    document.getElementById('structure-pop-text').textContent = structureNoteText(found.changes);
+    // Try again is a take of this version: only one that can be taken again.
+    const canRetry = !!variationBase(designHistory, found.entry);
+    document.getElementById('structure-retry-btn').hidden = !canRetry;
+    document.getElementById('structure-pop-cost').hidden = !canRetry || found.entry.meta?.model !== 'openai';
+    if (!flag.hidden) return;
+    flag.hidden = false;
+    track('structure_flag_shown', { changes: found.changes.length });
+}
+
+function openStructurePop() {
+    const pop = document.getElementById('structure-pop');
+    const btn = document.getElementById('structure-flag-btn');
+    if (!pop || !btn) return;
+    pop.hidden = false;
+    btn.setAttribute('aria-expanded', 'true');
+    (document.getElementById('structure-retry-btn').hidden
+        ? document.getElementById('structure-keep-btn')
+        : document.getElementById('structure-retry-btn'))?.focus();
+}
+
+function closeStructurePop({ restoreFocus = false } = {}) {
+    const pop = document.getElementById('structure-pop');
+    const btn = document.getElementById('structure-flag-btn');
+    if (!pop || pop.hidden) return;
+    pop.hidden = true;
+    btn?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) btn?.focus();
+}
+
+function initStructureFlag() {
+    const flag = document.getElementById('structure-flag');
+    if (!flag) return;
+    document.getElementById('structure-flag-btn')?.addEventListener('click', () => {
+        const pop = document.getElementById('structure-pop');
+        if (pop?.hidden) openStructurePop();
+        else closeStructurePop();
+    });
+    document.getElementById('structure-retry-btn')?.addEventListener('click', () => {
+        const found = structureFlagEntry();
+        closeStructurePop();
+        if (!found) return;
+        track('structure_retry', { changes: found.changes.length, model: found.entry.meta?.model || 'unknown' });
+        // A take of this version that names what it changed, so it comes back.
+        generateDesigns({ variationOf: found.entry, keepChanges: found.changes });
+    });
+    document.getElementById('structure-keep-btn')?.addEventListener('click', () => {
+        const found = structureFlagEntry();
+        closeStructurePop();
+        if (!found) return;
+        found.entry.meta.structure = { ...found.entry.meta.structure, kept: true };
+        track('structure_kept', { changes: found.changes.length });
+        persistRedesignSession();
+        scheduleRoomSync();
+        renderStructureFlag();
+    });
+    flag.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeStructurePop({ restoreFocus: true });
+    });
+    document.addEventListener('pointerdown', (e) => {
+        if (!flag.contains(e.target)) closeStructurePop();
+    });
 }
 
 /**
@@ -8531,12 +9779,13 @@ function positionPieceMarkers() {
     });
 }
 
-/** A marker was picked: show its row (in the sheet, on phones) and point to it. */
+/** A marker was picked: show its row (opening the sheet or the panel's list) and point to it. */
 function showPieceRow(n) {
     const row = document.querySelector(`#shop-look-list [data-row="piece-${n}"]`);
     if (!row) return;
     const shopBtn = document.getElementById('shop-look-btn');
     if (shopBtn && !shopBtn.hidden && getComputedStyle(shopBtn).display !== 'none' && !shopSheetIsOpen()) openShopSheet();
+    setShopExpanded(true);
     document.querySelectorAll('#shop-look-list .is-highlighted').forEach((el) => el.classList.remove('is-highlighted'));
     row.classList.add('is-highlighted');
     const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
@@ -8653,7 +9902,7 @@ function openPieceForm(mode) {
             chip.type = 'button';
             chip.className = 'piece-menu-idea';
             chip.textContent = sentenceCase(idea);
-            chip.disabled = isDesignGenerationInProgress();
+            chip.disabled = isEditBusy();
             chip.addEventListener('click', () => runPieceEdit(pieceMenuFor, 'swap', idea));
             ideas.appendChild(chip);
         }
@@ -8678,7 +9927,7 @@ function togglePieceMenu(n, marker) {
     pieceMenuFor = n;
     pieceMenu.querySelector('.piece-menu-title').textContent = sentenceCase(piece.description);
     // One run at a time: Shop still works while a version is being made.
-    const busy = isDesignGenerationInProgress();
+    const busy = isEditBusy();
     pieceMenu.querySelectorAll('[data-act="swap"], [data-act="remove"], [data-act="keep"], .piece-menu-apply')
         .forEach((b) => { b.disabled = busy; });
     document.querySelectorAll('.design-card .piece-marker').forEach((b) => {
@@ -8741,7 +9990,7 @@ function positionPieceMenu() {
  */
 function runPieceEdit(n, action, text = '') {
     const piece = pieceAt(n);
-    if (!piece || isDesignGenerationInProgress()) return;
+    if (!piece || isEditBusy()) return;
     closePieceMenu();
     if (!startRegionEditor('results')) return;
     setResultsRegionUi(true);
@@ -8798,7 +10047,21 @@ function closeShopSheet({ restoreFocus = true } = {}) {
     if (restoreFocus && btn && !btn.hidden) btn.focus({ preventScroll: true });
 }
 
+/**
+ * Desktop: the panel shows one line until it's opened (styles.css). It stays
+ * as they left it from version to version. Phones and tablets use the sheet.
+ */
+function setShopExpanded(open) {
+    document.getElementById('shop-look')?.classList.toggle('is-expanded', open);
+    document.getElementById('shop-look-toggle')?.setAttribute('aria-expanded', String(open));
+}
+
 function initShopLook() {
+    document.getElementById('shop-look-toggle')?.addEventListener('click', (e) => {
+        const open = e.currentTarget.getAttribute('aria-expanded') !== 'true';
+        setShopExpanded(open);
+        if (open) track('shop_opened', {});
+    });
     document.getElementById('shop-look-btn')?.addEventListener('click', () => {
         if (shopSheetIsOpen()) closeShopSheet();
         else openShopSheet();
@@ -8842,6 +10105,7 @@ function getBaseImageForNextGeneration() {
 
 /** Render the history strip; hide it until there's at least one generation. */
 function renderDesignHistory() {
+    renderSaveStatus();
     const container = document.getElementById('design-history');
     const strip = document.getElementById('design-history-strip');
     if (!container || !strip) return;
@@ -8930,6 +10194,117 @@ function selectHistoryEntry(id) {
 
     renderDesignHistory();
     updateResultsFengShuiButtonState();
+}
+
+// ── Compare any two versions ────────────────────────────────────────────────
+// The slider's before side is the original photo unless another version is
+// picked from its label (src/compare.js). The pick holds while flipping
+// through versions; showing the picked version itself compares it with the
+// original.
+
+/** The entry on the before side, or null for the original photo. */
+function compareBeforeEntry() {
+    const shown = getSelectedHistoryEntry();
+    const picked = compareWithId ? designHistory.find((h) => h.id === compareWithId) : null;
+    return picked && picked.id !== shown?.id && !picked.isOriginal ? picked : null;
+}
+
+const versionName = (entry) => (entry?.isOriginal ? 'Original' : entry?.label || 'After');
+
+/** Put the pair on the photo: the before image and both labels. Safe to call any time. */
+function applyComparePair(container = designCarousel?.querySelector('.design-card .image-reveal-container')) {
+    if (!container) return;
+    const shown = getSelectedHistoryEntry();
+    const before = compareBeforeEntry();
+    const img = container.querySelector('.original-image');
+    const want = before ? before.imageUrl : (generatedDesigns?.[0]?.originalImageUrl || currentUploadedImage);
+    if (img && want && img.getAttribute('src') !== want) img.src = want;
+    // Something to pick: another version besides the one shown and the original.
+    const canPick = designHistory.filter((h) => !h.isOriginal && h.id !== shown?.id).length > 0;
+    setCompareLabels(container, before
+        ? { before: versionName(before), after: versionName(shown), canPick, pickLabel: `Comparing with ${versionName(before)}. Compare with another version` }
+        : { before: 'Before', after: shown?.isOriginal ? 'Original' : 'After', canPick, pickLabel: canPick ? 'Compare with another version' : undefined });
+}
+
+let compareMenu = null;
+
+function initComparePicker() {
+    // A rebuilt card gets the pair back as soon as it's a compare control again.
+    onCompareEnhanced((container) => {
+        if (container.closest('.design-card')) applyComparePair(container);
+    });
+    document.addEventListener('compare-pick', (e) => {
+        if (!e.target.closest?.('.design-card')) return;
+        openCompareMenu(e.detail.button);
+    });
+}
+
+/** The versions the before side can show, as a menu by the label. */
+function openCompareMenu(button) {
+    if (compareMenu && !compareMenu.hidden && compareMenu._button === button) { closeCompareMenu(); return; }
+    compareMenu ||= buildCompareMenu();
+    const shown = getSelectedHistoryEntry();
+    const current = compareBeforeEntry();
+    const choices = designHistory.filter((h) => h.id !== shown?.id);
+    compareMenu.innerHTML = `
+        <p class="compare-menu-title" id="compare-menu-title">Compare ${versionName(shown)} with</p>
+        ${choices.map((h) => {
+            const on = current ? h.id === current.id : h.isOriginal;
+            return `
+            <button type="button" class="compare-menu-item" role="menuitemradio" aria-checked="${on}" data-id="${h.id}">
+                <img src="${h.imageUrl}" alt="">
+                <span>${h.isOriginal ? 'Original photo' : `Version ${h.label.replace('v', '')}`}</span>
+            </button>`;
+        }).join('')}`;
+    compareMenu._button = button;
+    compareMenu.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    // Above the label, inside the photo.
+    const b = button.getBoundingClientRect();
+    const m = compareMenu.getBoundingClientRect();
+    const left = Math.min(Math.max(8, b.left), document.documentElement.clientWidth - m.width - 8);
+    const top = Math.max(8, b.top - m.height - 8);
+    compareMenu.style.left = `${Math.round(left + window.scrollX)}px`;
+    compareMenu.style.top = `${Math.round(top + window.scrollY)}px`;
+    (compareMenu.querySelector('[aria-checked="true"]') || compareMenu.querySelector('.compare-menu-item'))?.focus();
+}
+
+function buildCompareMenu() {
+    const el = document.createElement('div');
+    el.className = 'compare-menu';
+    el.setAttribute('role', 'menu');
+    el.setAttribute('aria-labelledby', 'compare-menu-title');
+    el.hidden = true;
+    document.body.appendChild(el);
+    el.addEventListener('click', (e) => {
+        const item = e.target.closest('.compare-menu-item');
+        if (!item) return;
+        const entry = designHistory.find((h) => h.id === item.dataset.id);
+        compareWithId = entry && !entry.isOriginal ? entry.id : null;
+        track('compare_pair', { with: entry?.isOriginal ? 'original' : 'version', versions: designHistory.length - 1 });
+        closeCompareMenu();
+        applyComparePair();
+    });
+    el.addEventListener('keydown', (e) => {
+        const items = [...el.querySelectorAll('.compare-menu-item')];
+        const at = items.indexOf(document.activeElement);
+        if (e.key === 'Escape') { e.preventDefault(); closeCompareMenu(); }
+        else if (e.key === 'ArrowDown') { e.preventDefault(); items[(at + 1) % items.length]?.focus(); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); items[(at - 1 + items.length) % items.length]?.focus(); }
+        else if (e.key === 'Tab') closeCompareMenu({ restoreFocus: false });
+    });
+    document.addEventListener('pointerdown', (e) => {
+        if (!el.hidden && !el.contains(e.target) && !el._button?.contains(e.target)) closeCompareMenu({ restoreFocus: false });
+    });
+    return el;
+}
+
+function closeCompareMenu({ restoreFocus = true } = {}) {
+    if (!compareMenu || compareMenu.hidden) return;
+    compareMenu.hidden = true;
+    const button = compareMenu._button;
+    button?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus && button?.isConnected) button.focus();
 }
 
 // ── Upscale: the version on screen in HD ────────────────────────────────────
@@ -9049,6 +10424,7 @@ function setupRevealCheckbox(card, index) {
 }
 
 function goBackToPreview() {
+    endPaintWait();
     resultsSection.classList.add('hidden');
     const uploadSection = document.getElementById('upload-section');
     if (uploadSection) uploadSection.classList.remove('hidden');
@@ -9065,6 +10441,7 @@ function goBackToPreview() {
 }
 
 function regenerateDesigns() {
+    if (!refinementInput?.value.trim() && wholeRoomHeld('results')) return;
     // Typed text is a change to the version on screen. With the box empty,
     // the button is Another take of that version when it can be taken again.
     const entry = takeableVersion();
@@ -9085,42 +10462,14 @@ function takeableVersion() {
 
 // ── Refinement: the next step after a result ─────────────────────────────────
 
-const refineIdeaButtons = Array.from(document.querySelectorAll('.refine-idea'));
-
-/**
- * An idea adds its sentence to the box, or takes it back out. It never runs
- * anything: ideas are meant to be combined and reworded before applying.
- */
-function toggleRefineIdea(button) {
-    if (!refinementInput) return;
-    const idea = button.dataset.idea || '';
-    const text = refinementInput.value;
-    if (text.includes(idea)) {
-        refinementInput.value = text.replace(idea, '').replace(/\s{2,}/g, ' ').trim();
-    } else {
-        refinementInput.value = (text.trim() ? `${text.trim()} ` : '') + idea;
-        track('refine_idea', { idea: button.dataset.key || 'unknown' });
-    }
-    // On a phone, focusing would raise the keyboard over the design they're
-    // looking at; there the tap only fills the box.
-    if (window.matchMedia?.('(pointer: fine)').matches) {
-        refinementInput.focus();
-        const end = refinementInput.value.length;
-        refinementInput.setSelectionRange(end, end);
-    }
-    updateRefinementState();
-}
-
-/** Keep the ideas' pressed state and the button's wording in step with the box. */
+/** Keep the button's wording in step with the box. */
 function updateRefinementState() {
     const text = refinementInput?.value || '';
-    for (const button of refineIdeaButtons) {
-        button.setAttribute('aria-pressed', String(text.includes(button.dataset.idea || '\u0000')));
-    }
     const label = regenerateBtn?.querySelector('span');
     if (label) {
         label.textContent = text.trim() ? 'Apply change' : takeableVersion() ? 'Another take' : 'New version';
     }
+    syncEditLocks();
 }
 
 /**
@@ -9141,14 +10490,13 @@ function updateRefinementBase() {
             ? 'Your next change starts again from your original photo.'
             : `Your next change builds on ${selected.label}, not the latest.`;
     }
-    // The pill phones show in the ideas row (styles.css); the sentence above
-    // stays for screen readers.
+    // What phones and iPads show (styles.css); the sentence above stays for
+    // screen readers.
     const short = note.querySelector('.refinement-base-short');
     if (short) short.textContent = selected.isOriginal ? 'From original' : `From ${selected.label}`;
 }
 
 function initRefinement() {
-    refineIdeaButtons.forEach((button) => button.addEventListener('click', () => toggleRefineIdea(button)));
     refinementInput?.addEventListener('input', updateRefinementState);
     document.getElementById('refinement-base-latest')?.addEventListener('click', () => {
         const latest = designHistory[designHistory.length - 1];
@@ -9182,12 +10530,14 @@ function getFengShuiAnalysisTarget() {
         const label = historyEntry.isOriginal
             ? 'original photo'
             : (historyEntry.label || 'selected design');
-        return { src: historyEntry.imageUrl, label };
+        // The entry keeps the report, so it's asked once per version.
+        return { src: historyEntry.imageUrl, label, entry: historyEntry };
     }
 
     const design = generatedDesigns?.[0];
     if (design?.imageUrl && !design.loading && !design.needsRetry) {
-        return { src: design.imageUrl, label: 'generated design' };
+        const entry = designHistory.find((h) => h.imageUrl === design.imageUrl) || null;
+        return { src: design.imageUrl, label: 'generated design', entry };
     }
     if (currentUploadedImage) {
         return { src: currentUploadedImage, label: 'uploaded photo' };
@@ -9207,25 +10557,40 @@ function updateResultsFengShuiButtonState() {
         wizardFengShuiBtn.title = generating ? 'Wait for image generation to finish' : '';
     }
 
-    if (regenerateBtn) {
-        regenerateBtn.disabled = generating;
-        regenerateBtn.title = generating ? 'Wait for image generation to finish' : '';
-    }
-
-    // So do the region menu's Remove and Apply.
+    // So do Another take, and the region menu's Remove and Apply.
     if (maskEditor) updateRegionMenu();
+    else syncEditLocks();
 
     if (!resultsFengShuiBtn) return;
     const target = getFengShuiAnalysisTarget();
     const canAnalyze = !generating && !!target;
     resultsFengShuiBtn.disabled = !canAnalyze;
+    // Once the version on screen has a report, the button carries its score.
+    const score = target ? fengShuiScoreFor(target) : null;
+    const chip = document.getElementById('results-feng-shui-score');
+    const text = resultsFengShuiBtn.querySelector('.feng-shui-btn-text');
+    if (chip) {
+        chip.hidden = score === null;
+        chip.textContent = score === null ? '' : String(score);
+        chip.dataset.band = score === null ? '' : scoreBand(score);
+    }
+    if (text) text.textContent = score === null ? 'Feng Shui Analysis' : 'Feng shui';
+    resultsFengShuiBtn.setAttribute('aria-label', score === null ? 'Feng Shui Analysis' : `Feng shui report: ${score} out of 10`);
     if (generating) {
         resultsFengShuiBtn.title = 'Wait for image generation to finish';
+    } else if (score !== null) {
+        resultsFengShuiBtn.title = `Feng shui ${score}/10: open the report`;
     } else if (target) {
         resultsFengShuiBtn.title = `Analyze feng shui for your ${target.label.toLowerCase()}`;
     } else {
         resultsFengShuiBtn.title = 'Generate a design first to analyze feng shui';
     }
+}
+
+/** The score of a report already made for this image, or null. */
+function fengShuiScoreFor(target) {
+    return scoreOf(target.entry?.meta?.fengShui?.score)
+        ?? scoreOf(getCachedFengShuiAnalysis(target.src)?.result?.score);
 }
 
 function showRoomFengShuiModal(label) {
@@ -9294,13 +10659,19 @@ function getFengShuiNegativePrompt() {
     return 'blurry, distorted, out of frame, unrealistic shadows, text, watermark, signature, low quality, pixelated, artifacts, change walls, change windows, change floor, change ceiling, change doors, architectural changes, structural modifications, zoomed in, cropped, close-up, tighter framing, recomposed, cut off, parts of room missing, narrower field of view, different camera distance';
 }
 
-function buildFengShuiGenerationPrompt(result) {
+/** Apply all: the suggestions a picture can show, most important first. */
+function fengShuiShowable(result) {
     const priorityOrder = { high: 0, medium: 1, low: 2 };
-    const suggestions = (result?.suggestions || [])
+    return (result?.suggestions || [])
+        .filter((s) => s.change !== 'advice' && (s.instruction || s.why))
         .slice()
-        .sort((a, b) => (priorityOrder[a.priority] ?? 2) - (priorityOrder[b.priority] ?? 2))
+        .sort((a, b) => (priorityOrder[a.priority] ?? 2) - (priorityOrder[b.priority] ?? 2));
+}
+
+function buildFengShuiGenerationPrompt(result) {
+    const suggestions = fengShuiShowable(result)
         .slice(0, 5)
-        .map((s) => s.description)
+        .map((s) => (s.instruction ? `${s.instruction}.` : s.why))
         .filter(Boolean);
 
     if (suggestions.length > 0) return suggestions.join(' ');
@@ -9309,16 +10680,13 @@ function buildFengShuiGenerationPrompt(result) {
 
 /** User-facing copy for the results card after a feng shui apply generation completes. */
 function buildFengShuiAppliedDescription(result) {
-    const priorityOrder = { high: 0, medium: 1, low: 2 };
-    const applied = (result?.suggestions || [])
-        .slice()
-        .sort((a, b) => (priorityOrder[a.priority] ?? 2) - (priorityOrder[b.priority] ?? 2))
+    const applied = fengShuiShowable(result)
         .slice(0, 3)
-        .map((s) => s.description)
+        .map((s) => s.title)
         .filter(Boolean);
 
     if (applied.length > 0) {
-        return `This layout reflects your feng shui updates: ${applied.join(' ')}`;
+        return `Feng shui applied: ${applied.join('; ')}.`;
     }
 
     const strengths = (result?.strengths || []).filter(Boolean);
@@ -9349,6 +10717,13 @@ function updateFengShuiApplyFooter() {
     if (fengShuiApplyPremiumToggle) {
         fengShuiApplyPremiumToggle.checked = getEffectiveDefaultModelPref() === 'premium';
     }
+    // Apply all, when more than one suggestion can be shown (one has its own
+    // Apply in the report).
+    const showable = fengShuiShowable(currentFengShuiContext?.result).length;
+    const perSuggestion = !!currentFengShuiContext?.entry && !wizardVisible;
+    if (fengShuiApplyBtn) fengShuiApplyBtn.hidden = showable === 0 || (perSuggestion && showable < 2);
+    const applyText = fengShuiApplyBtn?.querySelector('span');
+    if (applyText) applyText.textContent = perSuggestion ? 'Apply all to my room' : 'Apply feng shui to my room';
 
     roomFengShuiFooter.classList.remove('hidden');
     if (typeof feather !== 'undefined') feather.replace();
@@ -9526,64 +10901,157 @@ function renderRoomFengShuiElementsSection(result) {
     return html;
 }
 
-function displayRoomFengShuiResults(result, imageDisplaySrc, label, imageSource) {
+/** Text from the report, made safe for innerHTML (it's cleaned, but never trusted). */
+function fsText(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+const FS_PRIORITY_LABELS = { high: 'High', medium: 'Medium', low: 'Low' };
+
+/**
+ * The report (src/fengShuiReport.js): the score, five measures, what works,
+ * the elements, and the suggestions. On a version in the results, each
+ * suggestion a picture can show has its own Apply: one spot goes through
+ * "Edit one thing" with its area painted, the rest as a whole-image edit.
+ */
+function displayRoomFengShuiResults(result, imageDisplaySrc, label, imageSource, entry = null) {
     if (!roomFengShuiBody) return;
 
-    currentFengShuiContext = { result, imageDisplaySrc, label, imageSource };
+    currentFengShuiContext = { result, imageDisplaySrc, label, imageSource, entry };
+    const perSuggestion = !!entry && !isWizardVisible();
 
-    const score = Number(result.overallScore) || 0;
-    const scoreColor = score >= 7 ? '#22c55e' : score >= 4 ? '#f59e0b' : '#ef4444';
+    const score = scoreOf(result.score) ?? 0;
+    const band = scoreBand(score);
     let html = '';
 
-    if (imageDisplaySrc) {
-        html += `<img class="room-feng-shui-photo" src="${imageDisplaySrc}" alt="${label || 'Room'}">`;
+    // A version's report sits over its picture, so the photo is shown only
+    // for the uploaded one (before anything is generated).
+    if (imageDisplaySrc && !entry) {
+        html += `<img class="room-feng-shui-photo" src="${fsText(imageDisplaySrc)}" alt="${fsText(label || 'Room')}">`;
     }
 
     html += `
-        <div class="feng-shui-score">
-            <div class="score-circle" style="border-color: ${scoreColor}">
-                <span class="score-number" style="color: ${scoreColor}">${score}</span>
-                <span class="score-label">/ 10</span>
+        <div class="fsr-head fsr-band--${band}">
+            <div class="fsr-ring" style="--fsr-pct:${score * 10}" role="img" aria-label="Feng shui score ${score} out of 10">
+                <span class="fsr-ring-num">${score}</span><span class="fsr-ring-of">/10</span>
             </div>
-            <p class="score-summary">${result.summary || 'Analysis complete.'}</p>
+            <p class="fsr-summary">${fsText(result.summary || 'Analysis complete.')}</p>
         </div>
     `;
+
+    const measures = FENG_SHUI_MEASURES.filter((m) => result.scores?.[m.key]);
+    if (measures.length) {
+        html += '<ul class="fsr-measures" aria-label="Scores">';
+        for (const m of measures) {
+            const n = result.scores[m.key];
+            html += `
+                <li class="fsr-measure fsr-band--${scoreBand(n)}">
+                    <span class="fsr-measure-name">${fsText(m.label)}</span>
+                    <span class="fsr-measure-bar" aria-hidden="true"><span style="width:${n * 10}%"></span></span>
+                    <span class="fsr-measure-num">${n}<span class="visually-hidden"> out of 10</span></span>
+                </li>`;
+        }
+        html += '</ul>';
+    }
+
+    const suggestions = Array.isArray(result.suggestions) ? result.suggestions : [];
+    if (suggestions.length > 0) {
+        html += '<section class="fsr-suggestions" aria-labelledby="fsr-suggestions-title"><h4 id="fsr-suggestions-title">Suggestions</h4><ol>';
+        for (const s of suggestions) {
+            const plan = fengShuiApplyPlan(s);
+            const priority = FS_PRIORITY_LABELS[s.priority] || FS_PRIORITY_LABELS.medium;
+            let action = '';
+            if (plan && perSuggestion) {
+                const where = plan.kind === 'area' ? 'Changes one spot' : 'Changes the room';
+                action = `
+                    <div class="fsr-suggestion-actions">
+                        ${s.applied ? '<span class="fsr-applied"><i data-feather="check"></i>Applied</span>' : ''}
+                        <span class="fsr-where">${where}</span>
+                        <button type="button" class="secondary-btn fsr-apply" data-id="${fsText(s.id)}" aria-label="${s.applied ? 'Apply again' : 'Apply'}: ${fsText(s.title)}">
+                            <i data-feather="${plan.kind === 'area' ? 'edit-3' : 'zap'}"></i><span>${s.applied ? 'Apply again' : 'Apply'}</span>
+                        </button>
+                    </div>`;
+            } else if (!plan) {
+                action = '<div class="fsr-suggestion-actions"><span class="fsr-where">A habit to keep: nothing to change in the picture</span></div>';
+            }
+            html += `
+                <li class="fsr-suggestion" data-id="${fsText(s.id)}">
+                    <div class="fsr-suggestion-head">
+                        <span class="fsr-priority fsr-priority--${fsText(s.priority)}">${priority}</span>
+                        <span class="fsr-suggestion-title">${fsText(s.title)}</span>
+                    </div>
+                    ${s.why ? `<p class="fsr-why">${fsText(s.why)}</p>` : ''}
+                    ${s.principle ? `<p class="fsr-principle">${fsText(s.principle)}</p>` : ''}
+                    ${action}
+                </li>`;
+        }
+        html += '</ol></section>';
+    } else if (score >= 8) {
+        html += '<p class="feng-shui-no-suggestions">Your room has good feng shui! No major changes suggested.</p>';
+    }
 
     if (Array.isArray(result.strengths) && result.strengths.length > 0) {
         html += `
             <div class="room-feng-shui-strengths">
                 <h4>What's working well</h4>
-                <ul>${result.strengths.map((item) => `<li>${item}</li>`).join('')}</ul>
+                <ul>${result.strengths.map((item) => `<li>${fsText(item)}</li>`).join('')}</ul>
             </div>
         `;
     }
 
     html += renderRoomFengShuiElementsSection(result);
 
-    if (Array.isArray(result.suggestions) && result.suggestions.length > 0) {
-        html += `<div class="feng-shui-suggestions"><div class="fs-suggestions-title">Recommendations</div>`;
-        result.suggestions.forEach((suggestion) => {
-            const priority = suggestion.priority || 'medium';
-            const priorityColor = priority === 'high' ? '#ef4444' : priority === 'medium' ? '#f59e0b' : '#22c55e';
-            const name = suggestion.furnitureName || formatFengShuiCategory(suggestion.category);
-            html += `
-                <div class="feng-shui-suggestion">
-                    <div class="suggestion-header">
-                        <span class="suggestion-priority" style="background: ${priorityColor}">${priority}</span>
-                        <span class="suggestion-name">${name}</span>
-                    </div>
-                    <p class="suggestion-principle">${suggestion.principle || ''}</p>
-                    <p class="suggestion-desc">${suggestion.description || ''}</p>
-                </div>
-            `;
-        });
-        html += `</div>`;
-    } else if (score >= 8) {
-        html += `<p class="feng-shui-no-suggestions">Your room has good feng shui! No major changes suggested.</p>`;
-    }
-
     roomFengShuiBody.innerHTML = html;
+    roomFengShuiBody.scrollTop = 0;
     updateFengShuiApplyFooter();
+}
+
+/**
+ * Apply one suggestion to the version the report is for. It's marked
+ * Applied on the report once the new version is made.
+ */
+async function applyFengShuiSuggestion(id) {
+    const ctx = currentFengShuiContext;
+    const suggestion = ctx?.result?.suggestions?.find((s) => s.id === id);
+    const plan = fengShuiApplyPlan(suggestion);
+    const entry = ctx?.entry;
+    if (!plan || !entry || isDesignGenerationInProgress()) return;
+    const usePremium = fengShuiApplyPremiumToggle?.checked ?? (getEffectiveDefaultModelPref() === 'premium');
+    hideRoomFengShuiModal();
+    // The report's version is the one edited: put it on screen.
+    if (getSelectedHistoryEntry()?.id !== entry.id && designHistory.some((h) => h.id === entry.id)) selectHistoryEntry(entry.id);
+    track('feng_shui_apply', { change: plan.kind, priority: suggestion.priority, premium: usePremium });
+    const quickEdit = {
+        prompt: plan.instruction,
+        label: usePremium ? 'Feng shui (premium)' : 'Feng shui',
+        description: `Feng shui: ${suggestion.title}.`,
+    };
+    const before = designHistory.length;
+    if (plan.kind === 'area') {
+        // The spot becomes the painted area of "Edit one thing", the way a
+        // shop piece's Swap does.
+        if (!startRegionEditor('results')) return;
+        setResultsRegionUi(true);
+        const img = maskEditor.sourceImg;
+        const aspect = img.naturalWidth && img.naturalHeight ? img.naturalWidth / img.naturalHeight : 4 / 3;
+        maskEditor.paint(boxStrokes(pieceEditBox({ box: plan.box }, aspect), aspect));
+        await generateDesigns({
+            quickEdit,
+            imageSource: maskEditor.sourceSrc,
+            usePremium,
+            regionScope: 'results',
+            regionMode: 'change',
+            regionTarget: plan.target,
+        });
+    } else {
+        await generateDesigns({ quickEdit, imageSource: entry.imageUrl, usePremium });
+    }
+    // A gate (sign-in, tokens) or a failure adds no version: nothing applied.
+    if (designHistory.length > before && entry.meta?.fengShui) {
+        entry.meta = { ...entry.meta, fengShui: markApplied(entry.meta.fengShui, id) };
+        persistRedesignSession();
+        scheduleRoomSync();
+    }
 }
 
 // ── Quick Edit (Option A: prompt-only simple edits) ──────────────────────────
@@ -9606,6 +11074,26 @@ const BRIA_ERASER_MODEL = 'bria/eraser';
  * pastes it back through the region (applyRegion). Errors are plain, so a
  * failure offers Retry rather than the staging-model fallbacks.
  */
+/** A version's paints with one more: the latest last, a color once, four at most. */
+function addPaint(paints, paint) {
+    const before = Array.isArray(paints) ? paints.filter((p) => p?.hex && p.hex !== paint.hex) : [];
+    return [...before, paint].slice(-4);
+}
+
+/** The region's photo with its area painted the chosen color, as a JPEG data URL. */
+async function paintRegion(region) {
+    if (region.exactWall) {
+        const exact = paintExactWall(region.exactWall, region.paint.hex);
+        if (!exact) throw new Error('Nothing to paint');
+        return exact.toDataURL('image/jpeg', 0.92);
+    }
+    const mask = await loadImage(region.stroke);
+    const src = durableImageCache.get(region.source) || region.source;
+    const canvas = await paintImage(src, () => mask, region.paint.hex);
+    if (!canvas) throw new Error('Nothing to paint');
+    return canvas.toDataURL('image/jpeg', 0.92);
+}
+
 async function generateEraseWithBria(region) {
     const image = await toDataUri(region.source);
     const startResponse = await fetchWithRetry(REPLICATE_API_URL, {
@@ -9641,12 +11129,55 @@ async function generateEraseWithBria(region) {
     return imageUrl;
 }
 
-/** Run a free Quick Edit through Nano Banana. Returns the result image URL. */
-async function generateQuickEditWithNanoBanana(sourceImage, prompt, { skipSave = false, regionPrompt: wrapRegion = null, referenceImage = null } = {}) {
-    const imageInput = await toDataUri(sourceImage);
+/**
+ * An image for an area edit, stretched to a shape Nano Banana answers in, so
+ * it has no reason to re-frame the room (src/nanoShape.js). back(url)
+ * stretches the result to the image's own size again. Never throws: on a
+ * failure the image is sent, or the result used, as it is.
+ */
+async function inNanoShape(image) {
+    const same = { image, back: async (url) => url };
+    const draw = (img, width, height) => {
+        const canvas = Object.assign(document.createElement('canvas'), { width, height });
+        const ctx = canvas.getContext('2d');
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, width, height);
+        return canvas.toDataURL('image/jpeg', 0.92);
+    };
+    try {
+        const img = await loadImage(image);
+        const { naturalWidth: width, naturalHeight: height } = img;
+        const size = nanoInputSize(width, height);
+        if (!size) return same;
+        return {
+            image: draw(img, size.width, size.height),
+            back: async (url) => {
+                try {
+                    return draw(await loadImage(url), width, height);
+                } catch (err) {
+                    console.warn('[region] could not stretch the result back to the photo:', err);
+                    return url;
+                }
+            },
+        };
+    } catch (err) {
+        console.warn("[region] could not fit the photo to the model's shape:", err);
+        return same;
+    }
+}
+
+/**
+ * Run a free Quick Edit through Nano Banana. Returns the result image URL.
+ * composited: the result is put back into the photo, so it must line up.
+ */
+async function generateQuickEditWithNanoBanana(sourceImage, prompt, { skipSave = false, composited = false, regionPrompt: wrapRegion = null, referenceImage = null, keepChanges = [] } = {}) {
+    const photo = await toDataUri(sourceImage);
+    const shaped = composited ? await inNanoShape(photo) : null;
+    const imageInput = shaped ? shaped.image : photo;
     // A region run wraps the instruction so the model can find the target
-    // (see regionModelInput).
-    const sentPrompt = wrapRegion ? wrapRegion(prompt) : prompt;
+    // (see regionModelInput). A whole-image run is told to keep the room
+    // (src/roomStructure.js); keepChanges names what a Try again restores.
+    const sentPrompt = wrapRegion ? wrapRegion(prompt) : withRoomKept(prompt, keepChanges);
     const startResponse = await fetchWithRetry(REPLICATE_API_URL, {
         method: 'POST',
         headers: {
@@ -9661,7 +11192,8 @@ async function generateQuickEditWithNanoBanana(sourceImage, prompt, { skipSave =
                 image_input: runImages(imageInput, referenceImage, prompt),
                 // The photo's shape, rounded to the model's nearest fixed
                 // ratio (its default, stated so it stays). finishResult
-                // trims the rest.
+                // trims the rest; an area edit is sent in one of its shapes
+                // already, and stretched back below.
                 aspect_ratio: 'match_input_image',
                 output_format: 'png',
             },
@@ -9699,7 +11231,7 @@ async function generateQuickEditWithNanoBanana(sourceImage, prompt, { skipSave =
     const raw = result.imageUrls;
     const imageUrl = Array.isArray(raw) ? raw[0] : raw;
     if (!imageUrl) throw new Error('Quick edit model returned no image.');
-    return { imageUrl, savedDesignId: result.savedDesignId || null };
+    return { imageUrl: shaped ? await shaped.back(imageUrl) : imageUrl, savedDesignId: result.savedDesignId || null };
 }
 
 /** Return the user's quick-edit text as-is — no guardrail wrapping. */
@@ -9711,9 +11243,7 @@ function buildQuickEditPrompt(text) {
 
 /** Enable/disable Apply based on whether there's any text, and grow the box to fit. */
 function updateQuickEditApplyState() {
-    if (quickEditApplyBtn) {
-        quickEditApplyBtn.disabled = !(quickEditInput?.value || '').trim();
-    }
+    syncEditLocks();
     if (quickEditInput) {
         quickEditInput.style.height = 'auto';
         if (quickEditInput.value) {
@@ -9786,8 +11316,9 @@ function fitQuickEdit() {
     const column = wizardContainer.querySelector('.configure-photo');
     const hint = column?.querySelector('.quick-edit-region-hint');
     if (!column) return;
+    const hintStyle = hint && getComputedStyle(hint);
     const hintSpace = hint
-        ? hint.getBoundingClientRect().height + (parseFloat(getComputedStyle(hint).marginTop) || 0)
+        ? hint.getBoundingClientRect().height + (parseFloat(hintStyle.marginTop) || 0) + (parseFloat(hintStyle.marginBottom) || 0)
         : 0;
     const photoMax = Math.max(160, Math.floor(column.clientHeight - hintSpace));
     wizardContainer.style.setProperty('--qe-photo-max', `${photoMax}px`);
@@ -9819,7 +11350,7 @@ async function applyQuickEdit() {
     if (!built) return;
     const usePremium = !!quickEditPremiumToggle?.checked;
     // Default: free Nano Banana (cheap instruction-edit model, no token).
-    // Premium opt-in: gpt-image-2 (higher fidelity, counts as one generation).
+    // Premium opt-in: the OpenAI image model (higher fidelity, counts as one generation).
     // generateDesigns handles token gating and the buy/limit modal.
     await generateDesigns({
         quickEdit: {
@@ -9830,6 +11361,98 @@ async function applyQuickEdit() {
         imageSource: currentUploadedImage,
         usePremium,
     });
+}
+
+// ── Lighting and time of day (src/lighting.js) ──────────────────────────────
+
+/**
+ * The photo (Quick edit) or the version on screen (results) in another light:
+ * a whole-image edit, told to keep the room and change only the light, and
+ * checked for a moved room like any other.
+ */
+function runLighting(key, scope) {
+    if (isEditBusy() || wholeRoomHeld(scope)) return;
+    const premium = scope === 'configure'
+        ? !!quickEditPremiumToggle?.checked
+        : getEffectiveDefaultModelPref() === 'premium';
+    const edit = lightingEdit(key, { premium });
+    const source = scope === 'configure' ? currentUploadedImage : getSelectedHistoryEntry()?.imageUrl;
+    if (!edit || !source) return;
+    track('lighting', { preset: key, scope, premium });
+    // The light is for the whole photo: done picking one thing to edit.
+    if (maskScope === 'results') destroyMaskEditor();
+    generateDesigns({ quickEdit: edit, imageSource: source, usePremium: premium });
+}
+
+let lightMenu = null;
+
+function initLighting() {
+    const row = document.querySelector('.quick-edit-light');
+    row?.insertAdjacentHTML('beforeend', LIGHTING_PRESETS.map((p) => `
+        <button type="button" class="quick-edit-light-chip" data-light="${p.key}" title="${p.hint}">${p.label}</button>`).join(''));
+    row?.addEventListener('click', (e) => {
+        const chip = e.target.closest('.quick-edit-light-chip');
+        if (chip) runLighting(chip.dataset.light, 'configure');
+    });
+    const btn = document.getElementById('results-light-btn');
+    btn?.addEventListener('click', () => toggleLightMenu(btn));
+}
+
+function toggleLightMenu(button) {
+    if (lightMenu && !lightMenu.hidden) { closeLightMenu(); return; }
+    if (wholeRoomHeld('results')) return;
+    if (!lightMenu) {
+        lightMenu = document.createElement('div');
+        lightMenu.className = 'compare-menu light-menu';
+        lightMenu.setAttribute('role', 'menu');
+        lightMenu.setAttribute('aria-labelledby', 'light-menu-title');
+        lightMenu.innerHTML = `
+            <p class="compare-menu-title" id="light-menu-title">See it in another light</p>
+            ${LIGHTING_PRESETS.map((p) => `
+                <button type="button" class="compare-menu-item light-menu-item" role="menuitem" data-light="${p.key}">
+                    <span class="light-menu-swatch light-menu-swatch--${p.key}" aria-hidden="true"></span>
+                    <span class="light-menu-text"><span class="light-menu-name">${p.label}</span><span class="light-menu-hint">${p.hint}</span></span>
+                </button>`).join('')}`;
+        document.body.appendChild(lightMenu);
+        lightMenu.addEventListener('click', (e) => {
+            const item = e.target.closest('.light-menu-item');
+            if (!item) return;
+            closeLightMenu({ restoreFocus: false });
+            runLighting(item.dataset.light, 'results');
+        });
+        lightMenu.addEventListener('keydown', (e) => {
+            const items = [...lightMenu.querySelectorAll('.light-menu-item')];
+            const at = items.indexOf(document.activeElement);
+            if (e.key === 'Escape') { e.preventDefault(); closeLightMenu(); }
+            else if (e.key === 'ArrowDown') { e.preventDefault(); items[(at + 1) % items.length]?.focus(); }
+            else if (e.key === 'ArrowUp') { e.preventDefault(); items[(at - 1 + items.length) % items.length]?.focus(); }
+            else if (e.key === 'Tab') closeLightMenu({ restoreFocus: false });
+        });
+        document.addEventListener('pointerdown', (e) => {
+            if (!lightMenu.hidden && !lightMenu.contains(e.target) && !button.contains(e.target)) closeLightMenu({ restoreFocus: false });
+        });
+    }
+    lightMenu.querySelectorAll('.light-menu-item').forEach((b) => { b.disabled = isEditBusy(); });
+    lightMenu.hidden = false;
+    button.setAttribute('aria-expanded', 'true');
+    // Below the button, kept on screen.
+    const b = button.getBoundingClientRect();
+    const m = lightMenu.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth;
+    const left = Math.min(Math.max(8, b.right - m.width), vw - m.width - 8);
+    const below = b.bottom + 6;
+    const top = below + m.height > window.innerHeight - 8 ? Math.max(8, b.top - m.height - 6) : below;
+    lightMenu.style.left = `${Math.round(left + window.scrollX)}px`;
+    lightMenu.style.top = `${Math.round(top + window.scrollY)}px`;
+    lightMenu.querySelector('.light-menu-item')?.focus();
+}
+
+function closeLightMenu({ restoreFocus = true } = {}) {
+    if (!lightMenu || lightMenu.hidden) return;
+    lightMenu.hidden = true;
+    const button = document.getElementById('results-light-btn');
+    button?.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) button?.focus();
 }
 
 async function applyFengShuiFromAnalysis() {
@@ -9846,7 +11469,7 @@ async function applyFengShuiFromAnalysis() {
     });
 }
 
-async function startRoomFengShuiAnalysis(imageSource, { label = 'Room' } = {}) {
+async function startRoomFengShuiAnalysis(imageSource, { label = 'Room', entry = null } = {}) {
     if (!requireEmailConfirmedForFeature('feng shui analysis')) return;
     if (!imageSource) {
         showAlertDialog('No image available to analyze.');
@@ -9855,21 +11478,27 @@ async function startRoomFengShuiAnalysis(imageSource, { label = 'Room' } = {}) {
 
     showRoomFengShuiModal(label);
 
-    const cached = getCachedFengShuiAnalysis(imageSource);
-    if (cached) {
-        displayRoomFengShuiResults(cached.result, cached.imageDisplaySrc, cached.label, imageSource);
+    // A version keeps its report (saved with the session and the room).
+    const kept = cleanFengShuiReport(entry?.meta?.fengShui);
+    const cached = kept ? null : getCachedFengShuiAnalysis(imageSource);
+    if (kept || cached) {
+        const shown = durableImageCache.get(imageSource) || imageSource;
+        displayRoomFengShuiResults(kept || cached.result, cached?.imageDisplaySrc || shown, label, imageSource, entry);
         return;
     }
 
     showRoomFengShuiLoading();
+    const asked = { imageSource, entryId: entry?.id || null };
+    currentFengShuiRequest = asked;
 
     try {
-        const imageBase64 = await toDataUri(imageSource);
         if (!currentSession?.access_token) {
             showAuthModal('login');
             hideRoomFengShuiModal();
             return;
         }
+        // A ~1024px JPEG: all the model needs, and a fraction of the upload.
+        const image = await piecesImage(durableImageCache.get(imageSource) || imageSource);
         const resp = await fetch(FENG_SHUI_API_URL, {
             method: 'POST',
             headers: {
@@ -9877,7 +11506,7 @@ async function startRoomFengShuiAnalysis(imageSource, { label = 'Room' } = {}) {
                 Authorization: `Bearer ${currentSession.access_token}`,
             },
             body: JSON.stringify({
-                imageBase64,
+                imageBase64: image,
                 analysisType: 'room-photo',
             }),
         });
@@ -9886,15 +11515,27 @@ async function startRoomFengShuiAnalysis(imageSource, { label = 'Room' } = {}) {
         if (!resp.ok) {
             throw new Error(data.error || `Analysis failed (${resp.status})`);
         }
+        const report = cleanFengShuiReport(data);
+        if (!report) throw new Error('Could not read this room. Try again, or try another photo.');
 
-        setCachedFengShuiAnalysis(imageSource, {
-            result: data,
-            imageDisplaySrc: imageBase64,
-            label,
+        setCachedFengShuiAnalysis(imageSource, { result: report, imageDisplaySrc: image, label });
+        if (entry) {
+            entry.meta = { ...(entry.meta || {}), fengShui: report };
+            persistRedesignSession();
+            scheduleRoomSync();
+        }
+        track('feng_shui_report', {
+            score: report.score,
+            suggestions: report.suggestions.length,
+            on: entry && !entry.isOriginal ? 'version' : 'photo',
         });
-        displayRoomFengShuiResults(data, imageBase64, label, imageSource);
+        updateResultsFengShuiButtonState();
+        // Closed, or another report asked for since: keep it, show nothing.
+        if (currentFengShuiRequest !== asked || !roomFengShuiModal?.classList.contains('show')) return;
+        displayRoomFengShuiResults(report, image, label, imageSource, entry);
     } catch (error) {
         console.error('Feng shui analysis failed:', error);
+        if (currentFengShuiRequest !== asked) return;
         showRoomFengShuiError(error.message || 'Unable to analyze this room. Please try again.');
     }
 }
@@ -9979,7 +11620,7 @@ async function downloadDesignSheet() {
         const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
         const link = document.createElement('a');
         link.href = url;
-        link.download = content.filename;
+        link.download = designFileName(currentDesignName(), 'pdf', content.filename);
         document.body.appendChild(link);
         link.click();
         link.remove();
@@ -9993,6 +11634,11 @@ async function downloadDesignSheet() {
     }
 }
 
+/** The name of what's on screen, for its files. Null when it has none. */
+function currentDesignName() {
+    return currentRoom?.name || null;
+}
+
 function saveCurrentDesign() {
     // Find the currently visible design card (first one in mobile view)
     const selectedDesign = document.querySelector('.design-card');
@@ -10000,7 +11646,7 @@ function saveCurrentDesign() {
         const designImage = selectedDesign.querySelector('.design-image.generated-image');
         if (designImage && designImage.src) {
             const link = document.createElement('a');
-            link.download = 'decorait-design.jpg';
+            link.download = designFileName(currentDesignName(), 'jpg', 'decorait-design.jpg');
 
             // Create a temporary canvas to convert the image to downloadable format
             const canvas = document.createElement('canvas');

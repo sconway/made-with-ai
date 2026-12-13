@@ -65,7 +65,9 @@ export function trapFocus(e, modal) {
   if (!items.length) return;
   const first = items[0];
   const last = items[items.length - 1];
-  if (e.shiftKey && document.activeElement === first) {
+  // Shift+Tab from the sheet itself, focused when it opened, is before the first.
+  const atStart = document.activeElement === first || document.activeElement?.matches('[tabindex="-1"]');
+  if (e.shiftKey && atStart) {
     e.preventDefault();
     last.focus();
   } else if (!e.shiftKey && document.activeElement === last) {
@@ -93,7 +95,9 @@ function onOpen(modal) {
 
   // Move focus into the sheet: a control marked data-initial-focus, else the first
   // meaningful control over the close button so keyboard users don't land on "dismiss".
+  // Focus already placed inside by whoever opened it (the library) stays put.
   requestAnimationFrame(() => {
+    if (modal.contains(document.activeElement)) return;
     const items = [...modal.querySelectorAll(FOCUSABLE)].filter(el => el.offsetParent !== null);
     const preferred = items.find(el => el.matches('[data-initial-focus]'))
       || items.find(el => !el.matches('.close-modal-btn, [data-sheet-close]')) || items[0];

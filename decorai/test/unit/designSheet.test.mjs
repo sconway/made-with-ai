@@ -76,3 +76,18 @@ test('the PDF: one page, the image whole, offsets right, links where they were d
     assert.ok(text.includes('/URI (https://www.wayfair.com/keyword.php?keyword=area%20rug)'));
     assert.ok(text.includes('/Title (DecorAIt design: Rattan \\(and cane\\) \\\\ test)'), 'parentheses and backslashes escaped');
 });
+
+test('paint colors chosen on the version come first on the sheet, with their codes', () => {
+    const painted = sheetContent({
+        metadata: { styleName: 'Scandinavian', paints: [{ name: 'Navy', hex: '#2E3A4F' }, { name: '#123456', hex: '#123456' }, { hex: 'nope' }] },
+        style: findStyle('scandinavian'),
+        shopList: null,
+        date: DATE,
+    });
+    assert.equal(painted.colorsTitle, 'Paint and colors');
+    assert.deepEqual(painted.colors.slice(0, 2), [{ name: 'Navy #2E3A4F', hex: '#2e3a4f' }, { name: '#123456', hex: '#123456' }]);
+    assert.equal(painted.colors.length, 4);
+    const paintOnly = sheetContent({ metadata: { paints: [{ name: 'Sage', hex: '#A3B09A' }] }, style: null, shopList: null, date: DATE });
+    assert.equal(paintOnly.colorsTitle, 'Paint');
+    assert.deepEqual(paintOnly.colors, [{ name: 'Sage #A3B09A', hex: '#a3b09a' }]);
+});

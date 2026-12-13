@@ -12,6 +12,11 @@
  *
  * Works with pointer, touch, and keyboard (arrows / Home / End), and exposes a
  * slider role so the position is announced.
+ *
+ * Either side can be any version, not just the original: the "before" label
+ * is a button that asks for another one (a `compare-pick` event on the
+ * container; the app answers with a menu), and setCompareLabels names the two
+ * sides. It's disabled until the app says there's something to pick.
  */
 
 const CLIP_VAR = '--compare-position';
@@ -64,23 +69,35 @@ export function enhanceCompare(container) {
   handle.setAttribute('aria-valuenow', '50');
   handle.innerHTML = '<span class="compare-handle-grip" aria-hidden="true"></span>';
 
-  const beforeLabel = document.createElement('span');
-  beforeLabel.className = 'compare-label compare-label--before';
-  beforeLabel.textContent = 'Before';
+  // The before label sits in a 44px button (a finger-sized target that
+  // looks like the label), which asks for another version to compare with.
+  const beforeLabel = document.createElement('button');
+  beforeLabel.type = 'button';
+  beforeLabel.className = 'compare-pick';
+  beforeLabel.disabled = true;
+  beforeLabel.setAttribute('aria-haspopup', 'menu');
+  beforeLabel.setAttribute('aria-expanded', 'false');
+  beforeLabel.innerHTML = '<span class="compare-label compare-label--before"><span class="compare-label-text">Before</span><span class="compare-label-caret" aria-hidden="true"></span></span>';
+  beforeLabel.addEventListener('click', () => {
+    container.dispatchEvent(new CustomEvent('compare-pick', { bubbles: true, detail: { button: beforeLabel } }));
+  });
 
   const afterLabel = document.createElement('span');
   afterLabel.className = 'compare-label compare-label--after';
-  afterLabel.textContent = 'After';
+  afterLabel.innerHTML = '<span class="compare-label-text">After</span>';
 
   container.append(beforeLabel, afterLabel, handle);
   setPosition(container, 50);
+  const labels = container._compareLabels;
+  if (labels) setCompareLabels(container, labels);
+  enhanceHooks.forEach((fn) => fn(container));
 
   // ── Pointer dragging ──
   let dragging = false;
 
   const onDown = (e) => {
     // Ignore clicks on the labels, and on Shop's markers (src/shopPieces.js).
-    if (e.target.closest('.compare-label, .piece-marker')) return;
+    if (e.target.closest('.compare-label, .compare-pick, .piece-marker')) return;
     dragging = true;
     container.classList.add('is-dragging');
     container.setPointerCapture?.(e.pointerId);
@@ -126,6 +143,35 @@ export function enhanceCompare(container) {
 
   // Double-tap/click snaps back to centre
   container.addEventListener('dblclick', () => setPosition(container, 50));
+}
+
+const enhanceHooks = [];
+
+/** Run `fn(container)` each time a container is (re)made a compare control. */
+export function onCompareEnhanced(fn) {
+  enhanceHooks.push(fn);
+}
+
+/**
+ * Name the two sides ("v1" and "v3", or "Before" and "After"), and say
+ * whether the before side can be changed. Kept on the container, so labels
+ * made later (it isn't enhanced yet) get them too.
+ * @param {HTMLElement} container
+ * @param {{ before: string, after: string, canPick?: boolean, pickLabel?: string }} labels
+ */
+export function setCompareLabels(container, labels) {
+  if (!container) return;
+  container._compareLabels = labels;
+  const pick = container.querySelector('.compare-pick');
+  const after = container.querySelector('.compare-label--after');
+  if (pick) {
+    pick.querySelector('.compare-label-text').textContent = labels.before;
+    pick.disabled = !labels.canPick;
+    if (labels.pickLabel) pick.setAttribute('aria-label', labels.pickLabel);
+    else pick.removeAttribute('aria-label');
+  }
+  if (after) after.querySelector('.compare-label-text').textContent = labels.after;
+  container.querySelector('.compare-handle')?.setAttribute('aria-label', `Compare ${labels.before} and ${labels.after}`.replace(/\bBefore and After\b/, 'original and redesigned room'));
 }
 
 /** Enhance every compare container currently on the page. */

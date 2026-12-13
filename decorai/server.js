@@ -3,13 +3,13 @@ import nodeFetch from 'node-fetch';
 import cors from 'cors';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { randomUUID, randomBytes, createHmac, timingSafeEqual } from 'crypto';
+import { randomUUID, randomBytes, createHmac, timingSafeEqual, createHash } from 'crypto';
 import dotenv from 'dotenv';
 import Stripe from 'stripe';
 import nodemailer from 'nodemailer';
 import { createClient } from '@supabase/supabase-js';
 import { classifyPlan, Anthropic as PlanAnthropic } from './planClassifier.js';
-import { createRateLimiter } from './lib/rateLimit.js';
+import { createRateLimiter, createSharedRateStore } from './lib/rateLimit.js';
 import { sanitizeClientError } from './lib/clientErrors.js';
 import {
   createShares,
@@ -26,12 +26,17 @@ import { createQuota } from './lib/quota.js';
 import { createFreeDailyCap } from './lib/freeDailyCap.js';
 import { UPSCALE_MODEL, isUpscale, upscaleInput } from './lib/upscale.js';
 import { editImageParts } from './lib/editImages.js';
+import { paintOutlinePrompt, readOutlineRequest } from './lib/paintOutline.js';
+import { openaiImageModel, paintOutlineQuality, readEditSize } from './lib/openaiImage.js';
 import { createGenerationEvents, parseModelCosts, modelLabel } from './lib/generationEvents.js';
 import { isReturnPath } from './src/upgrade.js';
 import { parseShopConfig } from './src/shop.js';
 import Anthropic from '@anthropic-ai/sdk';
 import { shopPiecesSystem, SHOP_PIECES_SCHEMA, piecesFromPixels } from './src/shopPieces.js';
+import { fengShuiSystem, FENG_SHUI_SCHEMA, fengShuiFromPixels, fengShuiFromLegacy } from './src/fengShuiReport.js';
+import { STRUCTURE_CHECK_SCHEMA, STRUCTURE_CHECK_SYSTEM, structureCheckRequest, parseStructureCheck } from './src/roomStructure.js';
 import { imageSize } from './lib/imageSize.js';
+import { segmentImage, promptsFor } from './lib/segment.js';
 import { planDesignRetention, designLimitFor, DEFAULT_FREE_DESIGN_LIMIT, DEFAULT_SUBSCRIBER_DESIGN_LIMIT } from './lib/designRetention.js';
 import {
   resolveCorsOrigin,
@@ -615,8 +620,18 @@ function publicBaseUrl(req) {
   return (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
 }
 
-// ── Rate limiting (in-memory, single-instance) ─────────────────────────────
+// ── Rate limiting ──────────────────────────────────────────────────────────
 // Fixed-window counters keyed per-IP and/or per-account; see lib/rateLimit.js.
+// The limiters on paid AI calls and on anything that sends email count in
+// Supabase (sql/rate_limits.sql), so they hold across servers and deploys;
+// until that is run, or if the database is slow, each server counts in
+// memory. The general limiter and the log-only report limiters always count
+// in memory: they see far more traffic and guard nothing that costs money.
+// RATE_LIMIT_STORE=local keeps every limiter in memory.
+const rateStore = createSharedRateStore({
+  supabase: process.env.RATE_LIMIT_STORE?.trim() === 'local' ? null : supabase,
+  secret: SUPABASE_SERVICE_ROLE_KEY,
+});
 
 const ipKey = (req) => `ip:${req.ip}`;
 // Best-effort per-account key from the (unverified) JWT `sub` claim. Forging it
@@ -644,12 +659,16 @@ const generalLimiter = createRateLimiter({
 // Generation limiters (stricter): only on endpoints that create paid AI work.
 const GEN_WINDOW_MS = parseInt(process.env.RATE_LIMIT_GEN_WINDOW_MS) || 10 * ONE_MIN;
 const genIpLimiter = createRateLimiter({
+  name: 'gen-ip',
+  store: rateStore,
   windowMs: GEN_WINDOW_MS,
   max: parseInt(process.env.RATE_LIMIT_GEN_MAX_PER_IP) || 100,
   keyFn: ipKey,
   message: 'Generation rate limit reached for your network. Please try again later.',
 });
 const genUserLimiter = createRateLimiter({
+  name: 'gen-user',
+  store: rateStore,
   windowMs: GEN_WINDOW_MS,
   max: parseInt(process.env.RATE_LIMIT_GEN_MAX_PER_USER) || 40,
   keyFn: userKey,
@@ -671,6 +690,8 @@ const cspReportLimiter = createRateLimiter({
 });
 // "Report this image" on public share pages. Sends email, so keep it tight.
 const shareReportLimiter = createRateLimiter({
+  name: 'share-report',
+  store: rateStore,
   windowMs: 10 * ONE_MIN,
   max: parseInt(process.env.RATE_LIMIT_SHARE_REPORT_MAX) || 5,
   keyFn: ipKey,
@@ -678,6 +699,8 @@ const shareReportLimiter = createRateLimiter({
 });
 // Creating a share publishes an image on this domain — keep it deliberate.
 const shareCreateLimiter = createRateLimiter({
+  name: 'share-create',
+  store: rateStore,
   windowMs: 10 * ONE_MIN,
   max: parseInt(process.env.RATE_LIMIT_SHARE_MAX) || 10,
   keyFn: (req) => userKey(req) || ipKey(req),
@@ -686,6 +709,8 @@ const shareCreateLimiter = createRateLimiter({
 // Saving a design stores an image, so bound it per account even though the
 // library itself is capped.
 const designSaveLimiter = createRateLimiter({
+  name: 'design-save',
+  store: rateStore,
   windowMs: 10 * ONE_MIN,
   max: parseInt(process.env.RATE_LIMIT_DESIGN_SAVE_MAX) || 60,
   keyFn: (req) => userKey(req) || ipKey(req),
@@ -693,6 +718,8 @@ const designSaveLimiter = createRateLimiter({
 });
 // Feedback limiter: sends real email, so keep it tight.
 const feedbackLimiter = createRateLimiter({
+  name: 'feedback',
+  store: rateStore,
   windowMs: parseInt(process.env.RATE_LIMIT_FEEDBACK_WINDOW_MS) || 10 * ONE_MIN,
   max: parseInt(process.env.RATE_LIMIT_FEEDBACK_MAX) || 5,
   keyFn: ipKey,
@@ -1253,7 +1280,8 @@ app.post('/replicate/predictions', genIpLimiter, genUserLimiter, async (req, res
   }
 });
 
-// OpenAI image edit (gpt-image-2) — image-to-image generation
+// OpenAI image edit — image-to-image generation. The model is lib/openaiImage.js's.
+const OPENAI_IMAGE_MODEL = openaiImageModel();
 app.post('/openai/image-edit', genIpLimiter, genUserLimiter, async (req, res) => {
   const slot = await reserveGenerationSlot(req, res);
   if (!slot.ok) return;
@@ -1264,7 +1292,7 @@ app.post('/openai/image-edit', genIpLimiter, genUserLimiter, async (req, res) =>
     if (!sentAt) return;
     recordGenerationComplete({
       provider: 'openai',
-      model: 'openai/gpt-image-2',
+      model: `openai/${OPENAI_IMAGE_MODEL}`,
       userId: slot.userId || null,
       outcome,
       durationMs: Date.now() - sentAt,
@@ -1286,6 +1314,11 @@ app.post('/openai/image-edit', genIpLimiter, genUserLimiter, async (req, res) =>
       await slot.refund();
       return res.status(400).json({ error: 'imageBase64 and prompt are required' });
     }
+    const outSize = readEditSize(size);
+    if (!outSize) {
+      await slot.refund();
+      return res.status(400).json({ error: 'Unsupported size' });
+    }
     // The room, and "Your photo" second when there is one (lib/editImages.js).
     const parts = editImageParts(imageBase64, referenceBase64);
     if (parts.error) {
@@ -1294,16 +1327,16 @@ app.post('/openai/image-edit', genIpLimiter, genUserLimiter, async (req, res) =>
     }
 
     const form = new FormData();
-    form.append('model', 'gpt-image-2');
+    form.append('model', OPENAI_IMAGE_MODEL);
     form.append('prompt', prompt);
     form.append('n', '1');
-    form.append('size', size || 'auto');
+    form.append('size', outSize);
     if (quality) form.append('quality', quality);
     for (const img of parts.images) {
       form.append(parts.field, new Blob([img.buf], { type: img.mime }), img.filename);
     }
 
-    console.log(`[openai] image-edit size=${size || '1024x1024'} images=${parts.images.length}`);
+    console.log(`[openai] image-edit size=${outSize} images=${parts.images.length}`);
 
     sentAt = Date.now();
     const response = await fetch('https://api.openai.com/v1/images/edits', {
@@ -1732,22 +1765,84 @@ function removeWhiteBackground(svgString) {
   return processed;
 }
 
+// ── Feng shui report for a room photo (src/fengShuiReport.js) ──────────────
+// A score, five measures, the elements, and suggestions that each say how to
+// show them: one thing changed (with its box, painted into "Edit one
+// thing"), something added or the whole room, or advice. Claude boxes things
+// by the photo's pixels, which is why the photo goes to it; without a Claude key, gpt-4o's older analysis
+// answers below, with every suggestion shown on the whole picture.
+const FENG_SHUI_DEFAULT_MODEL = 'claude-sonnet-5-5';
+const FENG_SHUI_MODEL = (() => {
+  const wanted = (process.env.FENG_SHUI_MODEL || '').trim();
+  if (!wanted) return FENG_SHUI_DEFAULT_MODEL;
+  if (/^claude-[a-z0-9.-]+$/.test(wanted)) return wanted;
+  console.warn(`[feng-shui] FENG_SHUI_MODEL=${wanted} is not a Claude model; using ${FENG_SHUI_DEFAULT_MODEL}.`);
+  return FENG_SHUI_DEFAULT_MODEL;
+})();
+
+/** The report from Claude, or a { status, error } to send instead. */
+async function fengShuiReportFromClaude(client, image) {
+  const photo = checkImage(image);
+  if (!photo) return { status: 400, error: 'imageBase64 (a data URL under 3 MB) is required' };
+  const size = imageSize(Buffer.from(photo.source.data, 'base64'));
+  if (!size) return { status: 400, error: 'Could not read the image' };
+  const response = await client.messages.create({
+    model: FENG_SHUI_MODEL,
+    max_tokens: 6000,
+    // Low effort: a considered read of one photo, wanted in seconds.
+    output_config: { effort: 'low', format: { type: 'json_schema', schema: FENG_SHUI_SCHEMA } },
+    system: fengShuiSystem(size.width, size.height),
+    messages: [{
+      role: 'user',
+      content: [photo, { type: 'text', text: 'Write the feng shui report for this room.' }],
+    }],
+  });
+  if (response.stop_reason !== 'end_turn') {
+    console.warn('[feng-shui] report ended with', response.stop_reason, response.stop_details?.category || '');
+    return { status: 502, error: 'Could not read this room. Try again, or try another photo.' };
+  }
+  let raw = null;
+  const text = response.content.find((b) => b.type === 'text')?.text;
+  try { raw = JSON.parse(text || '{}'); } catch { /* none */ }
+  const report = fengShuiFromPixels(raw, size.width, size.height);
+  return report ? { report } : { status: 502, error: 'Could not read this room. Try again, or try another photo.' };
+}
+
 // Feng Shui Analysis endpoint — floor-plan layout (layout editor) or room photo (design flow)
 app.post('/api/feng-shui', genIpLimiter, genUserLimiter, async (req, res) => {
   try {
     const user = await getAuthUser(req, res, { requireConfirmed: true });
     if (!user) return;
 
-    const apiKey = process.env.OPENAI_API_KEY;
-    if (!apiKey) {
-      return res.status(500).json({ error: 'OpenAI API key not configured' });
-    }
-
     const { floorPlanData, imageBase64, analysisType } = req.body;
     const isRoomPhoto = analysisType === 'room-photo' || (!floorPlanData && imageBase64);
 
     if (!imageBase64 && !floorPlanData) {
       return res.status(400).json({ error: 'imageBase64 or floorPlanData is required' });
+    }
+
+    const claude = isRoomPhoto ? getShopPiecesClient() : null;
+    if (claude) {
+      try {
+        const out = await fengShuiReportFromClaude(claude, imageBase64);
+        if (out.report) return res.json(out.report);
+        return res.status(out.status).json({ error: out.error });
+      } catch (err) {
+        if (err instanceof Anthropic.RateLimitError) {
+          console.warn('[feng-shui] rate limited by Anthropic');
+          return res.status(503).json({ error: 'Busy — try again shortly' });
+        }
+        if (err instanceof Anthropic.APIError) {
+          console.error('feng-shui Anthropic error:', err.status, err.message);
+          return res.status(502).json({ error: 'Could not read this room. Try again, or try another photo.' });
+        }
+        throw err;
+      }
+    }
+
+    const apiKey = process.env.OPENAI_API_KEY;
+    if (!apiKey) {
+      return res.status(500).json({ error: 'OpenAI API key not configured' });
     }
 
     const systemPrompt = isRoomPhoto
@@ -1888,6 +1983,13 @@ Return this exact JSON structure:
       return res.status(500).json({ error: 'Invalid response from AI', raw: content });
     }
 
+    // A room photo gets the same report Claude's answer makes; the floor
+    // plan's answer goes to its editor as it is.
+    if (isRoomPhoto) {
+      const report = fengShuiFromLegacy(parsed);
+      if (!report) return res.status(502).json({ error: 'Could not read this room. Try again, or try another photo.' });
+      return res.json(report);
+    }
     res.json(parsed);
   } catch (err) {
     console.error('Feng shui analysis error:', err);
@@ -1901,6 +2003,8 @@ Return this exact JSON structure:
 // they do it. A cheap vision call that runs before the region removal,
 // so it has its own limiter and doesn't count as a generation.
 const identifyRegionLimiter = createRateLimiter({
+  name: 'identify-region',
+  store: rateStore,
   windowMs: GEN_WINDOW_MS,
   max: parseInt(process.env.RATE_LIMIT_IDENTIFY_MAX_PER_IP) || 60,
   keyFn: ipKey,
@@ -1979,6 +2083,155 @@ app.post('/api/identify-region', identifyRegionLimiter, async (req, res) => {
   }
 });
 
+// Tap to select (lib/segment.js): outlines of the walls, floor and furniture in
+// a photo, fetched when region editing opens so a tap can select exactly one
+// thing. A fraction of a cent of GPU per photo; its own limiter, not a
+// generation. The same photo asked for again (a reopen, a retry) is answered
+// from memory.
+const segmentLimiter = createRateLimiter({
+  name: 'segment',
+  store: rateStore,
+  windowMs: GEN_WINDOW_MS,
+  // Two requests per photo (surfaces, then things).
+  max: parseInt(process.env.RATE_LIMIT_SEGMENT_MAX_PER_IP) || 120,
+  keyFn: ipKey,
+  message: 'Too many requests — please try again shortly.',
+});
+const SEGMENT_CACHE_MAX = 40;
+const segmentCache = new Map(); // sha1 of the image:set → response body
+
+app.post('/api/segment', segmentLimiter, async (req, res) => {
+  try {
+    const auth = await getAuthUserQuiet(req, { requireConfirmed: true });
+    if (auth.reject) return res.status(auth.reject.status).json({ error: auth.reject.error });
+    if (!auth.user && !anonymousGenerationsEnabled()) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+    const apiKey = process.env.REPLICATE_API_KEY;
+    if (!apiKey) return res.status(503).json({ error: 'Not available' });
+
+    const { image, set } = req.body || {};
+    if (typeof image !== 'string' || !/^data:image\/(png|jpe?g|webp);base64,/.test(image)) {
+      return res.status(400).json({ error: 'image (a data URL) is required' });
+    }
+    // 'surfaces' (wall, floor, ceiling) first, then 'things'; or all at once.
+    const prompts = promptsFor(set);
+    const setName = ['surfaces', 'things'].includes(set) ? set : 'all';
+    // The client sends a ~1024px JPEG; anything this large isn't from the app.
+    if (image.length > 3 * 1024 * 1024) return res.status(413).json({ error: 'Image too large' });
+
+    const key = `${createHash('sha1').update(image).digest('hex')}:${setName}`;
+    const cached = segmentCache.get(key);
+    if (cached) return res.json(cached);
+
+    const t0 = Date.now();
+    const { masks, failed } = await segmentImage({ image, apiKey, prompts });
+    if (!masks.length && failed.length) {
+      console.warn('[segment] every prompt failed:', failed.join(', '));
+      return res.status(502).json({ error: 'Could not outline this photo' });
+    }
+    console.log(`[segment] ${setName}: ${masks.length} outlines in ${Date.now() - t0} ms${failed.length ? `; failed: ${failed.join(', ')}` : ''}`);
+    const body = { masks };
+    // Only a complete answer is kept: a retry may fill in what failed.
+    if (!failed.length) {
+      segmentCache.set(key, body);
+      if (segmentCache.size > SEGMENT_CACHE_MAX) segmentCache.delete(segmentCache.keys().next().value);
+    }
+    res.json(body);
+  } catch (err) {
+    console.error('segment error:', err);
+    res.status(500).json({ error: 'Server error outlining the photo' });
+  }
+});
+
+// ── Exact outline for Paint color (lib/paintOutline.js, src/paintOutline.js) ──
+// The image model repaints the marked wall in one flat key color; the browser
+// takes the wall's outline from where that color landed and paints the
+// chosen color itself. A free generation (today's cap), never saved as a
+// design. The prompt is ours: the browser sends only the marked photo.
+const PAINT_OUTLINE_QUALITY = paintOutlineQuality();
+const paintOutlineCache = new Map();
+const PAINT_OUTLINE_CACHE_MAX = 20;
+
+app.post('/api/paint-outline', genIpLimiter, genUserLimiter, async (req, res) => {
+  let freeSlot = null;
+  let userId = null;
+  let sentAt = 0;
+  const record = (outcome, error = null) => {
+    if (!sentAt) return;
+    recordGenerationComplete({
+      provider: 'openai',
+      model: `openai/${OPENAI_IMAGE_MODEL}`,
+      userId,
+      outcome,
+      durationMs: Date.now() - sentAt,
+      error,
+    });
+    sentAt = 0;
+  };
+  try {
+    const apiKey = process.env.OPENAI_API_KEY;
+    if (!apiKey) return res.status(503).json({ error: 'Not available' });
+    const auth = await getAuthUserQuiet(req, { requireConfirmed: true });
+    if (auth.reject) return res.status(auth.reject.status).json({ error: auth.reject.error });
+    if (!auth.user) return res.status(401).json({ error: 'Sign in to fit the edges exactly.' });
+    userId = auth.user.id;
+
+    const r = readOutlineRequest(req.body);
+    if (!r.ok) return res.status(r.status || 400).json({ error: r.error });
+
+    const cacheKey = `${createHash('sha1').update(r.image).digest('hex')}:${r.size}:${r.key}`;
+    const cached = paintOutlineCache.get(cacheKey);
+    if (cached) return res.json(cached);
+
+    freeSlot = await reserveFreeDailyGeneration(auth.user.id);
+    if (!freeSlot.ok) {
+      return res.status(429).json({
+        error: `You've used today's ${freeSlot.limit} free designs, so the edges can't be fitted until midnight UTC.`,
+        code: 'DAILY_FREE_LIMIT',
+        dailyLimit: freeSlot.limit,
+      });
+    }
+
+    const form = new FormData();
+    form.append('model', OPENAI_IMAGE_MODEL);
+    form.append('prompt', paintOutlinePrompt(r.key));
+    form.append('n', '1');
+    form.append('size', r.size);
+    form.append('quality', PAINT_OUTLINE_QUALITY);
+    form.append('image[]', new Blob([r.buf], { type: r.mime }), r.mime === 'image/png' ? 'room.png' : 'room.jpg');
+
+    sentAt = Date.now();
+    const response = await fetch('https://api.openai.com/v1/images/edits', {
+      method: 'POST',
+      timeoutMs: PROVIDER_LONG_TIMEOUT_MS,
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+    });
+    const data = await response.json().catch(() => ({}));
+    const b64 = response.ok ? data?.data?.[0]?.b64_json : null;
+    if (!b64) {
+      console.error('[paint-outline] OpenAI error:', response.status, data?.error?.message || 'no image');
+      record('failed', data?.error?.message || `HTTP ${response.status}`);
+      if (freeSlot?.ok) await freeSlot.refund().catch(() => {});
+      freeSlot = null;
+      return res.status(502).json({ error: 'Could not fit the edges' });
+    }
+    console.log(`[paint-outline] ${r.size} ${r.key} ${PAINT_OUTLINE_QUALITY} in ${Date.now() - sentAt} ms`);
+    record('succeeded');
+    const body = { image: `data:image/png;base64,${b64}` };
+    paintOutlineCache.set(cacheKey, body);
+    if (paintOutlineCache.size > PAINT_OUTLINE_CACHE_MAX) paintOutlineCache.delete(paintOutlineCache.keys().next().value);
+    res.json(body);
+  } catch (error) {
+    console.error('Error in /api/paint-outline:', error);
+    record('failed', error?.message || 'error');
+    if (freeSlot?.ok) await freeSlot.refund().catch(() => {});
+    if (isTimeoutError(error)) return res.status(504).json({ error: PROVIDER_TIMEOUT_MESSAGE });
+    res.status(500).json({ error: 'Server error fitting the edges' });
+  }
+});
+
 // ── Shop what's in the picture (src/shopPieces.js) ─────────────────────────
 // Names the pieces in a version and where each one is, so Shop this look can
 // search for them and a marker can sit on each. One vision call per version
@@ -2007,6 +2260,8 @@ function getShopPiecesClient() {
 }
 
 const shopPiecesLimiter = createRateLimiter({
+  name: 'shop-pieces',
+  store: rateStore,
   windowMs: GEN_WINDOW_MS,
   max: parseInt(process.env.RATE_LIMIT_SHOP_PIECES_MAX_PER_IP) || 30,
   keyFn: ipKey,
@@ -2070,6 +2325,83 @@ app.post('/api/shop/pieces', shopPiecesLimiter, async (req, res) => {
     }
     console.error('shop-pieces error:', err);
     res.status(500).json({ error: 'Server error reading the picture' });
+  }
+});
+
+// ── Keep the room (src/roomStructure.js) ───────────────────────────────────
+// Compares a new version with the image it started from and lists any wall,
+// window, door or camera change the request didn't ask for, so the result can
+// say so and offer Try again. Two ~1024px images to Haiku at low effort cost
+// well under a tenth of a cent per version.
+const STRUCTURE_CHECK_MODEL = 'claude-haiku-5-5';
+const structureCheckLimiter = createRateLimiter({
+  name: 'structure-check',
+  store: rateStore,
+  windowMs: GEN_WINDOW_MS,
+  max: parseInt(process.env.RATE_LIMIT_STRUCTURE_CHECK_MAX_PER_IP) || 30,
+  keyFn: ipKey,
+  message: 'Too many requests — please try again shortly.',
+});
+
+/** A ~1024px image the client sent as a data URL, or null. */
+function checkImage(value) {
+  const match = typeof value === 'string' && value.match(/^data:image\/(png|jpe?g|webp);base64,(.+)$/);
+  if (!match || value.length > 3 * 1024 * 1024) return null;
+  return { type: 'image', source: { type: 'base64', media_type: match[1] === 'jpg' ? 'image/jpeg' : `image/${match[1]}`, data: match[2] } };
+}
+
+app.post('/api/structure-check', structureCheckLimiter, async (req, res) => {
+  try {
+    const auth = await getAuthUserQuiet(req, { requireConfirmed: true });
+    if (auth.reject) return res.status(auth.reject.status).json({ error: auth.reject.error });
+    if (!auth.user && !anonymousGenerationsEnabled()) {
+      return res.status(401).json({ error: 'Unauthorized' });
+    }
+    const client = getShopPiecesClient();
+    if (!client) return res.status(503).json({ error: 'Not available' });
+
+    const { before, after, instruction } = req.body || {};
+    const beforeImage = checkImage(before);
+    const afterImage = checkImage(after);
+    if (!beforeImage || !afterImage) return res.status(400).json({ error: 'before and after (data URLs, under 3 MB) are required' });
+
+    const response = await client.messages.create({
+      model: STRUCTURE_CHECK_MODEL,
+      max_tokens: 2000,
+      // Low effort: a side-by-side comparison, wanted soon after the picture.
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: STRUCTURE_CHECK_SCHEMA } },
+      system: STRUCTURE_CHECK_SYSTEM,
+      messages: [{
+        role: 'user',
+        content: [
+          { type: 'text', text: 'The photo the redesign started from:' },
+          beforeImage,
+          { type: 'text', text: 'The redesign:' },
+          afterImage,
+          { type: 'text', text: structureCheckRequest(instruction) },
+        ],
+      }],
+    });
+    // A declined or cut-off answer says nothing about the room: no note.
+    if (response.stop_reason !== 'end_turn') {
+      console.warn('[structure] check ended with', response.stop_reason, response.stop_details?.category || '');
+      return res.json(parseStructureCheck(null));
+    }
+    let raw = null;
+    const text = response.content.find((b) => b.type === 'text')?.text;
+    try { raw = JSON.parse(text || '{}'); } catch { /* none */ }
+    res.json(parseStructureCheck(raw));
+  } catch (err) {
+    if (err instanceof Anthropic.RateLimitError) {
+      console.warn('[structure] check rate limited by Anthropic');
+      return res.status(503).json({ error: 'Busy — try again shortly' });
+    }
+    if (err instanceof Anthropic.APIError) {
+      console.error('structure-check Anthropic error:', err.status, err.message);
+      return res.status(502).json({ error: 'Could not compare the pictures' });
+    }
+    console.error('structure-check error:', err);
+    res.status(500).json({ error: 'Server error comparing the pictures' });
   }
 });
 
@@ -2422,9 +2754,9 @@ app.get('/s/:id/:file(card|og).jpg', async (req, res) => {
 // script, like the share page; the only difference in policy is that this
 // page may submit a form to this site.
 const SHARE_REPORT_CSP = SHARE_PAGE_CSP.replace("form-action 'none'", "form-action 'self'");
-// One report per visitor per share per day: a second click is thanked, not
-// counted or emailed again.
-const shareReportsSeen = new Map();
+// One report per visitor per share per UTC day: a second click is thanked,
+// not counted or emailed again. Counted in the shared store, so a second
+// server doesn't email it again either.
 const SHARE_REPORT_DEDUPE_MS = 24 * 60 * ONE_MIN;
 
 app.get('/s/:id/report', async (req, res) => {
@@ -2456,12 +2788,8 @@ app.post(
       if (!share) return res.status(404).type('html').send(renderShareGonePage({ baseUrl: base }));
       const reason = Object.hasOwn(SHARE_REPORT_REASONS, req.body?.reason) ? req.body.reason : 'other';
 
-      const now = Date.now();
-      const key = `${ipKey(req)}|${share.id}`;
-      const seenAt = shareReportsSeen.get(key);
-      if (!seenAt || now - seenAt > SHARE_REPORT_DEDUPE_MS) {
-        if (shareReportsSeen.size > 5000) shareReportsSeen.clear();
-        shareReportsSeen.set(key, now);
+      const seen = await rateStore.hit(`share-report-seen:${ipKey(req)}|${share.id}`, SHARE_REPORT_DEDUPE_MS);
+      if (seen.count === 1) {
         await shares.recordReport(share.id);
         console.warn(`[share-report] ${share.id} reason=${reason} owner=${share.user_id}`);
         if (feedbackTransporter) {
@@ -3117,7 +3445,7 @@ app.get('/api/designs', async (req, res) => {
     const limit = Math.min(parseInt(req.query.limit) || 50, 100);
     const offset = Math.max(parseInt(req.query.offset) || 0, 0);
 
-    const [{ data, error, count }, sub] = await Promise.all([
+    const [{ data, error, count }, sub, designRooms] = await Promise.all([
       supabase
         .from('user_generated_designs')
         .select('id, storage_path, prompt, model, source_type, metadata, created_at', { count: 'exact' })
@@ -3125,6 +3453,8 @@ app.get('/api/designs', async (req, res) => {
         .order('created_at', { ascending: false })
         .range(offset, offset + limit - 1),
       getActiveSubscription(user.id),
+      // The room each design belongs to (none until rooms are set up).
+      roomsReady ? rooms.designRooms(user.id).catch(() => new Map()) : new Map(),
     ]);
 
     if (error) {
@@ -3132,7 +3462,11 @@ app.get('/api/designs', async (req, res) => {
       return res.status(500).json({ error: 'Failed to fetch designs' });
     }
 
-    const list = await attachSignedUrls(data || []);
+    const list = (await attachSignedUrls(data || []))
+      .map((design) => {
+        const room = designRooms.get(design.id);
+        return { ...design, roomId: room?.id || null, roomName: room?.name || null };
+      });
     const subscriber = !!sub;
     res.json({
       designs: list,

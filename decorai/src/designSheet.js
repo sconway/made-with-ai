@@ -27,7 +27,7 @@ export const SHEET_MAX_SHOP_ROWS = 8;
 /**
  * What the sheet says, from a version's saved metadata.
  * @param {object} args
- * @param {{ styleName?: string|null, palette?: { name?: string, colors?: Array<{ name?: string, hex: string }> }|null }|null} args.metadata
+ * @param {{ styleName?: string|null, palette?: { name?: string, colors?: Array<{ name?: string, hex: string }> }|null, paints?: Array<{ name?: string, hex: string }> }|null} args.metadata
  * @param {{ name: string, swatches?: string[]|null }|null} args.style  the catalogue style, or "Your photo", if known
  * @param {{ rows: Array<{ label: string, links: Array<{ name: string, url: string }> }> }|null} args.shopList  buildShopList's result, or null
  * @param {Date} args.date
@@ -49,6 +49,15 @@ export function sheetContent({ metadata, style, shopList, date }) {
     } else if (style?.swatches?.length) {
         colorsTitle = 'From the style';
         colors = style.swatches.map((hex) => ({ name: nameForHex(hex) || hex, hex: hex.toLowerCase() }));
+    }
+    // Paint colors chosen on the version (src/paintColor.js) come first: they're
+    // the ones to buy. Named with their code, which is what the store needs.
+    const paints = (Array.isArray(metadata?.paints) ? metadata.paints : [])
+        .filter((p) => /^#[0-9a-f]{6}$/i.test(p?.hex || ''))
+        .map((p) => ({ name: p.name && p.name.toUpperCase() !== p.hex.toUpperCase() ? `${p.name} ${p.hex.toUpperCase()}` : p.hex.toUpperCase(), hex: p.hex.toLowerCase() }));
+    if (paints.length) {
+        colorsTitle = colors.length ? 'Paint and colors' : 'Paint';
+        colors = [...paints, ...colors.filter((c) => !paints.some((p) => p.hex === c.hex))];
     }
 
     const shopping = (shopList?.rows || [])

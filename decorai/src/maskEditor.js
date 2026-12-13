@@ -33,6 +33,16 @@
  * the eraser also clears the object's shadow just outside the mask, and
  * pasting back only the masked area cut that shadow off in a visible seam.
  *
+ * ── Tap to select ─────────────────────────────────────────────────────────
+ * Once the photo's outlines are in (setSegments; src/segments.js picks which
+ * one a tap means), a tap selects the thing under it exactly, as a "fill"
+ * stroke: { fill: id, label, alpha (a canvas, opaque inside), box }. It sits
+ * in the same list as brush strokes, so undo, brushing more and every export
+ * below treat it like paint. A drag still paints. A tap never paints: until
+ * what it selects is ready, a small marker pulses where it landed (busy()),
+ * a tap made while the outlines are on their way (setOutlinesPending) waits
+ * for them, and a tap on nothing outlined selects nothing (onMiss).
+ *
  * ── Geometry ──────────────────────────────────────────────────────────────
  * Strokes are stored in the IMAGE's normalised coordinate space (0..1 of its
  * natural width/height), not the container's. The images in this app are
@@ -41,6 +51,56 @@
  * the same image pixel. Every pointer position is mapped through the image's
  * rendered content rect (object-fit + object-position) before it's stored.
  */
+
+import { candidatesAt, nextTap, displayLabel } from './segments.js';
+
+/**
+ * The selection's outline, anti-aliased: a dark line just outside the edge
+ * and a light one just inside, placed by each pixel's distance from where the
+ * selection crosses half (its alpha softened, over its slope), so a slanted
+ * edge is a smooth line, not a staircase. The photo's border isn't an edge.
+ * src: the selection's RGBA (alpha = selected); out: RGBA to draw into.
+ */
+export function drawEdge(src, w, h, out, scale = 1) {
+    const n = w * h;
+    const r = Math.max(1, Math.round(1.5 * scale));
+    // Softened alpha (a box blur each way), so the slope reaches as far as the lines do.
+    const a = new Float32Array(n), tmp = new Float32Array(n);
+    for (let i = 0; i < n; i++) a[i] = src[i * 4 + 3] / 255;
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            let sum = 0, m = 0;
+            for (let k = Math.max(0, x - r); k <= Math.min(w - 1, x + r); k++) { sum += a[y * w + k]; m++; }
+            tmp[y * w + x] = sum / m;
+        }
+    }
+    for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+            let sum = 0, m = 0;
+            for (let k = Math.max(0, y - r); k <= Math.min(h - 1, y + r); k++) { sum += tmp[k * w + x]; m++; }
+            a[y * w + x] = sum / m;
+        }
+    }
+    const cover = (lo, hi, d) => Math.max(0, Math.min(1, Math.min(d - lo, hi - d) + 0.5));
+    for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+            const i = y * w + x;
+            const gx = (a[i + 1] - a[i - 1]) / 2, gy = (a[i + w] - a[i - w]) / 2;
+            const g = Math.hypot(gx, gy);
+            if (g < 1e-3) continue;
+            const d = (a[i] - 0.5) / g; // distance from the edge in pixels, + inside
+            const dark = cover(-1.2 * scale, 0, d), light = cover(0, 1 * scale, d);
+            if (!dark && !light) continue;
+            const o = i * 4;
+            const al = dark * 235 + light * 240 * (1 - dark);
+            const t = dark / (dark + light || 1);
+            out[o] = Math.round(255 + (49 - 255) * t);
+            out[o + 1] = Math.round(255 + (46 - 255) * t);
+            out[o + 2] = Math.round(255 + (129 - 255) * t);
+            out[o + 3] = Math.round(al);
+        }
+    }
+}
 
 const BRUSH_MIN = 8;
 const BRUSH_MAX = 160;
@@ -79,12 +139,29 @@ export class MaskEditor {
         this.onStrokeStart = null;
         /** Called after the canvas is re-laid over the image. */
         this.onLayout = null;
+        /** Called when a tap selects an outline (src/segments.js). */
+        this.onPick = null;
+        /** Called when a tap lands on nothing outlined (nothing is selected). */
+        this.onMiss = null;
+        /** Called with true when a tap starts being worked on, false when none are left (busy()). */
+        this.onBusy = null;
 
         // { erase, size, points: [{x,y}] } — x/y and size are fractions of the
         // image's natural width/height (size: of its width).
         this.strokes = [];
         this._current = null;
         this._content = null;
+        // Tap to select: outlines (src/segments.js) and how to get one's mask.
+        this._segments = [];
+        this._alphaFor = null;
+        this._tapping = Promise.resolve();
+        // Outlines being redrawn for what's selected (setSegments).
+        this._refreshing = new Set();
+        this._outlinesPending = false;
+        // Taps being worked on, each { x, y, waiting, el }: waiting for the outlines, or being selected.
+        this._markers = [];
+        this._preview = null;
+        this._fitted = null;
 
         this.canvas = document.createElement('canvas');
         this.canvas.className = 'mask-canvas';
@@ -159,6 +236,7 @@ export class MaskEditor {
         this.canvas.height = Math.round(i.height * dpr);
         this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
         this._content = this._contentRect();
+        this._markers.forEach((m) => this._placeMarker(m));
         this._redraw();
         this.onLayout?.();
     }
@@ -251,6 +329,8 @@ export class MaskEditor {
 
         this.canvas.addEventListener('pointerdown', (e) => {
             if (!this._content) return;
+            // Locked: no strokes or taps, and a finger scrolls the page as usual.
+            if (this._locked) { e.stopPropagation(); return; }
             // Painting must not also drag a compare divider or open an overlay.
             e.preventDefault();
             e.stopPropagation();
@@ -358,7 +438,19 @@ export class MaskEditor {
                 if (!tracked) return; // already handled (e.g. pointerup, then lostpointercapture)
             }
             if (!this._current) return;
+            const stroke = this._current;
             this._current = null;
+            if (e.type === 'pointerup' && this._isTap(stroke)) {
+                this.strokes.splice(this.strokes.indexOf(stroke), 1);
+                this._redraw();
+                if (!this.hasSegments()) {
+                    // The outlines are on their way: the tap waits for them.
+                    this._addMarker(stroke.points[0], true);
+                    return;
+                }
+                this._tap(stroke.points[0]);
+                return;
+            }
             this.onChange?.();
         };
         this.canvas.addEventListener('pointerup', end);
@@ -373,6 +465,10 @@ export class MaskEditor {
      */
     _paintStrokes(ctx, ox, oy, sw, sh, paint) {
         for (const stroke of this.strokes) {
+            if (stroke.fill) {
+                ctx.drawImage(tinted(stroke, paint), ox, oy, sw, sh);
+                continue;
+            }
             ctx.save();
             ctx.globalCompositeOperation = stroke.erase ? 'destination-out' : 'source-over';
             ctx.strokeStyle = paint;
@@ -408,8 +504,273 @@ export class MaskEditor {
         this.ctx.beginPath();
         this.ctx.rect(k.left, k.top, k.width, k.height);
         this.ctx.clip();
-        this._paintStrokes(this.ctx, k.left, k.top, k.width, k.height, 'rgba(99, 102, 241, 0.55)');
+        if (this._preview) {
+            // A paint color being tried (src/paintColor.js): the photo as it
+            // would come out, in place of the selection's tint.
+            this.ctx.drawImage(this._preview, k.left, k.top, k.width, k.height);
+        } else {
+            const fitted = this._fittedMask();
+            if (fitted) this.ctx.drawImage(this._tinted(fitted), k.left, k.top, k.width, k.height);
+            else this._paintStrokes(this.ctx, k.left, k.top, k.width, k.height, 'rgba(99, 102, 241, 0.45)');
+            // A crisp line around what's selected, drawn at the screen's own
+            // pixels, so the edge reads exactly (not while a stroke is being drawn).
+            if (!this._current) {
+                const edge = this._selectionEdge(k);
+                if (edge) this.ctx.drawImage(edge, k.left, k.top, k.width, k.height);
+            }
+        }
         this.ctx.restore();
+    }
+
+    /**
+     * The selection's outline at screen pixels: a white line just inside the
+     * edge and a dark one just outside, so it shows on light and dark walls.
+     * Cached until the selection or the size changes.
+     */
+    _selectionEdge(k) {
+        if (!this.hasMask()) return null;
+        const dpr = window.devicePixelRatio || 1;
+        const w = Math.max(1, Math.round(k.width * dpr)), h = Math.max(1, Math.round(k.height * dpr));
+        const fitted = this._fittedMask();
+        const key = `${w}x${h}|${this.selectionKey()}${fitted ? '|fitted' : ''}`;
+        if (this._edge?.key === key) return this._edge.canvas;
+        let sel;
+        if (fitted) {
+            sel = makeCanvas(w, h);
+            sel.getContext('2d').drawImage(fitted, 0, 0, w, h);
+        } else {
+            sel = this.selectionCanvas(w, h);
+        }
+        if (!sel) return null;
+        const src = sel.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+        const out = new ImageData(w, h);
+        drawEdge(src, w, h, out.data, Math.max(1, dpr * 0.75));
+        const canvas = makeCanvas(w, h);
+        canvas.getContext('2d').putImageData(out, 0, 0);
+        this._edge = { key, canvas };
+        return canvas;
+    }
+
+    /**
+     * Show a picture over the photo instead of the selection's tint (a paint
+     * color's preview), or null to go back to the tint. Any new stroke or tap
+     * ends it: the preview is of the old selection.
+     */
+    /**
+     * The exact outline of what's selected (Paint's fitted wall,
+     * src/paintOutline.js: opaque = selected), shown in place of the tap's for
+     * as long as the selection is the one it was fitted for (selectionKey).
+     * Only what's drawn changes: what's selected stays the tap's.
+     */
+    setFitted(mask, key) {
+        this._fitted = mask ? { mask, key } : null;
+        this._redraw();
+    }
+
+    _fittedMask() {
+        const f = this._fitted;
+        return f && this.hasMask() && f.key === this.selectionKey() ? f.mask : null;
+    }
+
+    /** A fitted outline in the selection's tint. Cached per outline. */
+    _tinted(mask) {
+        if (this._tint?.mask === mask) return this._tint.canvas;
+        const canvas = makeCanvas(mask.width, mask.height);
+        const cx = canvas.getContext('2d');
+        cx.fillStyle = 'rgba(99, 102, 241, 0.45)';
+        cx.fillRect(0, 0, canvas.width, canvas.height);
+        cx.globalCompositeOperation = 'destination-in';
+        cx.drawImage(mask, 0, 0);
+        this._tint = { mask, canvas };
+        return canvas;
+    }
+
+    setPreview(canvas) {
+        this._preview = canvas || null;
+        this._redraw();
+    }
+
+    hasPreview() { return !!this._preview; }
+
+    /** The selection drawn at w × h (opaque = selected), or null if nothing is. */
+    selectionCanvas(w, h) {
+        if (!this.hasMask()) return null;
+        const c = makeCanvas(w, h);
+        this._paintStrokes(c.getContext('2d'), 0, 0, w, h, 'rgba(0,0,0,1)');
+        return c;
+    }
+
+    /**
+     * The photo's outlines, for tap to select.
+     * @param {Array<object>} segments  from src/segments.js (cleanSegments + groupSegments)
+     * @param {(seg: object) => Promise<HTMLCanvasElement|null>} alphaFor
+     *   the outline as a canvas at any size, opaque inside, transparent outside
+     */
+    setSegments(segments, alphaFor) {
+        this._segments = Array.isArray(segments) ? segments : [];
+        this._alphaFor = alphaFor || null;
+        if (!this.hasSegments()) return;
+        // Taps made while waiting become selections, in the order they were made.
+        for (const m of this._markers.filter((q) => q.waiting)) {
+            m.waiting = false;
+            this._tap(m, m);
+        }
+        // Better outlines (a wall with the doors now cut out): what's selected
+        // follows, taps still being made included (they began with the old
+        // outlines, and would otherwise land with them).
+        const job = this._tapping.then(() => Promise.all(this.strokes.map((st) => {
+            const seg = st.fill && this._segments.find((x) => x.id === st.fill);
+            if (!seg) return null;
+            return this._alphaFor(seg).then((alpha) => {
+                if (!alpha || !this.strokes.includes(st) || st.alpha === alpha) return;
+                st.alpha = alpha;
+                st.box = seg.box;
+                delete st._tints; // drawn from the old outline
+                this._redraw();
+                this.onChange?.();
+            }).catch(() => {});
+        }))).catch(() => {}).finally(() => this._refreshing.delete(job));
+        this._refreshing.add(job);
+    }
+
+    hasSegments() { return this._segments.length > 0 && !!this._alphaFor; }
+
+    /** True while the rest of the outlines (the furniture, which cuts a wall's doors out) are still coming. */
+    outlinesPending() { return !!this._outlinesPending; }
+
+    /**
+     * Resolves once the selection is what it will be: the rest of the
+     * outlines are in (or `wait` ms passed), taps in progress are done, and
+     * outlines being redrawn for what's selected are redrawn.
+     */
+    async settled({ wait = 20_000 } = {}) {
+        if (this._outlinesWait) await Promise.race([this._outlinesWait, new Promise((r) => setTimeout(r, wait))]);
+        for (let i = 0; i < 4; i++) {
+            await this._tapping;
+            if (!this._refreshing.size) return;
+            await Promise.all([...this._refreshing]);
+        }
+    }
+
+    /**
+     * Whether the outlines are on their way. While they are, a tap is held
+     * (shown as a dab) for them; when they won't come, held taps stay dabs.
+     */
+    setOutlinesPending(on) {
+        this._outlinesPending = !!on;
+        if (on) {
+            this._outlinesWait ||= new Promise((resolve) => { this._outlinesDone = resolve; });
+            return;
+        }
+        this._outlinesDone?.();
+        this._outlinesWait = null;
+        this._outlinesDone = null;
+        // Taps still waiting won't get any (the outlines failed): they select nothing.
+        for (const m of this._markers.filter((q) => q.waiting)) this._removeMarker(m);
+    }
+
+    /** True while a tap is waiting for the outlines. */
+    hasPendingTap() { return this._markers.some((m) => m.waiting); }
+
+    /** True while a tap is being worked on: waiting for the outlines, or its selection being made. */
+    busy() { return this._markers.length > 0; }
+
+    /** A small pulsing marker where a tap landed, until it's done (busy()). */
+    _addMarker(point, waiting) {
+        const el = document.createElement('div');
+        el.className = 'tap-marker';
+        el.setAttribute('aria-hidden', 'true');
+        const m = { x: point.x, y: point.y, waiting, el };
+        this.container.appendChild(el);
+        this._placeMarker(m);
+        this._markers.push(m);
+        if (this._markers.length === 1) this.onBusy?.(true);
+        return m;
+    }
+
+    _placeMarker(m) {
+        const k = this._content;
+        if (!k) return;
+        const left = (parseFloat(this.canvas.style.left) || 0) + k.left + m.x * k.width;
+        const top = (parseFloat(this.canvas.style.top) || 0) + k.top + m.y * k.height;
+        Object.assign(m.el.style, { left: `${left}px`, top: `${top}px` });
+    }
+
+    _removeMarker(m) {
+        const i = this._markers.indexOf(m);
+        if (i < 0) return;
+        this._markers.splice(i, 1);
+        m.el.remove();
+        if (!this._markers.length) this.onBusy?.(false);
+    }
+
+    /**
+     * A press that barely moved, however long it was held: while there are
+     * outlines to select from, a dot of paint is never what a still press
+     * means (a slow click painted a brush-sized circle).
+     */
+    _isTap(stroke) {
+        if ((!this.hasSegments() && !this._outlinesPending) || !this._content || stroke.erase) return false;
+        const p0 = stroke.points[0];
+        const k = this._content;
+        return stroke.points.every((p) => Math.hypot((p.x - p0.x) * k.width, (p.y - p0.y) * k.height) < 8);
+    }
+
+    /** Select (or step out from, or let go of) the thing under a tap. */
+    _tap(point, marker = this._addMarker(point, false)) {
+        // Taps are handled in order: each needs the last one's selection.
+        this._tapping = this._tapping.then(async () => {
+            if (!this._markers.includes(marker)) return; // cleared meanwhile
+            const candidates = candidatesAt(this._segments, point.x, point.y);
+            if (!candidates.length) {
+                // Nothing known there. While more outlines are coming (the
+                // furniture, after the walls), it waits for them; else it
+                // selects nothing (a dab there would look like a selection).
+                if (this._outlinesPending) { marker.waiting = true; return; }
+                this._removeMarker(marker);
+                this.onMiss?.(point);
+                return;
+            }
+            try {
+                await this._select(candidates);
+            } finally {
+                this._removeMarker(marker);
+            }
+        });
+        return this._tapping;
+    }
+
+    /** Select (or step out from, or let go of) the best of the outlines under a tap. */
+    async _select(candidates) {
+        const selected = new Set(this.strokes.filter((s) => s.fill).map((s) => s.fill));
+        const { remove, add } = nextTap(candidates, selected);
+        this.strokes = this.strokes.filter((s) => !(s.fill && remove.includes(s.fill)));
+        const seg = add && candidates.find((c) => c.id === add);
+        if (seg) {
+            const alpha = await this._alphaFor(seg).catch(() => null);
+            if (alpha) {
+                this.strokes.push({ erase: false, fill: seg.id, label: displayLabel(seg), alpha, box: seg.box });
+                this.onPick?.(seg);
+            }
+        }
+        this._redraw();
+        this.onChange?.();
+    }
+
+    /** Names of the things selected by tapping, in the order they were picked. */
+    selectedLabels() {
+        return this.strokes.filter((s) => s.fill).map((s) => s.label);
+    }
+
+    /** True when part of the selection was brushed rather than tapped. */
+    hasBrushed() { return this.strokes.some((s) => !s.fill && !s.erase); }
+
+    /** True when the whole selection was tapped: nothing brushed or erased. */
+    isTapOnly() { return this.strokes.length > 0 && this.strokes.every((s) => s.fill); }
+
+    /** Changes whenever the selection does, outlines refreshing included. */
+    selectionKey() {
+        return this.strokes.map((st) => (st.fill ? `${st.fill}:${objectId(st.alpha)}` : `${st.erase ? 'e' : 'p'}${st.points.length}:${st.points[0]?.x}`)).join(',');
     }
 
     /** 'change' | 'keep' | 'remove' — what the painted area means. */
@@ -419,6 +780,12 @@ export class MaskEditor {
     }
     setBrushSize(px) { this.brushSize = Math.max(BRUSH_MIN, Math.min(BRUSH_MAX, Number(px) || 48)); }
     setErasing(on) { this.erasing = !!on; }
+
+    /** Keep the selection as it is (it's being painted): no strokes, no taps. */
+    setLocked(on) {
+        this._locked = !!on;
+        this.canvas.classList.toggle('is-locked', this._locked);
+    }
 
     /**
      * Paint strokes given in the editor's own terms (points as fractions of
@@ -436,6 +803,7 @@ export class MaskEditor {
 
     clear() {
         this.strokes = [];
+        [...this._markers].forEach((m) => this._removeMarker(m));
         this._redraw();
         this.onChange?.();
     }
@@ -460,6 +828,11 @@ export class MaskEditor {
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         for (const s of this.strokes) {
             if (s.erase) continue;
+            if (s.fill) {
+                x0 = Math.min(x0, s.box.left); x1 = Math.max(x1, s.box.right);
+                y0 = Math.min(y0, s.box.top); y1 = Math.max(y1, s.box.bottom);
+                continue;
+            }
             const rx = s.size / 2;
             const ry = rx * aspect;
             for (const p of s.points) {
@@ -528,16 +901,15 @@ export class MaskEditor {
         // ~0.5% of the short edge: wide enough to hide a seam, tight enough
         // that the region still reads as the one the user painted.
         const feather = Math.max(2, Math.round(Math.min(r.w, r.h) * 0.005));
+        const soft = featherMask(r.sel, r.w, r.h, feather);
         if (mode === 'change') {
-            octx.filter = `blur(${feather}px)`;
-            octx.drawImage(r.sel, 0, 0);
+            octx.drawImage(soft, 0, 0);
         } else {
             // 'keep': the edit shows everywhere EXCEPT the paint.
             octx.fillStyle = '#000';
             octx.fillRect(0, 0, r.w, r.h);
             octx.globalCompositeOperation = 'destination-out';
-            octx.filter = `blur(${feather}px)`;
-            octx.drawImage(r.sel, 0, 0);
+            octx.drawImage(soft, 0, 0);
         }
         return out.toDataURL('image/png');
     }
@@ -580,8 +952,35 @@ export class MaskEditor {
         window.removeEventListener('resize', this._fit);
         this._ro?.disconnect();
         this._mo?.disconnect();
+        this._markers.forEach((m) => m.el.remove());
+        this._markers = [];
         this.canvas.remove();
     }
+}
+
+/** A fill stroke's outline in one colour (cached per colour on the stroke). */
+function tinted(stroke, paint) {
+    stroke._tints ||= new Map();
+    let c = stroke._tints.get(paint);
+    if (!c) {
+        c = makeCanvas(stroke.alpha.width, stroke.alpha.height);
+        const cx = c.getContext('2d');
+        cx.drawImage(stroke.alpha, 0, 0);
+        cx.globalCompositeOperation = 'source-in';
+        cx.fillStyle = paint;
+        cx.fillRect(0, 0, c.width, c.height);
+        stroke._tints.set(paint, c);
+    }
+    return c;
+}
+
+const objectIds = new WeakMap();
+let nextObjectId = 1;
+/** A number per object, for cache keys. */
+function objectId(o) {
+    if (!o || typeof o !== 'object') return 0;
+    if (!objectIds.has(o)) objectIds.set(o, nextObjectId++);
+    return objectIds.get(o);
 }
 
 function makeCanvas(w, h) {
@@ -949,10 +1348,8 @@ export function regionKeepMask(orig, edit, stroke, w, h) {
     // or it paints a sliver of that change along the object's edge.
     const fence = dilate(others, w, h, margin);
     for (let i = 0; i < n; i++) if (fence[i] && !s[i]) keep[i] = 0;
-    // Stay off the outermost cells so the upscaled, blurred mask fades in
-    // rather than ending in a hard line at the frame edge.
-    for (let x = 0; x < w; x++) { keep[x] = 0; keep[(h - 1) * w + x] = 0; }
-    for (let y = 0; y < h; y++) { keep[y * w] = 0; keep[y * w + w - 1] = 0; }
+    // Right up to the frame edge where the object runs off the picture: a fade
+    // there (featherMask says why) drew a pale line of the original along it.
 
     return {
         keep,
@@ -961,6 +1358,34 @@ export function regionKeepMask(orig, edit, stroke, w, h) {
         low,
         runaway,
     };
+}
+
+/**
+ * A mask at W×H with soft edges, but not where it meets the edge of the
+ * picture. A plain blur counts everything outside the frame as empty, so a
+ * sofa running off the bottom of the photo faded back to its old color along
+ * it. Here the mask carries on past the frame, as the sofa does.
+ */
+function featherMask(mask, W, H, blur) {
+    const full = makeCanvas(W, H);
+    full.getContext('2d').drawImage(mask, 0, 0, W, H);
+    const p = blur * 3;
+    const wide = makeCanvas(W + 2 * p, H + 2 * p);
+    const wctx = wide.getContext('2d');
+    wctx.imageSmoothingEnabled = false;
+    // Each side is the picture's outermost row or column, stretched outwards.
+    for (const [sx, sw, dx, dw] of [[0, 1, 0, p], [0, W, p, W], [W - 1, 1, p + W, p]]) {
+        for (const [sy, sh, dy, dh] of [[0, 1, 0, p], [0, H, p, H], [H - 1, 1, p + H, p]]) {
+            wctx.drawImage(full, sx, sy, sw, sh, dx, dy, dw, dh);
+        }
+    }
+    const soft = makeCanvas(W + 2 * p, H + 2 * p);
+    const sctx = soft.getContext('2d');
+    sctx.filter = `blur(${blur}px)`;
+    sctx.drawImage(wide, 0, 0);
+    const out = makeCanvas(W, H);
+    out.getContext('2d').drawImage(soft, -p, -p);
+    return out;
 }
 
 /**
@@ -1007,10 +1432,7 @@ export async function compositeRegionEdit(originalSrc, editedSrc, strokeMaskUrl)
         const id = sctx.createImageData(w, h);
         for (let i = 0; i < w * h; i++) id.data[i * 4 + 3] = keep[i] ? 255 : 0;
         sctx.putImageData(id, 0, 0);
-        const alpha = makeCanvas(W, H);
-        const actx = alpha.getContext('2d');
-        actx.filter = `blur(${Math.max(2, Math.round(Math.min(W, H) * 0.006))}px)`;
-        actx.drawImage(small, 0, 0, W, H);
+        const alpha = featherMask(small, W, H, Math.max(2, Math.round(Math.min(W, H) * 0.006)));
 
         const layer = makeCanvas(W, H);
         const lctx = layer.getContext('2d');
