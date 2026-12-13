@@ -1,0 +1,175 @@
+<!doctype html>
+<style>html,body{margin:0;background:#000;overflow:hidden}</style>
+<script type="importmap">{ "imports": { "three": "/three/build/three.module.js" } }</script>
+<script type="module">
+// A made-up room with known sizes, filmed as a slow walk round it.
+// 12 x 14 ft (3.658 x 4.267 m), 8 ft ceiling. Door on the north wall, window on the east wall.
+import * as THREE from 'three';
+
+const FT = 0.3048;
+const W = 12 * FT, D = 14 * FT, H = 8 * FT, T = 0.12;
+const DOOR = { x: 3 * FT, w: 3 * FT, h: 6.67 * FT };            // north wall (z = 0), from its west end to the door's center
+const WIN = { z: 8 * FT, w: 4 * FT, sill: 3 * FT, top: 7 * FT }; // east wall (x = W), from its north end to the window's center
+const SECONDS = 45;
+
+let seed = 7;
+const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+
+function canvasTexture(w, h, draw, repeat = [1, 1]) {
+  const c = Object.assign(document.createElement('canvas'), { width: w, height: h });
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(...repeat);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+function noise(ctx, w, h, base, amp, n = 9000) {
+  ctx.fillStyle = base; ctx.fillRect(0, 0, w, h);
+  for (let i = 0; i < n; i++) {
+    const v = (rand() - 0.5) * amp;
+    ctx.fillStyle = `rgba(${v > 0 ? 255 : 0},${v > 0 ? 255 : 0},${v > 0 ? 255 : 0},${Math.abs(v) / 255})`;
+    ctx.fillRect(rand() * w, rand() * h, 1 + rand() * 3, 1 + rand() * 3);
+  }
+}
+// Painted walls: plain, like real rooms, with faint roller marks.
+const wallTex = canvasTexture(512, 512, (c, w, h) => noise(c, w, h, '#e8e1d6', 26, 14000), [3, 2]);
+const floorTex = canvasTexture(1024, 1024, (c, w, h) => {
+  for (let y = 0; y < h; y += 64) {
+    for (let x = -rand() * 400; x < w; x += 300 + rand() * 300) {
+      const l = 120 + rand() * 40;
+      c.fillStyle = `rgb(${l + 40},${l + 5},${l - 40})`; c.fillRect(x, y, 600, 62);
+      for (let k = 0; k < 30; k++) { c.fillStyle = `rgba(60,30,10,${rand() * 0.25})`; c.fillRect(x + rand() * 600, y + rand() * 62, 40 + rand() * 120, 1); }
+    }
+  }
+}, [3, 3]);
+const ceilTex = canvasTexture(256, 256, (c, w, h) => noise(c, w, h, '#f4f2ee', 14, 3000), [4, 4]);
+const rugTex = canvasTexture(512, 512, (c, w, h) => {
+  c.fillStyle = '#7b3b33'; c.fillRect(0, 0, w, h);
+  c.strokeStyle = '#d9b77c'; c.lineWidth = 14; c.strokeRect(30, 30, w - 60, h - 60);
+  for (let i = 0; i < 40; i++) { c.fillStyle = ['#2d4b6b', '#d9b77c', '#3f6b4c'][i % 3]; c.beginPath(); c.arc(80 + rand() * 350, 80 + rand() * 350, 8 + rand() * 20, 0, 7); c.fill(); }
+});
+const art = (hue) => canvasTexture(256, 320, (c, w, h) => {
+  c.fillStyle = `hsl(${hue},40%,85%)`; c.fillRect(0, 0, w, h);
+  for (let i = 0; i < 12; i++) { c.fillStyle = `hsl(${hue + rand() * 80},${40 + rand() * 40}%,${30 + rand() * 40}%)`; c.fillRect(rand() * w, rand() * h, 30 + rand() * 120, 30 + rand() * 120); }
+  c.strokeStyle = '#222'; c.lineWidth = 16; c.strokeRect(0, 0, w, h);
+});
+const skyTex = canvasTexture(1024, 512, (c, w, h) => {
+  const g = c.createLinearGradient(0, 0, 0, h); g.addColorStop(0, '#9cc7ef'); g.addColorStop(1, '#e8f3fb');
+  c.fillStyle = g; c.fillRect(0, 0, w, h);
+  for (let i = 0; i < 26; i++) { c.fillStyle = `hsl(${100 + rand() * 40},35%,${25 + rand() * 20}%)`; c.beginPath(); c.arc(rand() * w, h * 0.75 + rand() * h * 0.2, 40 + rand() * 90, 0, 7); c.fill(); }
+});
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#cfd8e0');
+const mat = (opts) => new THREE.MeshStandardMaterial({ roughness: 0.85, ...opts });
+const wallMat = mat({ map: wallTex });
+function box(w, h, d, x, y, z, m) { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m); b.position.set(x, y, z); scene.add(b); return b; }
+
+// Floor and ceiling (a little beyond the walls).
+const floor = new THREE.Mesh(new THREE.PlaneGeometry(W + 6, D + 6), mat({ map: floorTex }));
+floor.rotation.x = -Math.PI / 2; floor.position.set(W / 2, 0, D / 2); scene.add(floor);
+const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W + 6, D + 6), mat({ map: ceilTex }));
+ceil.rotation.x = Math.PI / 2; ceil.position.set(W / 2, H, D / 2); scene.add(ceil);
+
+// Walls: interior faces at x = 0, x = W, z = 0, z = D.
+// North (z = 0) with the door.
+const d0 = DOOR.x - DOOR.w / 2, d1 = DOOR.x + DOOR.w / 2;
+box(d0 + T, H, T, (d0 - T) / 2, H / 2, -T / 2, wallMat);
+box(W - d1 + T, H, T, (d1 + W + T) / 2, H / 2, -T / 2, wallMat);
+box(DOOR.w, H - DOOR.h, T, DOOR.x, (H + DOOR.h) / 2, -T / 2, wallMat);
+// A hallway beyond the door.
+box(DOOR.w + 2, H, 0.1, DOOR.x, H / 2, -2.4, wallMat);
+box(0.1, H, 2.4, d0 - 0.9, H / 2, -1.2, wallMat);
+box(0.1, H, 2.4, d1 + 0.9, H / 2, -1.2, wallMat);
+box(0.9, 0.05, 0.9, DOOR.x, 0.025, -1.6, mat({ color: '#556' }));
+// South (z = D), plain.
+box(W + 2 * T, H, T, W / 2, H / 2, D + T / 2, wallMat);
+// West (x = 0), plain.
+box(T, H, D, -T / 2, H / 2, D / 2, wallMat);
+// East (x = W) with the window.
+const w0 = WIN.z - WIN.w / 2, w1 = WIN.z + WIN.w / 2;
+box(T, H, w0, W + T / 2, H / 2, w0 / 2, wallMat);
+box(T, H, D - w1, W + T / 2, H / 2, (w1 + D) / 2, wallMat);
+box(T, WIN.sill, WIN.w, W + T / 2, WIN.sill / 2, WIN.z, wallMat);
+box(T, H - WIN.top, WIN.w, W + T / 2, (H + WIN.top) / 2, WIN.z, wallMat);
+box(0.06, 0.04, WIN.w, W + 0.03, WIN.sill, WIN.z, mat({ color: '#fff' }));             // sill
+box(0.04, WIN.top - WIN.sill, 0.04, W + T / 2, (WIN.sill + WIN.top) / 2, WIN.z, mat({ color: '#fff' })); // mullion
+const sky = new THREE.Mesh(new THREE.PlaneGeometry(14, 7), new THREE.MeshBasicMaterial({ map: skyTex }));
+sky.rotation.y = -Math.PI / 2; sky.position.set(W + 5, 2, WIN.z); scene.add(sky);
+
+// Furniture and things on the walls, for the model to hold on to.
+const fab = mat({ color: '#5d6f7d' }), wood = mat({ color: '#8a5a35', roughness: 0.6 });
+box(2.1, 0.42, 0.9, 0.5, 0.21, D / 2, fab).rotation.y = Math.PI / 2;   // sofa seat along the west wall
+box(0.2, 0.8, 2.1, 0.12, 0.4, D / 2, fab);                            // back
+box(0.9, 0.6, 0.2, 0.5, 0.3, D / 2 - 1.05, fab); box(0.9, 0.6, 0.2, 0.5, 0.3, D / 2 + 1.05, fab);
+const rug = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 2.4), mat({ map: rugTex })); rug.rotation.x = -Math.PI / 2; rug.position.set(1.6, 0.005, D / 2); scene.add(rug);
+box(0.6, 0.42, 1.1, 1.55, 0.21, D / 2, wood);                          // coffee table
+box(1.6, 1.9, 0.35, W - 1.2, 0.95, D - 0.18, wood);                    // bookshelf on the south wall
+for (let r = 0; r < 4; r++) for (let i = 0; i < 9; i++) box(0.1 + rand() * 0.06, 0.25 + rand() * 0.1, 0.24, W - 1.85 + i * 0.16, 0.25 + r * 0.45, D - 0.2, mat({ color: `hsl(${rand() * 360},45%,45%)` }));
+box(1.2, 0.75, 0.5, W - 0.25, 0.375, 1.0, wood).rotation.y = Math.PI / 2; // desk by the east wall
+const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.14, 0.4, 20), mat({ color: '#b5653d' })); pot.position.set(0.35, 0.2, 0.4); scene.add(pot);
+const leaves = new THREE.Mesh(new THREE.IcosahedronGeometry(0.45, 1), mat({ color: '#3d6b3a', flatShading: true })); leaves.position.set(0.35, 0.95, 0.4); scene.add(leaves);
+[[0.01, 1.6, D / 2, Math.PI / 2, 20], [W - 1.2, 1.55, D - 0.36, Math.PI, 200], [d1 + 0.9, 1.5, 0.01, 0, 320], [W - 0.01, 1.5, D - 0.7, -Math.PI / 2, 40]].forEach(([x, y, z, ry, hue]) => {
+  const p = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.75), mat({ map: art(hue) })); p.position.set(x, y, z); p.rotation.y = ry; scene.add(p);
+});
+box(0.02, 0.12, 0.08, W - 0.01, 1.1, 0.4, mat({ color: '#fff' }));   // light switch
+box(0.08, 0.12, 0.02, 2.5, 0.3, D - 0.01, mat({ color: '#fff' }));   // outlet
+
+scene.add(new THREE.HemisphereLight('#fffaf0', '#8a7a66', 1.1));
+const sun = new THREE.DirectionalLight('#fff4e0', 1.6); sun.position.set(W + 4, 4, WIN.z); scene.add(sun);
+const lamp = new THREE.PointLight('#ffe3b0', 8, 8); lamp.position.set(W / 2, H - 0.3, D / 2); scene.add(lamp);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(1280, 720);
+renderer.setPixelRatio(1);
+document.body.appendChild(renderer.domElement);
+// A phone's main camera is about 70° across the long side: about 43° vertically at 16:9.
+const camera = new THREE.PerspectiveCamera(43, 1280 / 720, 0.05, 60);
+
+// The walk: a loop 0.6 m in from the walls, phone pointed across the room and a little ahead.
+const M = 0.6, pts = [[M, M], [W - M, M], [W - M, D - M], [M, D - M]];
+const per = [];
+let total = 0;
+for (let i = 0; i < 4; i++) { const a = pts[i], b = pts[(i + 1) % 4]; const l = Math.hypot(b[0] - a[0], b[1] - a[1]); per.push(l); total += l; }
+function along(u) {
+  let s = (u % 1) * total;
+  for (let i = 0; i < 4; i++) { if (s <= per[i]) { const a = pts[i], b = pts[(i + 1) % 4], k = s / per[i]; return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k]; } s -= per[i]; }
+  return pts[0];
+}
+function place(t) {
+  const u = t / SECONDS;
+  const [x, z] = along(u);
+  const [ax, az] = along(u + 0.01);
+  const fwd = Math.atan2(ax - x, az - z);
+  // Facing across the room (right of the walk), turned a little ahead; sways like a hand.
+  // (three.js cameras look down -z: looking along (sin a, cos a) is yaw a + PI; left of the walk is fwd + PI/2.)
+  const yaw = fwd - Math.PI / 2 + 0.6 + Math.PI + 0.25 * Math.sin(t * 0.7);
+  camera.position.set(x, 1.45 + 0.015 * Math.sin(t * 6.3), z);
+  camera.rotation.set(-0.12 + 0.05 * Math.sin(t * 0.9), yaw, 0.02 * Math.sin(t * 1.3), 'YXZ');
+}
+
+const stream = renderer.domElement.captureStream(30);
+const rec = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9', videoBitsPerSecond: 10_000_000 });
+const chunks = [];
+rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+rec.onstop = async () => {
+  const blob = new Blob(chunks, { type: 'video/webm' });
+  await fetch('/save?name=videos/synth-room.webm', { method: 'POST', body: blob });
+  window.__info = `saved ${(blob.size / 1e6).toFixed(1)} MB, ${frames} frames rendered in ${SECONDS}s`;
+  window.__done = true;
+};
+rec.start(1000);
+const start = performance.now();
+let frames = 0;
+function tick() {
+  const t = (performance.now() - start) / 1000;
+  if (t >= SECONDS) { rec.stop(); return; }
+  place(t);
+  renderer.render(scene, camera);
+  frames++;
+  requestAnimationFrame(tick);
+}
+tick();
+</script>

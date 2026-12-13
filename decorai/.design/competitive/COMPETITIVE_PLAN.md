@@ -136,12 +136,12 @@ requires manual work.
 | Styles | 34 (2026-11-21) | 30+ |
 | Color palette control | 12 presets + your own colors (2026-11-21) | common |
 | Budget constraint | none | common |
-| Region masking ("change only the walls") | none | common |
-| "Keep my sofa" / preserve-object | none | common |
+| Region masking ("change only the walls") | Brush an area, or tap to select its exact outline (tap to select 2026-12-06) | common |
+| "Keep my sofa" / preserve-object | Keep this / Change the rest… on a painted area or a piece | common |
 | Reference-image style transfer | "Match a photo" (2026-11-22) | emerging |
 | Seed / variations / upscale exposed | Another take + 2× Upscale per version (2026-11-21) | common |
 
-Quick Edit exists but is a narrow path, not general region control.
+Region control now covers brushing, tap to select, piece markers and Keep this. The remaining editing gaps (exact paint colors, a specific product, floors and finishes, moving a piece, lighting, comparing any two versions, outdoor spaces) are planned in the "DecorAIt: Image Editing Features" doc.
 
 ### 2.6 One image out, no deliverable
 
@@ -298,6 +298,24 @@ affordable.
    (`getDepthMapWithReplicate`, main.js:3503) properly: depth + segmentation
    ControlNet so walls, windows, ceiling lines, and room proportions survive the
    redesign. This is what separates "my room, restyled" from "a different room."
+   *Keep the room done 2026-12-05, without a depth model:* the models that
+   redraw rooms (Nano Banana, gpt-image-2) edit from an instruction and take
+   no depth or edge map, and a depth ControlNet fights adding furniture to an
+   empty floor. Instead every whole-image run is told plainly to keep the
+   camera, walls, windows, doors, ceiling and built-ins
+   (`src/roomStructure.js`), and each of their versions is compared with the
+   image it started from by Claude Haiku (`POST /api/structure-check`, well
+   under a tenth of a cent). A version that moved the room gets "Room
+   changed" on the photo, saying what changed, with Try again (a take that
+   names the parts to bring back) and Keep it. The staging model keeps the
+   room by design and area edits change only the area, so neither is
+   checked. Events: `structure_checked`, `structure_flag_shown`,
+   `structure_retry`, `structure_kept`. Tested on 13 real pairs (the ten
+   style tiles from the sample room, plus the result mirrored, cropped in and
+   a different room): asked for every change, Haiku flagged 7 of the 10 good
+   results for small drift; rating each change major or minor and showing
+   only major ones, it passed all 10 and still caught all 3. Next, if the
+   flag shows often: retry once automatically before showing the version.
 10. **Region masking.** Brush or tap-to-select a region → "change only this."
     Reuses the Phase-1 segmentation masks, so it is cheap once 5 exists.
 11. **Preserve-object.** Invert the same masks: "keep my sofa, change everything else."
@@ -351,6 +369,30 @@ Fixes 2.5 and the quality half of 2.8.
 16. **Feng shui as a first-class differentiator.** It already works on both photos and
     plans — promote it from a side button to a scored, per-room report inside the
     project, with "apply this suggestion" wired to Phase-2 region editing.
+    *Feng shui report done 2026-12-06:* Feng Shui Analysis on a photo or a
+    version is now a report from Claude Sonnet (`src/fengShuiReport.js`):
+    a score out of 10, five measures (flow, command position, light, clear
+    space, the elements), what works, the elements, and up to six
+    suggestions. Each says how it can be shown: one thing in the picture
+    replaced, recolored or removed, with a box that Apply paints into "Edit
+    one thing" (the same region edit as a shop piece's Swap); something
+    added or moved, or the whole room, as a whole-image edit that keeps the
+    room; or advice, with no Apply. A suggestion applied is marked on the
+    report. The report is kept on the version (session and room), so it is
+    asked once; the results button carries its score and a room's card in
+    the library shows its newest score. "Apply all" stays. Events:
+    `feng_shui_report`, `feng_shui_apply`. Without a Claude key the older
+    gpt-4o analysis answers, every suggestion shown on the whole picture.
+    Tested on 10 real photos (the three sample rooms, the empty sample
+    room, six style tiles), about 11 seconds and 2 cents each: at first,
+    boxes for empty space to add something in (a plant "beside the
+    fireplace") landed on the furniture or art beside it, 3 of about 12;
+    boxes around things that exist were right. So additions now go to the
+    whole picture, where the image model places them; after that, 25 of 26
+    boxes surrounded the right thing and one covered only one of the
+    pillows it meant. Scores ran 6 for the empty room, 7 to 8 for the
+    styled ones. Next: re-score the new version after an Apply, to show the
+    score moving.
 
 ### Phase 4 — Reach and retention (~6–10 weeks)
 

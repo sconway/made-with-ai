@@ -1,0 +1,9 @@
+{
+  "room": "Main bedroom (copy to out/truth/<video name>.json and fill in)",
+  "walls_ft": [12.25, 13.5, 12.25, 13.5],
+  "ceiling_ft": 8,
+  "openings": [
+    { "type": "door", "width_ft": 2.67, "top_ft": 6.67 },
+    { "type": "window", "width_ft": 3.5, "sill_ft": 2.75, "top_ft": 6.83 }
+  ]
+}

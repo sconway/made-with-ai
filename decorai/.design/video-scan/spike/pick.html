@@ -1,0 +1,18 @@
+<!doctype html>
+<video id="v" muted playsinline preload="auto" src="/video"></video>
+<script type="module">
+import { pickFrames } from './frames.js';
+const name = new URLSearchParams(location.search).get('name');
+const v = document.getElementById('v');
+await new Promise((r, j) => { v.onloadedmetadata = r; v.onerror = () => j(new Error('video failed: ' + v.error?.message)); });
+const t0 = performance.now();
+const { frames, stats } = await pickFrames(v);
+stats.ms = Math.round(performance.now() - t0);
+for (let i = 0; i < frames.length; i++) {
+  await fetch(`/save?name=frames/${name}/${String(i).padStart(2, '0')}.jpg`, { method: 'POST', body: frames[i].blob });
+}
+const info = { name, stats, frames: frames.map((f, i) => ({ i, t: f.t, sharp: f.sharp, kb: Math.round(f.blob.size / 1024) })) };
+await fetch(`/save?name=frames/${name}/frames.json`, { method: 'POST', body: JSON.stringify(info, null, 2) });
+window.__info = info;
+window.__done = true;
+</script>

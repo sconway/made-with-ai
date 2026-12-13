@@ -12,3 +12,6 @@ playwright-report/
 
 # Build output: Render builds it on deploy (render.yaml buildCommand)
 dist/
+
+# Extra working copies the Claude app makes
+.claude/worktrees/
