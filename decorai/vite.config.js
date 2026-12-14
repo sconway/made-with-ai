@@ -1,4 +1,7 @@
 import { defineConfig } from 'vite'
+import { fileURLToPath } from 'node:url'
+
+const page = (path) => fileURLToPath(new URL(path, import.meta.url))
 
 // The API normally runs on 3001. API_PORT lets a second copy of the app (a
 // preview on another port, a test run) point at its own API instead.
@@ -30,6 +33,14 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
+    // The app, plus the two policy pages served at /privacy/ and /terms/.
+    rollupOptions: {
+      input: {
+        main: page('./index.html'),
+        privacy: page('./privacy/index.html'),
+        terms: page('./terms/index.html')
+      }
+    },
     commonjsOptions: {
       include: [/node_modules/]
     }

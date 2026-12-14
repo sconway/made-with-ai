@@ -7234,6 +7234,7 @@ a.dropdown-item {
   background: none;
   border: none;
   color: var(--primary-color);
+  font-family: inherit;
   font-size: 14px;
   font-weight: 500;
   cursor: pointer;
@@ -9484,6 +9485,26 @@ body.woodworking-active .feedback-fab {
   color: var(--text-secondary);
   text-align: center;
 }
+
+/* At the foot of the window, or of the page when it scrolls; home only. */
+.home-legal {
+  display: none;
+  margin: auto 0 0;
+  text-align: center;
+}
+
+main:has(> #upload-section:not(.hidden) > #upload-container:not(.hidden)) > .home-legal { display: block; }
+
+.home-legal a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: var(--text-sm);
+  color: var(--color-text-tertiary);
+  text-underline-offset: 2px;
+}
+
+.home-legal a:hover { color: var(--text-primary); }
 
 .upload-samples-list {
   display: grid;

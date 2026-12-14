@@ -479,15 +479,15 @@ test('an expired emailed sign-in link says so on the sign-in form', async ({ pag
 });
 
 test('the sign-in sheet links to the terms and privacy policy, under sign in and create an account', async ({ page }) => {
-  const TERMS = 'https://decoraityourspace.com/terms/';
-  const PRIVACY = 'https://decoraityourspace.com/privacy/';
+  const TERMS = '/terms/';
+  const PRIVACY = '/privacy/';
   await mockBackend(page, { anonEnabled: false });
   await page.goto('/');
   await page.locator('#login-btn').click();
   const legal = page.locator('#auth-legal');
   await expect(legal).toBeVisible();
-  await expect(legal).toContainText('By continuing, you agree to the Terms of Service and Privacy Policy.');
-  await expect(legal.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', TERMS);
+  await expect(legal).toContainText('By continuing, you agree to our Terms and Privacy Policy.');
+  await expect(legal.getByRole('link', { name: 'Terms' })).toHaveAttribute('href', TERMS);
   await expect(legal.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', PRIVACY);
   // Also under Create an account.
   await page.locator('#auth-switch-btn').click();
@@ -503,20 +503,52 @@ test('the sign-in sheet links to the terms and privacy policy, under sign in and
 test('the account menu links to the privacy policy and terms, and closes when one is opened', async ({ page, context }) => {
   await signIn(page);
   await mockBackend(page);
-  // Stand in for the marketing site, so the new tab opens without the network.
-  await context.route('https://decoraityourspace.com/**', (route) => route.fulfill({ contentType: 'text/html', body: '<title>Policy</title>' }));
   await page.goto('/');
   await page.locator('#user-menu-btn').click();
   const menu = page.locator('#user-dropdown');
-  await expect(menu.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', 'https://decoraityourspace.com/privacy/');
-  await expect(menu.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', 'https://decoraityourspace.com/terms/');
+  await expect(menu.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy/');
+  await expect(menu.getByRole('link', { name: 'Terms of Service' })).toHaveAttribute('href', '/terms/');
   const [tab] = await Promise.all([
     context.waitForEvent('page'),
     menu.getByRole('link', { name: 'Privacy Policy' }).click(),
   ]);
-  await expect(tab).toHaveURL('https://decoraityourspace.com/privacy/');
+  await expect(tab).toHaveURL(/\/privacy\/$/);
+  await expect(tab.getByRole('heading', { level: 1 })).toHaveText('Privacy Policy');
   await tab.close();
   await expect(menu).toBeHidden();
+});
+
+// Google's brand check: the policy is on the app's own domain, linked from the
+// home page without signing in, and says what Google sign-in shares.
+test('the home page links to a privacy policy on this site, signed out', async ({ page }) => {
+  await mockBackend(page, { anonEnabled: false });
+  await page.goto('/');
+  const legal = page.locator('.home-legal');
+  await expect(legal.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy/');
+  await expect(legal.getByRole('link')).toHaveCount(1);
+  // At the foot of the page, and gone once a photo is open.
+  const foot = await legal.evaluate((el) => {
+    window.scrollTo(0, document.documentElement.scrollHeight);
+    return window.innerHeight - el.getBoundingClientRect().bottom;
+  });
+  expect(foot).toBeGreaterThanOrEqual(0);
+  expect(foot).toBeLessThan(48);
+  await page.locator('.upload-sample').first().click();
+  await expect(page.locator('#wizard-container')).toBeVisible();
+  await expect(legal).toBeHidden();
+
+  await page.goto('/privacy/');
+  await expect(page).toHaveTitle('Privacy Policy - DecorAIt');
+  await expect(page.locator('#google')).toHaveText('1.6 If you sign in with Google');
+  // Every in-page link has somewhere to go.
+  for (const path of ['/privacy/', '/terms/']) {
+    await page.goto(path);
+    const missing = await page.locator('a[href^="#"]').evaluateAll((links) =>
+      links.map((a) => a.getAttribute('href').slice(1)).filter((id) => !document.getElementById(id)));
+    expect(missing).toEqual([]);
+  }
+  await page.locator('.legal-footer').getByRole('link', { name: 'Privacy Policy' }).click();
+  await expect(page.getByRole('heading', { level: 1 })).toHaveText('Privacy Policy');
 });
 
 /** Start the page already signed in, the way a returning user arrives. */

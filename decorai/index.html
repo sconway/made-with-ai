@@ -99,13 +99,12 @@
                             <i data-feather="star"></i>
                             <span>Subscribe</span>
                         </button>
-                        <!-- The policies live on the marketing site; a new tab keeps
-                             whatever is open here. -->
-                        <a class="dropdown-item dropdown-item--legal" href="https://decoraityourspace.com/privacy/" target="_blank" rel="noopener">
+                        <!-- A new tab keeps whatever is open here. -->
+                        <a class="dropdown-item dropdown-item--legal" href="/privacy/" target="_blank" rel="noopener">
                             <i data-feather="shield"></i>
                             <span>Privacy Policy</span>
                         </a>
-                        <a class="dropdown-item dropdown-item--legal" href="https://decoraityourspace.com/terms/" target="_blank" rel="noopener">
+                        <a class="dropdown-item dropdown-item--legal" href="/terms/" target="_blank" rel="noopener">
                             <i data-feather="file-text"></i>
                             <span>Terms of Service</span>
                         </a>
@@ -637,6 +636,10 @@
                 </section>
                 <div class="shop-look-backdrop" id="shop-look-backdrop" hidden></div>
             </section>
+
+            <!-- The bottom of the home page only. Google's brand check needs this
+                 there, signed out. The terms are in the sign-in window. -->
+            <p class="home-legal"><a href="/privacy/" target="_blank" rel="noopener">Privacy Policy</a></p>
         </main>
 
     </div>
@@ -1234,9 +1237,9 @@
                         <p id="auth-switch-text">New here?</p>
                         <button type="button" id="auth-switch-btn" class="text-btn">Create an account</button>
                     </div>
-                    <p class="auth-legal" id="auth-legal">By continuing, you agree to the
-                        <a href="https://decoraityourspace.com/terms/" target="_blank" rel="noopener">Terms of Service</a>
-                        and <a href="https://decoraityourspace.com/privacy/" target="_blank" rel="noopener">Privacy Policy</a>.</p>
+                    <p class="auth-legal" id="auth-legal">By continuing, you agree to our
+                        <a href="/terms/" target="_blank" rel="noopener">Terms</a>
+                        and <a href="/privacy/" target="_blank" rel="noopener">Privacy Policy</a>.</p>
                 </div>
             </div>
         </div>
