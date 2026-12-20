@@ -9915,12 +9915,9 @@ main:has(> #upload-section:not(.hidden) > #upload-container:not(.hidden)) > .hom
 }
 @media (prefers-reduced-motion: reduce) { .region-menu { animation: none; } }
 
-/* Tap to select: what the taps picked, by name. A small tracked kicker over
-   the name in the serif, as the other sheets title themselves. */
+/* Tap to select: what the taps picked, by name, in the serif, as the other
+   sheets title themselves. */
 .region-menu-picked {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
   margin: 0;
   padding: var(--space-1) var(--space-3) var(--space-1);
   color: var(--color-text-primary);
@@ -9934,6 +9931,7 @@ main:has(> #upload-section:not(.hidden) > #upload-container:not(.hidden)) > .hom
   color: var(--color-text-tertiary);
 }
 .region-menu-picked-name {
+  display: block;
   font-family: var(--font-family-display);
   font-size: 1.25rem;
   line-height: 1.15;
@@ -11804,7 +11802,8 @@ html:has(#results-section:not(.hidden)):not(:has(body:is(.layout-editor-active, 
      the room. */
   #results-section .refinement-area {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    /* The switch's label keeps its one line; the button takes what's left. */
+    grid-template-columns: auto minmax(0, 1fr);
     align-items: center;
   }
   #results-section .refinement-area > * { grid-column: 1 / -1; }
@@ -11826,7 +11825,8 @@ html:has(#results-section:not(.hidden)):not(:has(body:is(.layout-editor-active, 
   #results-section .refinement-area .model-pref-track { margin-top: 0; }
   #results-section .refinement-area .model-pref-hint,
   #results-section .refinement-area .model-pref-upsell { display: none; }
-  #results-section #regenerate-btn { justify-content: center; }
+  #results-section .refinement-area .model-pref-label { white-space: nowrap; }
+  #results-section #regenerate-btn { justify-content: center; width: 100%; padding-inline: var(--space-3); white-space: nowrap; }
 
   #results-section .results-actions {
     grid-area: actions;

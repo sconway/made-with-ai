@@ -952,15 +952,11 @@ function updateRegionMenu() {
     const names = selectionText(maskEditor.selectedLabels());
     if (picked) {
         picked.hidden = !names;
-        // A small "Selected" over the name, the way the other sheets title
-        // themselves. Read (and as text) still "Selected: sofa".
+        // Just the name, as the sheet's title. Read (and as text) still
+        // "Selected: sofa".
         const kicker = document.createElement('span');
-        kicker.className = 'region-menu-kicker';
-        kicker.append('Selected');
-        const colon = document.createElement('span');
-        colon.className = 'visually-hidden';
-        colon.textContent = ': ';
-        kicker.append(colon);
+        kicker.className = 'visually-hidden';
+        kicker.textContent = 'Selected: ';
         const name = document.createElement('span');
         name.className = 'region-menu-picked-name';
         name.textContent = names ? `${names}${maskEditor.hasBrushed() ? ', plus what you brushed' : ''}` : '';
