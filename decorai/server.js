@@ -354,19 +354,6 @@ function extensionForMime(mime) {
   return 'jpg';
 }
 
-function extractReplicateImageUrl(output) {
-  if (!output) return null;
-  if (typeof output === 'string') return output;
-  if (Array.isArray(output)) {
-    const first = output[0];
-    if (typeof first === 'string') return first;
-    if (first && typeof first === 'object' && first.url) return first.url;
-    return null;
-  }
-  if (typeof output === 'object' && output.url) return output.url;
-  return null;
-}
-
 async function deleteDesignRecord(userId, row) {
   if (!row) return;
   if (row.storage_path) {
@@ -1309,7 +1296,7 @@ app.post('/openai/image-edit', genIpLimiter, genUserLimiter, async (req, res) =>
       return res.status(500).json({ error: 'Server OpenAI key not configured' });
     }
 
-    const { imageBase64, referenceBase64, prompt, savePrompt, size, quality, sourceType, metadata, skipSave } = req.body || {};
+    const { imageBase64, referenceBase64, prompt, size, quality } = req.body || {};
     if (!imageBase64 || !prompt) {
       await slot.refund();
       return res.status(400).json({ error: 'imageBase64 and prompt are required' });
@@ -1367,22 +1354,12 @@ app.post('/openai/image-edit', genIpLimiter, genUserLimiter, async (req, res) =>
     recordOpenAi('succeeded');
     await incrementLifetimeGenerations(slot.userId);
 
-    const outBuf = Buffer.from(b64Out, 'base64');
-    // A region-masked run is composited against the original in the browser,
-    // so this raw output is NOT what the user ends up with. Saving it here
-    // would put a different image in My Designs than the one on screen — the
-    // client saves the composited result instead.
-    const saved = skipSave ? null : await persistGeneratedDesign(slot.userId, {
-      imageSource: { buffer: outBuf, contentType: 'image/png' },
-      prompt: savePrompt || prompt,
-      model: 'openai',
-      sourceType: sourceType || 'room-design',
-      metadata: metadata && typeof metadata === 'object' ? metadata : {},
-    });
-
+    // Nothing is kept on the account here: a design is saved only when the
+    // user picks Save (POST /api/designs). The browser keeps the work on the
+    // device meanwhile (src/sessionStore.js).
     res.json({
       imageUrls: [`data:image/png;base64,${b64Out}`],
-      savedDesignId: saved?.id || null,
+      savedDesignId: null,
     });
   } catch (error) {
     console.error('Error in /openai/image-edit:', error);
@@ -1412,7 +1389,7 @@ app.post('/replicate/poll', async (req, res) => {
       return res.status(500).json({ error: 'Server API key not configured' });
     }
 
-    const { predictionUrl, saveContext } = req.body;
+    const { predictionUrl } = req.body;
     if (!predictionUrl) {
       console.error('No prediction URL provided');
       return res.status(400).json({ error: 'Prediction URL is required' });
@@ -1476,26 +1453,9 @@ app.post('/replicate/poll', async (req, res) => {
       });
     }
 
-    let savedDesignId = null;
-    // Anonymous results aren't persisted — there's no account to own them.
-    // The client turns that into the signup prompt ("sign up to save this").
-    if (user && data.status === 'succeeded' && saveContext && supabase) {
-      const imageUrl = extractReplicateImageUrl(data.output);
-      if (imageUrl) {
-        const saved = await persistGeneratedDesign(user.id, {
-          imageSource: imageUrl,
-          prompt: saveContext.prompt,
-          model: saveContext.model,
-          sourceType: saveContext.sourceType || 'room-design',
-          metadata: saveContext.metadata && typeof saveContext.metadata === 'object'
-            ? saveContext.metadata
-            : {},
-        });
-        savedDesignId = saved?.id || null;
-      }
-    }
-
-    res.json({ ...data, savedDesignId });
+    // Not kept on the account here: a design is saved only when the user
+    // picks Save (POST /api/designs).
+    res.json({ ...data, savedDesignId: null });
   } catch (error) {
     console.error('Error in /replicate/poll:', error);
     if (isTimeoutError(error)) return res.status(504).json({ error: PROVIDER_TIMEOUT_MESSAGE });
@@ -3427,13 +3387,23 @@ function formatDesignForClient(row, imageUrl) {
   };
 }
 
-async function attachSignedUrls(designs) {
-  const results = [];
-  for (const row of designs) {
-    const imageUrl = await createSignedDesignUrl(row.storage_path);
-    results.push(formatDesignForClient(row, imageUrl));
+/** Signed URLs for many stored images in one request, in the same order. */
+async function createSignedDesignUrls(storagePaths) {
+  if (!storagePaths.length) return [];
+  const { data, error } = await supabase.storage
+    .from(DESIGNS_STORAGE_BUCKET)
+    .createSignedUrls(storagePaths, DESIGN_SIGNED_URL_TTL_SEC);
+  if (error || !Array.isArray(data)) {
+    console.error('Failed to create signed URLs:', error);
+    return storagePaths.map(() => null);
   }
-  return results;
+  const byPath = new Map(data.map((d) => [d.path, d.error ? null : d.signedUrl || null]));
+  return storagePaths.map((p) => byPath.get(p) || null);
+}
+
+async function attachSignedUrls(designs) {
+  const urls = await createSignedDesignUrls(designs.map((row) => row.storage_path));
+  return designs.map((row, i) => formatDesignForClient(row, urls[i]));
 }
 
 // List the account's saved designs, newest first, with how many it may keep.

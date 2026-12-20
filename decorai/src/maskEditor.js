@@ -163,6 +163,25 @@ export class MaskEditor {
         this._preview = null;
         this._fitted = null;
 
+        // ── Zoom ──
+        // The photo and the canvas share one transform, translate(x, y)
+        // scale(z) from their top left corner, in the container's px. Pinch
+        // (two fingers), or ⌘/Ctrl + wheel and a trackpad pinch, zooms; one
+        // finger always paints. Strokes are stored in image coordinates, so
+        // nothing painted depends on the zoom.
+        this.zoomEnabled = true;
+        this.maxZoom = 6;
+        /** False when the page around the photo must never scroll (the phone editor). */
+        this.allowPageScroll = true;
+        /** Called with the zoom level whenever it changes. */
+        this.onZoom = null;
+        this._view = { z: 1, x: 0, y: 0 };
+        // The canvas's backing scale over the screen's: raised once a zoom
+        // settles, so the selection's edge stays crisp up close.
+        this._res = 1;
+        this._cssW = 0;
+        this._cssH = 0;
+
         this.canvas = document.createElement('canvas');
         this.canvas.className = 'mask-canvas';
         this.canvas.setAttribute('aria-label', 'Region mask — drag to paint the area you mean');
@@ -200,7 +219,10 @@ export class MaskEditor {
      * `contain` it's smaller (letterboxed).
      */
     _contentRect() {
-        const el = this.sourceImg.getBoundingClientRect();
+        const r = this.sourceImg.getBoundingClientRect();
+        const z = this._view.z;
+        // The photo's untransformed box: the zoom only scales what's drawn.
+        const el = { width: r.width / z, height: r.height / z };
         const nw = this.sourceImg.naturalWidth;
         const nh = this.sourceImg.naturalHeight;
         if (!el.width || !el.height || !nw || !nh) return null;
@@ -223,29 +245,121 @@ export class MaskEditor {
     /** Lay the canvas exactly over the image element. */
     _fit() {
         const c = this.container.getBoundingClientRect();
-        const i = this.sourceImg.getBoundingClientRect();
-        if (!i.width || !i.height) return;
+        const t = this.sourceImg.getBoundingClientRect();
+        if (!t.width || !t.height) return;
+        // Measured through the zoom: the box the photo has before it.
+        const { z, x, y } = this._view;
+        const i = { left: t.left - x, top: t.top - y, width: t.width / z, height: t.height / z };
         const dpr = window.devicePixelRatio || 1;
+        const res = this._backingScale(i.width, i.height);
+        this._res = res;
+        this._cssW = i.width;
+        this._cssH = i.height;
         Object.assign(this.canvas.style, {
             left: `${i.left - c.left - this.container.clientLeft}px`,
             top: `${i.top - c.top - this.container.clientTop}px`,
             width: `${i.width}px`,
             height: `${i.height}px`,
+            transformOrigin: '0 0',
         });
-        this.canvas.width = Math.round(i.width * dpr);
-        this.canvas.height = Math.round(i.height * dpr);
-        this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        this.canvas.width = Math.round(i.width * dpr * res);
+        this.canvas.height = Math.round(i.height * dpr * res);
+        this.ctx.setTransform(dpr * res, 0, 0, dpr * res, 0, 0);
         this._content = this._contentRect();
-        this._markers.forEach((m) => this._placeMarker(m));
+        this._setView(z, x, y);
         this._redraw();
         this.onLayout?.();
+    }
+
+    /**
+     * How much finer than the screen the canvas is drawn: as fine as the
+     * zoom, so an edge stays sharp up close, but never past ~4 megapixels
+     * (phones cap canvas memory, and the edge is traced per pixel).
+     */
+    _backingScale(w, h) {
+        const dpr = window.devicePixelRatio || 1;
+        const budget = Math.sqrt(4e6 / Math.max(1, w * h * dpr * dpr));
+        return Math.max(1, Math.min(this._view.z, budget));
+    }
+
+    // ── Zoom ────────────────────────────────────────────────────────────────
+
+    /** The zoom level: 1 is the whole photo. */
+    get zoom() { return this._view.z; }
+
+    /**
+     * Set the view, kept in bounds: never smaller than the whole photo, and
+     * never panned past its edges (a photo smaller than its box at this zoom
+     * stays centred in it).
+     */
+    _setView(z, x, y) {
+        const k = this._content;
+        const W = this._cssW;
+        const H = this._cssH;
+        z = Math.min(this.maxZoom, Math.max(1, z || 1));
+        if (k && W && H) {
+            const fit = (pos, start, size, box) => {
+                const scaled = size * z;
+                if (scaled <= box) return (box - scaled) / 2 - start * z;
+                return Math.min(-start * z, Math.max(box - (start + size) * z, pos));
+            };
+            x = fit(x, k.left, k.width, W);
+            y = fit(y, k.top, k.height, H);
+        } else {
+            x = 0;
+            y = 0;
+        }
+        const changed = z !== this._view.z;
+        this._view = { z, x, y };
+        const transform = z === 1 && !x && !y ? '' : `translate(${x}px, ${y}px) scale(${z})`;
+        for (const el of [this.sourceImg, this.canvas]) {
+            el.style.transformOrigin = transform ? '0 0' : '';
+            el.style.transform = transform;
+        }
+        this.container.classList.toggle('is-zoomed', z > 1);
+        this._markers.forEach((m) => this._placeMarker(m));
+        if (changed) this.onZoom?.(z);
+    }
+
+    /** Zoom by `factor`, keeping the point at (clientX, clientY) where it is. Centre when omitted. */
+    zoomBy(factor, clientX, clientY) {
+        if (!this._content) return;
+        const r = this.canvas.getBoundingClientRect();
+        const { z, x, y } = this._view;
+        // The photo's untransformed top left, on screen.
+        const ox = r.left - x;
+        const oy = r.top - y;
+        const cx = clientX ?? ox + this._cssW / 2;
+        const cy = clientY ?? oy + this._cssH / 2;
+        const nz = Math.min(this.maxZoom, Math.max(1, z * factor));
+        const px = (cx - ox - x) / z;
+        const py = (cy - oy - y) / z;
+        this._setView(nz, cx - ox - nz * px, cy - oy - nz * py);
+        this._settleZoomSoon();
+    }
+
+    /** Back to the whole photo. */
+    resetZoom() {
+        if (this._view.z === 1 && !this._view.x && !this._view.y) return;
+        this._setView(1, 0, 0);
+        this._settleZoomSoon();
+    }
+
+    /** Once the zoom stops changing, redraw the canvas at the new sharpness. */
+    _settleZoomSoon() {
+        clearTimeout(this._settleTimer);
+        this._settleTimer = setTimeout(() => {
+            if (!this.canvas.isConnected) return;
+            if (Math.abs(this._backingScale(this._cssW, this._cssH) - this._res) > 0.25) this._fit();
+        }, 180);
     }
 
     _bindPointer() {
         const toImage = (e) => {
             const r = this.canvas.getBoundingClientRect();
             const k = this._content;
-            return { x: (e.clientX - r.left - k.left) / k.width, y: (e.clientY - r.top - k.top) / k.height };
+            const z = this._view.z;
+            return { x: ((e.clientX - r.left) / z - k.left) / k.width, y: ((e.clientY - r.top) / z - k.top) / k.height };
         };
 
         // ── Touch: drawing and scrolling with one finger ─────────────────────
@@ -263,8 +377,9 @@ export class MaskEditor {
         // the gesture turns out to be a scroll, that stroke is taken back.
         // Two fingers always scroll, too.
         const touches = new Map(); // pointerId → { x, y } in client px
-        let panning = false;       // two-finger scroll
+        let panning = false;       // two fingers: zoom and pan, or scroll the page
         let lastMid = null;
+        let pinch = null;          // the two-finger gesture's start, for zooming
         let pending = null;        // one finger, intent not decided yet
         let flick = null;          // one-finger scroll in progress
         let momentum = 0;          // rAF id of the scroll's glide after release
@@ -282,8 +397,29 @@ export class MaskEditor {
             return { x: x / touches.size, y: y / touches.size };
         };
         const pageCanScroll = () => {
+            if (!this.allowPageScroll || this._view.z > 1) return false;
             const root = document.scrollingElement || document.documentElement;
             return root.scrollHeight > window.innerHeight + 1;
+        };
+        const spread = () => {
+            const [a, b] = [...touches.values()];
+            return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+        };
+        const startPinch = () => {
+            const r = this.canvas.getBoundingClientRect();
+            const mid = midpoint();
+            pinch = {
+                d0: spread() || 1,
+                z0: this._view.z,
+                // The photo's untransformed top left on screen, and the photo
+                // point under the fingers: it stays under them.
+                ox: r.left - this._view.x,
+                oy: r.top - this._view.y,
+                px: (mid.x - r.left) / this._view.z,
+                py: (mid.y - r.top) / this._view.z,
+                // Zooming, rather than scrolling the page: decided once the fingers spread or pinch.
+                zooming: this.zoomEnabled && (this._view.z > 1 || !pageCanScroll()),
+            };
         };
         const capture = (id) => {
             try { this.canvas.setPointerCapture?.(id); } catch { /* pointer already gone */ }
@@ -356,6 +492,7 @@ export class MaskEditor {
                     flick = null;
                     panning = true;
                     lastMid = midpoint();
+                    startPinch();
                     return;
                 }
                 if (panning) return; // a finger put back down mid-scroll keeps scrolling
@@ -363,7 +500,8 @@ export class MaskEditor {
             }
             this._current = {
                 erase: this.erasing,
-                size: this.brushSize / this._content.width,
+                // The brush is a size on screen: zoomed in, it paints finer.
+                size: this.brushSize / (this._content.width * this._view.z),
                 points: [toImage(e)],
                 startedAt: performance.now(),
             };
@@ -378,7 +516,21 @@ export class MaskEditor {
                 if (panning) {
                     e.preventDefault();
                     const mid = midpoint();
-                    window.scrollBy(lastMid.x - mid.x, lastMid.y - mid.y);
+                    if (pinch && touches.size >= 2 && !pinch.zooming && this.zoomEnabled
+                        && Math.abs(spread() / pinch.d0 - 1) > 0.08) {
+                        startPinch();
+                        pinch.zooming = true;
+                    }
+                    if (pinch?.zooming && touches.size >= 2) {
+                        const z = Math.min(this.maxZoom, Math.max(1, pinch.z0 * (spread() / pinch.d0)));
+                        this._setView(z, mid.x - pinch.ox - z * pinch.px, mid.y - pinch.oy - z * pinch.py);
+                    } else if (pinch?.zooming) {
+                        // One finger left of a pinch: it pans.
+                        const { z, x, y } = this._view;
+                        this._setView(z, x + mid.x - lastMid.x, y + mid.y - lastMid.y);
+                    } else {
+                        window.scrollBy(lastMid.x - mid.x, lastMid.y - mid.y);
+                    }
                     lastMid = mid;
                     return;
                 }
@@ -431,8 +583,18 @@ export class MaskEditor {
                 }
                 if (panning) {
                     // Lifting one finger carries on with the other; lifting both ends it.
-                    if (touches.size) lastMid = midpoint();
-                    else panning = false;
+                    if (touches.size) {
+                        lastMid = midpoint();
+                        if (pinch?.zooming && touches.size >= 2) startPinch();
+                    } else {
+                        panning = false;
+                        if (pinch?.zooming) {
+                            // Nearly the whole photo: snap back to it.
+                            if (this._view.z < 1.05) this.resetZoom();
+                            this._settleZoomSoon();
+                        }
+                        pinch = null;
+                    }
                     return;
                 }
                 if (!tracked) return; // already handled (e.g. pointerup, then lostpointercapture)
@@ -455,6 +617,21 @@ export class MaskEditor {
         };
         this.canvas.addEventListener('pointerup', end);
         this.canvas.addEventListener('pointercancel', end);
+
+        // Desktop: ⌘/Ctrl + wheel (and a trackpad pinch, which arrives as
+        // one) zooms at the pointer; zoomed in, the wheel pans.
+        this.canvas.addEventListener('wheel', (e) => {
+            if (!this.zoomEnabled || !this._content) return;
+            if (e.ctrlKey || e.metaKey) {
+                e.preventDefault();
+                const step = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+                this.zoomBy(Math.exp(-step * 0.01), e.clientX, e.clientY);
+            } else if (this._view.z > 1) {
+                e.preventDefault();
+                const { z, x, y } = this._view;
+                this._setView(z, x - e.deltaX, y - e.deltaY);
+            }
+        }, { passive: false });
         // Some browsers drop the capture without a pointerup; treat it as one.
         this.canvas.addEventListener('lostpointercapture', end);
     }
@@ -493,9 +670,7 @@ export class MaskEditor {
     }
 
     _redraw() {
-        const w = this.canvas.width / (window.devicePixelRatio || 1);
-        const h = this.canvas.height / (window.devicePixelRatio || 1);
-        this.ctx.clearRect(0, 0, w, h);
+        this.ctx.clearRect(0, 0, this._cssW, this._cssH);
         const k = this._content;
         if (!k) return;
         // Clip to the image's pixels: with `contain` the letterbox isn't part
@@ -529,7 +704,7 @@ export class MaskEditor {
      */
     _selectionEdge(k) {
         if (!this.hasMask()) return null;
-        const dpr = window.devicePixelRatio || 1;
+        const dpr = (window.devicePixelRatio || 1) * this._res;
         const w = Math.max(1, Math.round(k.width * dpr)), h = Math.max(1, Math.round(k.height * dpr));
         const fitted = this._fittedMask();
         const key = `${w}x${h}|${this.selectionKey()}${fitted ? '|fitted' : ''}`;
@@ -544,7 +719,9 @@ export class MaskEditor {
         if (!sel) return null;
         const src = sel.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
         const out = new ImageData(w, h);
-        drawEdge(src, w, h, out.data, Math.max(1, dpr * 0.75));
+        // The line keeps its width on screen, however far in the canvas is drawn.
+        const screenDpr = window.devicePixelRatio || 1;
+        drawEdge(src, w, h, out.data, Math.max(0.75, Math.max(1, screenDpr * 0.75) * this._res / this._view.z));
         const canvas = makeCanvas(w, h);
         canvas.getContext('2d').putImageData(out, 0, 0);
         this._edge = { key, canvas };
@@ -691,8 +868,9 @@ export class MaskEditor {
     _placeMarker(m) {
         const k = this._content;
         if (!k) return;
-        const left = (parseFloat(this.canvas.style.left) || 0) + k.left + m.x * k.width;
-        const top = (parseFloat(this.canvas.style.top) || 0) + k.top + m.y * k.height;
+        const { z, x, y } = this._view;
+        const left = (parseFloat(this.canvas.style.left) || 0) + x + z * (k.left + m.x * k.width);
+        const top = (parseFloat(this.canvas.style.top) || 0) + y + z * (k.top + m.y * k.height);
         Object.assign(m.el.style, { left: `${left}px`, top: `${top}px` });
     }
 
@@ -713,7 +891,8 @@ export class MaskEditor {
         if ((!this.hasSegments() && !this._outlinesPending) || !this._content || stroke.erase) return false;
         const p0 = stroke.points[0];
         const k = this._content;
-        return stroke.points.every((p) => Math.hypot((p.x - p0.x) * k.width, (p.y - p0.y) * k.height) < 8);
+        const z = this._view.z;
+        return stroke.points.every((p) => Math.hypot((p.x - p0.x) * k.width * z, (p.y - p0.y) * k.height * z) < 8);
     }
 
     /** Select (or step out from, or let go of) the thing under a tap. */
@@ -841,11 +1020,12 @@ export class MaskEditor {
             }
         }
         const c = this.canvas.getBoundingClientRect();
+        const z = this._view.z;
         const clamp = (v) => Math.min(1, Math.max(0, v));
-        const left = c.left + k.left + clamp(x0) * k.width;
-        const right = c.left + k.left + clamp(x1) * k.width;
-        const top = c.top + k.top + clamp(y0) * k.height;
-        const bottom = c.top + k.top + clamp(y1) * k.height;
+        const left = c.left + z * (k.left + clamp(x0) * k.width);
+        const right = c.left + z * (k.left + clamp(x1) * k.width);
+        const top = c.top + z * (k.top + clamp(y0) * k.height);
+        const bottom = c.top + z * (k.top + clamp(y1) * k.height);
         return { left, top, right, bottom, width: right - left, height: bottom - top };
     }
 
@@ -949,6 +1129,11 @@ export class MaskEditor {
     }
 
     destroy() {
+        clearTimeout(this._settleTimer);
+        // The photo goes back to how it was shown before painting.
+        this.sourceImg.style.transform = '';
+        this.sourceImg.style.transformOrigin = '';
+        this.container.classList.remove('is-zoomed');
         window.removeEventListener('resize', this._fit);
         this._ro?.disconnect();
         this._mo?.disconnect();

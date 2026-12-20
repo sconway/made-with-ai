@@ -136,7 +136,14 @@ async function mockBackend(page, { resultSize = null, anonEnabled = true, anonRe
         }
         // Each design comes with the room it's in, as on the server.
         const roomOf = (id) => seen.rooms.find((r) => r.versions.some((v) => v.designId === id));
-        return json({ designs: seen.designs.map((d) => ({ ...d, roomId: roomOf(d.id)?.id || null, roomName: roomOf(d.id)?.name || null })), total: seen.designs.length, limit: 10, subscriber: false });
+        // Paged like the server: ?limit= (at most 100) and ?offset=.
+        seen.designPages = (seen.designPages || 0) + 1;
+        if (seen.designPageStatus >= 300) return json({ error: 'Server error' }, seen.designPageStatus);
+        const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 100);
+        const offset = Math.max(Number(url.searchParams.get('offset')) || 0, 0);
+        if (seen.designPageDelay) await new Promise((r) => setTimeout(r, seen.designPageDelay));
+        const page = seen.designs.slice(offset, offset + limit);
+        return json({ designs: page.map((d) => ({ ...d, roomId: roomOf(d.id)?.id || null, roomName: roomOf(d.id)?.name || null })), total: seen.designs.length, limit: 10, subscriber: false });
       }
       case '/api/layouts':
         return json({ layouts: [] });
@@ -327,6 +334,18 @@ async function generateOnce(page) {
   await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
   await page.locator('#generate-btn').click();
   await expect(page.locator('#design-carousel .generated-image').first()).toHaveAttribute('src', RESULT_URL, { timeout: 30_000 });
+}
+
+/** Save → "Save to my designs": the only way a version reaches the account. */
+async function saveToMyDesigns(page) {
+  await page.locator('#save-menu-btn').click();
+  await page.locator('#save-account-btn').click();
+}
+
+/** Save → one of its items (a download), from the results bar. */
+async function pickFromSaveMenu(page, item) {
+  await page.locator('#save-menu-btn').click();
+  await page.locator(item).click();
 }
 
 test('Share hands the phone share sheet one before/after image', async ({ page }) => {
@@ -637,6 +656,35 @@ test('the feng shui report is kept on its version, and each suggestion applies o
   expect(seen.unmocked.filter((call) => !call.endsWith('/api/subscription/usage'))).toEqual([]);
 });
 
+test('on a reload, the header shows who is signed in at once, without waiting for the server', async ({ page }) => {
+  await signIn(page);
+  const seen = await mockBackend(page);
+  seen.credits = 7;
+  await page.goto('/');
+  // The first visit asks the server; it remembers the config and the credits.
+  await expect(page.locator('#user-menu')).toBeVisible();
+  await expect(page.locator('#tokens-count')).toHaveText('7');
+
+  // Now the server is slow to answer anything.
+  const slow = (pattern) => page.route(pattern, async (route) => {
+    await new Promise((r) => setTimeout(r, 4000));
+    await route.fallback();
+  });
+  await slow(/\/api\/config$/);
+  await slow(/\/api\/credits$/);
+  await slow(/\/api\/subscription$/);
+  await page.reload();
+  // Signed in and with the last credits well before the server answers: no Sign in button, no "0 tokens".
+  await expect(page.locator('#user-menu')).toBeVisible({ timeout: 1000 });
+  await expect(page.locator('#auth-buttons')).toBeHidden();
+  await expect(page.locator('#tokens-count')).toHaveText('7');
+  // And once it does answer, the header takes what it says.
+  seen.credits = 6;
+  await page.reload();
+  await expect(page.locator('#tokens-count')).toHaveText('6', { timeout: 10_000 });
+  expect(seen.clientErrors).toEqual([]);
+});
+
 test('a signed-in user can publish a link, copy it, and take it down', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await signIn(page);
@@ -931,10 +979,23 @@ test('the library asks a signed-out visitor to sign in, on every tab, and Escape
 });
 
 test("a free account's designs are kept in the library, with the limit and a way to keep more", async ({ page }) => {
+  // Wide enough for the header's account menu (a phone's results cover it).
+  await page.setViewportSize({ width: 1280, height: 900 });
   await signIn(page);
   const seen = await mockBackend(page);
   await generateOnce(page);
-  await expect.poll(() => seen.designSaves.length, { message: 'the result is saved for a free account' }).toBe(1);
+  // Made, but not kept on the account until Save asks for it.
+  await page.waitForTimeout(800);
+  expect(seen.designSaves, 'generating saves nothing to the library').toHaveLength(0);
+  await saveToMyDesigns(page);
+  await expect.poll(() => seen.designSaves.length, { message: 'Save keeps it for a free account' }).toBe(1);
+  await expect(page.locator('.toast').last()).toContainText('Saved to your designs');
+  // Saved once: the menu says so, and offers it no more.
+  await page.locator('#save-menu-btn').click();
+  await expect(page.locator('#save-account-btn')).toBeDisabled();
+  await expect(page.locator('#save-account-label')).toHaveText('Saved to my designs');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#save-menu-btn')).toBeFocused();
 
   await page.locator('#user-menu-btn').click();
   await page.locator('#my-designs-btn').click();
@@ -960,6 +1021,8 @@ test("a free account's designs are kept in the library, with the limit and a way
   await expect(page.locator('#buy-tokens-modal')).toBeVisible();
   await expect(page.locator('#upgrade-title')).toHaveText('Keep more of your designs');
   await expect(page.locator('#upgrade-blocked')).toContainText('Free accounts keep their latest 10 designs');
+  // Escape belongs to the sheet once focus is in it (a frame after it opens).
+  await expect(page.locator('#buy-tokens-modal :focus')).toHaveCount(1);
   await page.keyboard.press('Escape');
   await expect(page.locator('#buy-tokens-modal')).toBeHidden();
   await expect(page.locator('#library-panel'), 'Escape closed only the sheet on top').toHaveClass(/show/);
@@ -1017,6 +1080,89 @@ test('search appears past twelve designs, filters as you type, and says when not
   await page.locator('#library-empty [data-library-action="clear-search"]').click();
   await expect(cards).toHaveCount(14);
   await expect(search).toBeFocused();
+  expect(seen.unmocked).toEqual([]);
+});
+
+test('saved designs load a page at a time: the first at once, the next as the grid nears its end', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await signIn(page);
+  const styles = ['Japandi', 'Scandinavian', 'Industrial', 'Coastal', 'Bohemian', 'Mid-century'];
+  const seen = await mockBackend(page, { designs: Array.from({ length: 60 }, (_, i) => savedDesign(i, styles[i % styles.length])) });
+  const pages = [];
+  page.on('request', (r) => { const u = new URL(r.url()); if (u.pathname === '/api/designs' && r.method() === 'GET' && u.searchParams.has('offset')) pages.push(`${u.searchParams.get('offset')}+${u.searchParams.get('limit')}`); });
+  await page.goto('/library/designs');
+  const cards = page.locator('#library-grid .library-card:not(.library-card--skeleton)');
+  await expect(cards).toHaveCount(24);
+  // The tab and the status line count all of them, not the page.
+  await expect(page.locator('#library-tab-designs .library-tab-count')).toHaveText(' 60');
+  expect(pages).toEqual(['0+24']);
+
+  // Scrolled down, the rest arrive, added to the end; then nothing more is asked for.
+  const body = page.locator('#library-tabpanel');
+  const toEnd = () => body.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await toEnd();
+  await expect(cards).toHaveCount(48);
+  await toEnd();
+  await expect(cards).toHaveCount(60);
+  await expect(page.locator('#library-grid .list-end')).toHaveCount(0);
+  await toEnd();
+  await page.waitForTimeout(300);
+  expect(pages).toEqual(['0+24', '24+24', '48+24']);
+  // The newest first, each once.
+  const ids = await cards.evaluateAll((els) => els.map((e) => e.dataset.designId));
+  expect(new Set(ids).size).toBe(60);
+  expect(ids[0]).toBe('seed0');
+  expect(seen.unmocked).toEqual([]);
+});
+
+test('a search looks through every saved design, not only the pages read so far', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await signIn(page);
+  const designs = Array.from({ length: 50 }, (_, i) => savedDesign(i, i === 47 ? 'Velvet maximalist' : 'Japandi'));
+  await mockBackend(page, { designs });
+  await page.goto('/library/designs');
+  const cards = page.locator('#library-grid .library-card:not(.library-card--skeleton)');
+  await expect(cards).toHaveCount(24);
+  await page.locator('#library-search').fill('velvet');
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toHaveAttribute('data-design-id', 'seed47');
+  await page.locator('#library-search').fill('');
+  await expect(cards).toHaveCount(50);
+});
+
+test('a page of designs that fails to load says so at the end of the grid, and Try again gets it', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await signIn(page);
+  const seen = await mockBackend(page, { designs: Array.from({ length: 30 }, (_, i) => savedDesign(i, 'Japandi')) });
+  await page.goto('/library/designs');
+  const cards = page.locator('#library-grid .library-card:not(.library-card--skeleton)');
+  await expect(cards).toHaveCount(24);
+  seen.designPageStatus = 500;
+  await page.locator('#library-tabpanel').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const end = page.locator('#library-grid .list-end--failed');
+  await expect(end).toContainText('Couldn’t load more designs.');
+  await expect(cards).toHaveCount(24);
+  seen.designPageStatus = 0;
+  await end.getByRole('button', { name: 'Try again' }).click();
+  await expect(cards).toHaveCount(30);
+  await expect(page.locator('#library-grid .list-end')).toHaveCount(0);
+});
+
+test('"Use a saved design" loads a page at a time too, with placeholders while the next comes', async ({ page }) => {
+  await signIn(page);
+  const seen = await mockBackend(page, { designs: Array.from({ length: 30 }, (_, i) => savedDesign(i, 'Japandi')) });
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  await page.locator('#use-saved-overlay-btn').click();
+  const cards = page.locator('#use-saved-grid .use-saved-card');
+  await expect(cards).toHaveCount(24);
+  seen.designPageDelay = 800;
+  await page.locator('#use-saved-modal .modal-body').evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect(page.locator('#use-saved-grid [data-more]').first()).toBeAttached();
+  await expect(cards).toHaveCount(30);
+  await expect(page.locator('#use-saved-grid [data-more]')).toHaveCount(0);
+  await cards.nth(29).click();
+  await expect(page.locator('#use-saved-modal')).not.toHaveClass(/show/);
   expect(seen.unmocked).toEqual([]);
 });
 
@@ -1167,8 +1313,10 @@ test('opening and closing Shop this look never moves the title or the photo', as
   await page.setViewportSize({ width: 1440, height: 900 });
   await generateOnce(page);
   await expect(page.locator('#design-carousel .piece-marker')).toHaveCount(3);
-  // A named room with its Saved note: the tallest the title row gets.
-  await expect(page.locator('#save-status-text')).toHaveText('Saved');
+  // Saved as a named room: no note beside the name.
+  await saveToMyDesigns(page);
+  await expect(page.locator('#save-status')).toHaveAttribute('data-state', 'saved');
+  await expect(page.locator('#save-status')).toBeHidden();
   const toggle = page.locator('#shop-look-toggle');
   const place = () => page.evaluate(() => ['.results-header', '.results-display'].map((s) => {
     const b = document.querySelector(`#results-section ${s}`).getBoundingClientRect();
@@ -1215,6 +1363,107 @@ test('on a phone a marker opens the Shop sheet at its piece', async ({ page }) =
   await expect(page.locator('.shop-look-row[data-row="piece-2"]')).toHaveClass(/is-highlighted/);
   await expect(page.locator('.shop-look-row[data-row="piece-2"] a').first()).toBeFocused();
   expect(seen.unmocked).toEqual([]);
+});
+
+test('on a phone, a piece\'s sheet closes by its ✕ or a tap outside, and Swap… fits above the keyboard', async ({ browser }) => {
+  // A small phone: what's left above a keyboard is short.
+  const context = await browser.newContext({ viewport: { width: 375, height: 667 }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
+  const page = await context.newPage();
+  await page.addInitScript(() => {
+    const vv = new EventTarget();
+    Object.assign(vv, { offsetTop: 0, offsetLeft: 0, scale: 1, width: 375, height: 667, pageTop: 0 });
+    Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true });
+    window.__keyboard = (h) => { vv.height = 667 - h; vv.dispatchEvent(new Event('resize')); };
+  });
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true, pieces: PIECES });
+  await generateOnce(page);
+  const markers = page.locator('#design-carousel .piece-marker');
+  const menu = page.locator('#piece-menu');
+  const backdrop = page.locator('.piece-menu-backdrop');
+  await expect(markers).toHaveCount(3);
+
+  // ✕ closes it.
+  await markers.first().tap();
+  await expect(menu).toBeVisible();
+  await expect(backdrop).toBeVisible();
+  await menu.getByRole('button', { name: 'Close' }).tap();
+  await expect(menu).toBeHidden();
+  await expect(backdrop).toBeHidden();
+  // So does a tap on the dimmed page, and the tap goes no further.
+  await markers.first().tap();
+  await expect(menu).toBeVisible();
+  await page.mouse.click(187, 40);
+  await expect(menu).toBeHidden();
+  await expect(backdrop).toBeHidden();
+  // And, like every other sheet, a drag down by its grabber.
+  await markers.first().tap();
+  await expect(menu.locator('.piece-menu-grabber')).toBeVisible();
+  // Measured once it has finished sliding up.
+  const grabber = async () => {
+    await page.waitForTimeout(500);
+    return menu.locator('.piece-menu-grabber').boundingBox();
+  };
+  let g = await grabber();
+  await page.mouse.move(g.x + g.width / 2, g.y + 2);
+  await page.mouse.down();
+  for (let y = 20; y <= 200; y += 20) await page.mouse.move(g.x + g.width / 2, g.y + 2 + y);
+  await page.mouse.up();
+  await expect(menu).toBeHidden();
+  await expect(backdrop).toBeHidden();
+  // A small nudge springs back.
+  await markers.first().tap();
+  g = await grabber();
+  await page.mouse.move(g.x + g.width / 2, g.y + 2);
+  await page.mouse.down();
+  await page.waitForTimeout(300);
+  await page.mouse.move(g.x + g.width / 2, g.y + 12, { steps: 4 });
+  await page.waitForTimeout(300);
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  await expect(menu).toBeVisible();
+  await menu.getByRole('button', { name: 'Close' }).tap();
+
+  // Swap…: the ideas take the actions' place; no keyboard until the box is tapped.
+  await markers.first().tap();
+  await menu.getByRole('button', { name: 'Swap…' }).tap();
+  await expect(menu.locator('.piece-menu-actions')).toBeHidden();
+  await expect(menu.getByRole('button', { name: 'Back to the actions' })).toBeVisible();
+  await expect(menu.locator('.piece-menu-input')).not.toBeFocused();
+  // The ideas are one row.
+  const tops = await menu.locator('.piece-menu-idea').evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().top)));
+  expect(new Set(tops).size).toBe(1);
+
+  // Typing your own: everything fits between the top of the screen and the keyboard.
+  await menu.locator('.piece-menu-input').tap();
+  await page.evaluate(() => window.__keyboard(300));
+  await expect(async () => {
+    const m = await menu.boundingBox();
+    expect(Math.round(m.y + m.height)).toBe(667 - 300);
+    expect(m.y).toBeGreaterThanOrEqual(0);
+    for (const sel of ['.piece-menu-title', '.piece-menu-idea', '.piece-menu-input', '.piece-menu-apply']) {
+      const b = await menu.locator(sel).first().boundingBox();
+      expect(b.y, sel).toBeGreaterThanOrEqual(m.y);
+      expect(b.y + b.height, sel).toBeLessThanOrEqual(667 - 300);
+    }
+  }).toPass({ timeout: 2000 });
+  // The keyboard opening doesn't close it.
+  await expect(menu).toBeVisible();
+  await menu.locator('.piece-menu-input').blur();
+  await page.evaluate(() => window.__keyboard(0));
+
+  // Back: the actions again.
+  await menu.getByRole('button', { name: 'Back to the actions' }).tap();
+  await expect(menu.locator('.piece-menu-actions')).toBeVisible();
+  await expect(menu.locator('.piece-menu-form')).toBeHidden();
+  // An idea is one tap.
+  const runs = seen.predictions.length;
+  await menu.getByRole('button', { name: 'Swap…' }).tap();
+  await menu.locator('.piece-menu-idea').first().tap();
+  await expect.poll(() => seen.predictions.length).toBe(runs + 1);
+  await expect(menu).toBeHidden();
+  await expect(backdrop).toBeHidden();
+  await context.close();
 });
 
 test('a piece can be swapped, removed or kept from its marker, through the same region edit as Edit one thing', async ({ page }) => {
@@ -1341,7 +1590,10 @@ async function tapPhoto(page, x, y, { touch = false, hold = 0, photo = '#design-
 async function tapToSelect(page, x, y, text, opts) {
   const menu = page.locator('.region-menu');
   await expect(async () => {
-    if (await menu.isVisible()) await menu.getByRole('button', { name: 'Clear selection' }).click();
+    // The phone editor's sheet stays up with nothing selected (is-empty): nothing to clear then.
+    if (await menu.isVisible() && !(await menu.evaluate((m) => m.classList.contains('is-empty')))) {
+      await menu.getByRole('button', { name: 'Clear selection' }).click();
+    }
     await tapPhoto(page, x, y, opts);
     await expect(menu.locator('.region-menu-picked')).toHaveText(text, { timeout: 1000 });
   }).toPass({ timeout: 10_000 });
@@ -1484,6 +1736,402 @@ test('on a phone, a finger tap selects too', async ({ browser }) => {
   await context.close();
 });
 
+/** One finger, pressed at (x0, y0), moved to (x1, y1) in `steps` moves `ms` apart, and lifted (client px). */
+async function touchDrag(page, [x0, y0], [x1, y1], { steps = 6, ms = 4 } = {}) {
+  const cdp = await page.context().newCDPSession(page);
+  const at = (t) => [{ x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t, id: 1 }];
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(0) });
+  for (let i = 1; i <= steps; i++) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(i / steps) });
+    await page.waitForTimeout(ms);
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach();
+}
+
+/** One finger along a path of [x, y] points (client px), 10 moves per leg, 16ms apart. */
+async function touchPath(page, points) {
+  const cdp = await page.context().newCDPSession(page);
+  const send = (type, [x, y]) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y, id: 1 }] });
+  await send('touchStart', points[0]);
+  for (let i = 1; i < points.length; i++) {
+    const [ax, ay] = points[i - 1];
+    const [bx, by] = points[i];
+    for (let k = 1; k <= 10; k++) {
+      await send('touchMove', [ax + (bx - ax) * k / 10, ay + (by - ay) * k / 10]);
+      await page.waitForTimeout(16);
+    }
+  }
+  await send('touchEnd', points[points.length - 1]);
+  await cdp.detach();
+}
+
+/** Two fingers either side of (cx, cy), spread from `from` px apart to `to` px apart. */
+async function touchPinch(page, cx, cy, from, to, steps = 8) {
+  const cdp = await page.context().newCDPSession(page);
+  const at = (d) => [{ x: cx - d / 2, y: cy, id: 1 }, { x: cx + d / 2, y: cy, id: 2 }];
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: at(from) });
+  for (let i = 1; i <= steps; i++) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: at(from + (to - from) * i / steps) });
+    await page.waitForTimeout(16);
+  }
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await cdp.detach();
+}
+
+test('on a phone, Edit one thing is a full-screen editor: nothing scrolls, a quick stroke paints, two fingers zoom', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
+  const page = await context.newPage();
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true, segments: SEGMENTS });
+  await generateOnce(page);
+  await page.locator('.results-header .region-select-btn').tap();
+
+  // The whole screen: the photo on its stage, the bar above it and the
+  // sheet below, with how to select and the brush sizes before anything is.
+  await expect(page.locator('html')).toHaveClass(/editor-focus/);
+  const stage = await page.locator('#results-section').boundingBox();
+  expect(stage).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  await expect(page.locator('.focus-bar')).toBeVisible();
+  const menu = page.locator('.region-menu');
+  await expect(menu).toBeVisible();
+  await expect(menu).toHaveClass(/is-empty/);
+  await expect(menu.locator('.region-menu-empty-text')).toBeVisible();
+  await expect(menu.getByRole('radio', { name: 'Small brush' })).toBeVisible();
+  const photo = page.locator('#design-carousel .generated-image').first();
+  const before = await photo.boundingBox();
+
+  // A quick up-and-down stroke is paint, not a scroll, and the photo doesn't move.
+  await touchDrag(page, [before.x + before.width * 0.3, before.y + before.height * 0.3], [before.x + before.width * 0.35, before.y + before.height * 0.7], { steps: 6, ms: 2 });
+  await expect(menu).not.toHaveClass(/is-empty/);
+  await expect(menu.getByRole('button', { name: 'Remove it' })).toBeVisible();
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  expect(await photo.boundingBox()).toEqual(before);
+
+  // Two fingers zoom in around where they are; the readout zooms back out.
+  await touchPinch(page, before.x + before.width / 2, before.y + before.height / 2, 80, 240);
+  const zoom = page.locator('.focus-bar-zoom');
+  await expect(zoom).toBeVisible();
+  await expect(zoom).toContainText('3.0×');
+  expect((await photo.boundingBox()).width).toBeGreaterThan(before.width * 2.5);
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+  // Zoomed in, the brush is finer on the photo, and a tap still selects.
+  await tapPhoto(page, 0.5, 0.75, { touch: true });
+  await expect(menu.locator('.region-menu-picked')).toHaveText(/Sofa/, { timeout: 10_000 });
+  await zoom.tap();
+  await expect(zoom).toBeHidden();
+  expect(await photo.boundingBox()).toEqual(before);
+
+  // Done: back to the result as it was, and the page is a page again.
+  await page.locator('.focus-bar-done').tap();
+  await expect(page.locator('html')).not.toHaveClass(/editor-focus/);
+  await expect(menu).toBeHidden();
+  await expect(page.locator('.results-header .region-select-btn')).toBeVisible();
+  expect(seen.clientErrors).toEqual([]);
+  await context.close();
+});
+
+test('on a phone, the before/after divider follows a sideways drag even when the finger drifts down', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
+  const page = await context.newPage();
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true });
+  await generateOnce(page);
+  const frame = page.locator('#design-carousel .compare-container').first();
+  // The fix itself: the browser may not claim the gesture to scroll. With
+  // pan-y, iOS Safari took over (and cancelled the drag) as soon as a finger
+  // drifted down, even with nothing to scroll. Synthetic touches skip the
+  // browser's gesture handling, so this is checked directly.
+  expect(await frame.evaluate((el) => getComputedStyle(el).touchAction)).toBe('none');
+  expect(await frame.locator('.compare-handle').evaluate((el) => getComputedStyle(el).touchAction)).toBe('none');
+  const box = await frame.boundingBox();
+  const position = () => frame.evaluate((el) => el._comparePosition);
+  const y = box.y + box.height * 0.4;
+  // A thumb settles a little downward first, then slides right, drifting down.
+  const x0 = box.x + box.width * 0.3;
+  await touchPath(page, [[x0, y], [x0 + 3, y + 14], [box.x + box.width * 0.85, y + 70]]);
+  expect(await position()).toBeGreaterThan(80);
+  // And back from the handle itself, settling upward first this time.
+  const handle = await frame.locator('.compare-handle').boundingBox();
+  const hx = handle.x + handle.width / 2;
+  await touchPath(page, [[hx, y], [hx - 3, y - 14], [box.x + box.width * 0.1, y - 60]]);
+  expect(await position()).toBeLessThan(15);
+  expect(seen.clientErrors).toEqual([]);
+  await context.close();
+});
+
+test('on a phone, going back from the results starts at the top of the page, by the Back button or the browser', async ({ page }) => {
+  await signIn(page);
+  await mockBackend(page, { subscribed: true });
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  for (const back of ['button', 'browser']) {
+    // Generate is pressed from far down the options, with the styles open.
+    const styleToggle = page.locator('#configure-style .configure-section-toggle');
+    if (!(await page.locator('#style-options').isVisible())) await styleToggle.click();
+    await expect(page.locator('#style-options')).toBeVisible();
+    await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight }));
+    expect(await page.evaluate(() => window.scrollY), `scrolled down before ${back}`).toBeGreaterThan(300);
+    await page.locator('#generate-btn').click();
+    await expect(page).toHaveURL(/\/result/, { timeout: 30_000 });
+    await expect(page.locator('#design-carousel .generated-image').first()).toBeVisible({ timeout: 30_000 });
+    if (back === 'button') await page.locator('#back-to-options-btn').click();
+    else await page.goBack();
+    await expect(page).toHaveURL(/\/design$/);
+    await expect(page.locator('#results-section')).toBeHidden();
+    await expect.poll(() => page.evaluate(() => window.scrollY), { message: `back by the ${back}` }).toBe(0);
+  }
+});
+
+test('a phone on its side: generating and the results are one screen too, with nothing to scroll', async ({ browser }) => {
+  test.setTimeout(90_000);
+  for (const [width, height] of [[844, 390], [667, 375], [568, 320]]) {
+    const context = await browser.newContext({ viewport: { width, height }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
+    const page = await context.newPage();
+    await signIn(page);
+    await mockBackend(page, { subscribed: true, pieces: PIECES });
+    let hold = true;
+    await page.route(/\/replicate\/poll/, async (route) => {
+      while (hold) await new Promise((r) => setTimeout(r, 50));
+      await route.fallback();
+    });
+    await page.goto('/');
+    await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+    await page.locator('#generate-btn').click();
+    const still = async (when) => {
+      const at = `${width}x${height}, ${when}`;
+      const b = await page.evaluate(() => {
+        const r = document.getElementById('results-section').getBoundingClientRect();
+        window.scrollTo(0, 99999);
+        return { top: Math.round(r.top), bottom: Math.round(r.bottom), h: innerHeight, scrolled: scrollY };
+      });
+      expect(b, at).toEqual({ top: 0, bottom: b.h, h: b.h, scrolled: 0 });
+      for (const sel of ['#back-to-options-btn', '#save-menu-btn', '#design-carousel .design-card', '#refinement-input', '#regenerate-btn', '.region-select-btn']) {
+        const r = await page.locator(`#results-section ${sel}`).first().boundingBox();
+        expect(r.y, `${sel} at ${at}`).toBeGreaterThanOrEqual(0);
+        expect(r.y + r.height, `${sel} at ${at}`).toBeLessThanOrEqual(b.h + 1);
+        expect(r.x + r.width, `${sel} at ${at}`).toBeLessThanOrEqual(width + 1);
+      }
+    };
+    await expect(page.locator('#results-section')).toBeVisible();
+    await still('generating');
+    hold = false;
+    await expect(page.locator('#design-carousel .generated-image').first()).toHaveAttribute('src', RESULT_URL, { timeout: 30_000 });
+    await still('with a result');
+    const strip = await page.locator('#design-history').boundingBox();
+    expect(strip.y + strip.height, `the versions at ${width}x${height}`).toBeLessThanOrEqual(height + 1);
+    // The button's words fit it, even on the smallest phone.
+    expect(await page.locator('#regenerate-btn span').evaluate((s) => s.scrollWidth <= s.clientWidth + 1)).toBe(true);
+    await context.close();
+  }
+});
+
+test('on a phone, the results are a screen of their own: over the app header, filling the window, and nothing scrolls', async ({ page }) => {
+  await signIn(page);
+  await mockBackend(page, { subscribed: true, rooms: true, pieces: PIECES });
+  await generateOnce(page);
+  const box = () => page.evaluate(() => {
+    const r = document.getElementById('results-section').getBoundingClientRect();
+    return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), h: innerHeight, w: innerWidth };
+  });
+  const b = await box();
+  expect(b).toEqual({ top: 0, bottom: b.h, left: 0, right: b.w, h: b.h, w: b.w });
+  // The app header is behind it: the results' own bar is what's on top.
+  const onTop = await page.evaluate(() => document.elementFromPoint(innerWidth - 20, 20)?.closest('#results-section, header')?.tagName);
+  expect(onTop).toBe('SECTION');
+  // A swipe or a wheel goes nowhere.
+  await page.mouse.move(195, 400);
+  await page.mouse.wheel(0, 600);
+  await page.evaluate(() => window.scrollTo(0, 500));
+  expect(await page.evaluate(() => [window.scrollY, getComputedStyle(document.documentElement).overflowY])).toEqual([0, 'hidden']);
+  // The bar, the photo and the composer are all inside the window.
+  for (const sel of ['#back-to-options-btn', '#save-menu-btn', '#design-carousel .generated-image', '#regenerate-btn']) {
+    const r = await page.locator(`#results-section ${sel}`).first().boundingBox();
+    expect(r.y, sel).toBeGreaterThanOrEqual(0);
+    expect(r.y + r.height, sel).toBeLessThanOrEqual(b.h);
+  }
+  // Back leaves it, and the page scrolls again.
+  await page.locator('#back-to-options-btn').click();
+  await expect(page.locator('#results-section')).toBeHidden();
+  expect(await page.evaluate(() => getComputedStyle(document.documentElement).overflowY)).not.toBe('hidden');
+});
+
+test('on a phone, the results\' Light menu opens over the results, and a tap on one works', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
+  const page = await context.newPage();
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true });
+  await generateOnce(page);
+  const runs = seen.predictions.length;
+  // What's on top at a point is what a tap reaches.
+  const onTop = (loc) => loc.evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return !!hit && el.contains(hit);
+  });
+
+  await page.locator('#results-light-btn').tap();
+  const light = page.locator('.light-menu');
+  await expect(light).toBeVisible();
+  const first = light.locator('.light-menu-item').first();
+  expect(await onTop(first)).toBe(true);
+  await first.tap();
+  await expect(light).toBeHidden();
+  // The relight starts.
+  await expect.poll(() => seen.predictions.length).toBe(runs + 1);
+  expect(seen.predictions.at(-1).input.prompt).toContain('Relight this room');
+  await context.close();
+});
+
+test('on a phone, opening Style, Colors or Items opens it downward from where it was tapped, with no jump', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
+  const page = await context.newPage();
+  await signIn(page);
+  await mockBackend(page, { subscribed: true });
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  const toggle = (name) => page.locator(`.configure-section[data-section="${name}"] > .configure-section-toggle`);
+  await expect(toggle('style')).toBeVisible();
+  // Each opens the one tapped and closes the one above it (one at a time).
+  for (const name of ['style', 'palette', 'items', 'palette', 'style']) {
+    const t = toggle(name);
+    await t.scrollIntoViewIfNeeded();
+    const before = (await t.boundingBox()).y;
+    await t.tap();
+    await expect(page.locator(`.configure-section[data-section="${name}"]`)).toHaveClass(/is-open/);
+    await page.waitForTimeout(150);
+    // Where it was, give or take a pixel; if the page can't scroll that far
+    // up any more it may only move down, never up past the top of the screen.
+    const after = (await t.boundingBox()).y;
+    if (await page.evaluate(() => scrollY) > 0) expect(Math.abs(after - before)).toBeLessThan(2);
+    else expect(after).toBeLessThanOrEqual(before + 1);
+  }
+  await context.close();
+});
+
+test('on a phone, the keyboard never covers the box being typed in: Change it… and the Quick edit box sit above it', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
+  const page = await context.newPage();
+  // A browser's keyboard can't be opened here: stand in for the visual
+  // viewport, which shrinks by the keyboard's height when it opens (and, as
+  // on iOS at times, the page under the fixed sheet doesn't move).
+  await page.addInitScript(() => {
+    const vv = new EventTarget();
+    Object.assign(vv, { offsetTop: 0, offsetLeft: 0, scale: 1, width: 390, height: 844, pageTop: 0 });
+    Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true });
+    window.__keyboard = (h) => { vv.height = 844 - h; vv.dispatchEvent(new Event('resize')); };
+  });
+  await signIn(page);
+  await mockBackend(page, { subscribed: true, segments: SEGMENTS });
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(1200, 1600) });
+  await page.locator('#wizard-quick-edit-btn').tap();
+
+  // The whole-room box first.
+  const box = page.locator('.quick-edit-composer');
+  await page.locator('#quick-edit-input').tap();
+  await page.evaluate(() => window.__keyboard(336));
+  await expect(async () => {
+    const b = await box.boundingBox();
+    expect(Math.round(b.y + b.height)).toBe(844 - 336);
+  }).toPass({ timeout: 2000 });
+  await page.locator('#quick-edit-input').blur();
+  await page.evaluate(() => window.__keyboard(0));
+  await expect(async () => {
+    const b = await box.boundingBox();
+    expect(Math.round(b.y + b.height)).toBe(844);
+  }).toPass({ timeout: 2000 });
+
+  // Change it…: the sheet, with its input, sits on the keyboard.
+  await tapToSelect(page, 0.5, 0.75, 'Selected: Sofa', { touch: true, photo: '#room-preview' });
+  const menu = page.locator('.region-menu');
+  await menu.locator('[data-act="change"]').tap();
+  const input = menu.locator('.region-menu-input');
+  await input.tap();
+  await page.evaluate(() => window.__keyboard(336));
+  await expect(async () => {
+    const m = await menu.boundingBox();
+    expect(Math.round(m.y + m.height)).toBe(844 - 336);
+    const i = await input.boundingBox();
+    expect(i.y + i.height).toBeLessThanOrEqual(844 - 336);
+    expect(i.y).toBeGreaterThanOrEqual(0);
+  }).toPass({ timeout: 2000 });
+  // The photo shrinks into the space above the sheet, all of it in view;
+  // the brush tools make way while typing.
+  await expect(menu.locator('.region-menu-tools')).toBeHidden();
+  await expect(async () => {
+    const m = await menu.boundingBox();
+    const shown = await page.locator('#room-preview').evaluate((img) => {
+      const r = img.getBoundingClientRect();
+      const k = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+      const h = img.naturalHeight * k;
+      return { top: r.top + (r.height - h) / 2, bottom: r.top + (r.height + h) / 2 };
+    });
+    expect(shown.bottom).toBeLessThanOrEqual(m.y + 1);
+    expect(shown.top).toBeGreaterThanOrEqual(40);
+  }).toPass({ timeout: 2000 });
+  // The keyboard closes (Done, or a tap off the box): back on the bottom.
+  await input.blur();
+  await page.evaluate(() => window.__keyboard(0));
+  await expect(async () => {
+    const m = await menu.boundingBox();
+    expect(Math.round(m.y + m.height)).toBe(844);
+  }).toPass({ timeout: 2000 });
+  await expect(menu.locator('.region-menu-tools')).toBeVisible();
+  await context.close();
+});
+
+test('on a phone, Quick edit puts the photo on a full-screen stage that zooms, and the page never scrolls', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
+  const page = await context.newPage();
+  await signIn(page);
+  await mockBackend(page, { subscribed: true, segments: SEGMENTS });
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(1200, 1600) });
+  await page.locator('#wizard-quick-edit-btn').tap();
+  expect(await page.locator('#wizard-container').boundingBox()).toEqual({ x: 0, y: 0, width: 390, height: 844 });
+  const photo = page.locator('#room-preview');
+  const shown = await photo.evaluate((img) => {
+    const r = img.getBoundingClientRect();
+    const k = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+    return { w: img.naturalWidth * k, h: img.naturalHeight * k };
+  });
+  // A portrait photo gets most of the screen's height.
+  expect(shown.h).toBeGreaterThan(844 * 0.5);
+  // The title is centred in the bar, and Back is just the arrow.
+  const title = await page.locator('#quick-edit-title').boundingBox();
+  expect(Math.abs(title.x + title.width / 2 - 195)).toBeLessThan(2);
+  expect((await page.locator('#quick-edit-back').boundingBox()).width).toBeLessThanOrEqual(44);
+  // The photo never changes size: not while a tap selects (the how-to line
+  // changes to "Selecting…"), not with the sheet up, not as you type.
+  const box = await photo.boundingBox();
+  await page.evaluate(() => {
+    const img = document.getElementById('room-preview');
+    window.__sizes = new Set();
+    const tick = () => {
+      if (!window.__sizes) return;
+      const r = img.getBoundingClientRect();
+      window.__sizes.add(`${Math.round(r.width)}x${Math.round(r.height)}`);
+      requestAnimationFrame(tick);
+    };
+    tick();
+  });
+  await tapToSelect(page, 0.5, 0.75, 'Selected: Sofa', { touch: true, photo: '#room-preview' });
+  await page.locator('.region-menu').getByRole('button', { name: 'Clear selection' }).click();
+  await page.locator('.quick-edit-input').fill('Make the walls a warm light grey, add more plants near the window, a big jute rug and linen curtains');
+  await page.waitForTimeout(200);
+  expect(await page.evaluate(() => { const s = [...window.__sizes]; window.__sizes = null; return s; })).toEqual([`${Math.round(box.width)}x${Math.round(box.height)}`]);
+  await page.locator('.quick-edit-input').fill('');
+  await touchPinch(page, box.x + box.width / 2, box.y + box.height / 2, 80, 200);
+  await expect(page.locator('.qe-zoom')).toBeVisible();
+  await touchDrag(page, [box.x + box.width * 0.4, box.y + box.height * 0.3], [box.x + box.width * 0.45, box.y + box.height * 0.7], { steps: 6, ms: 2 });
+  await expect(page.locator('.region-menu')).toBeVisible();
+  expect(await page.evaluate(() => [scrollY, document.scrollingElement.scrollHeight])).toEqual([0, 844]);
+  await page.locator('.qe-zoom').tap();
+  await expect(page.locator('.qe-zoom')).toBeHidden();
+  await context.close();
+});
+
 test('Paint color: a tapped wall takes the exact color chosen, previewed first, as a new version made without a model', async ({ page }) => {
   test.setTimeout(90_000);
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -1500,6 +2148,8 @@ test('Paint color: a tapped wall takes the exact color chosen, previewed first, 
   const thumbs = page.locator('#design-history-strip .design-history-thumb');
   await expect(thumbs).toHaveCount(2, { timeout: 30_000 });
   await expect.poll(() => seen.pieceRequests.length).toBe(1);
+  await saveToMyDesigns(page);
+  await expect.poll(() => seen.designSaves.length).toBe(1);
 
   await page.locator('.results-header .region-select-btn').click();
   const menu = page.locator('.region-menu');
@@ -1559,6 +2209,9 @@ test('Paint color: a tapped wall takes the exact color chosen, previewed first, 
   [236, 230, 218].forEach((want, i) => expect(Math.abs(door[i] - want), `door channel ${i}`).toBeLessThanOrEqual(4));
 
   // Saved like any version, with its color; the furniture didn't move, so its pieces aren't asked for again.
+  await page.waitForTimeout(800);
+  expect(seen.designSaves, 'the paint is not kept until Save').toHaveLength(1);
+  await saveToMyDesigns(page);
   await expect.poll(() => seen.designSaves.length).toBe(2);
   const save = seen.designSaves[1];
   expect(save.model).toBe('paint');
@@ -1819,6 +2472,7 @@ test('while a paint waits for its edges, nothing else can change the picture or 
   await expect(thumbs.first()).toBeEnabled();
   await page.waitForTimeout(1000);
   await expect(thumbs).toHaveCount(3);
+  await saveToMyDesigns(page);
   await expect.poll(() => seen.designSaves.at(-1)?.metadata?.paints).toEqual([{ hex: '#B7684C', name: 'Terracotta' }]);
   expect(seen.paintOutlines, 'the edges were fitted once').toHaveLength(1);
 });
@@ -1890,7 +2544,7 @@ test('a changed thing that runs off the photo is changed right up to the edge, a
   expect(near(px.wall, [128, 136, 144]), `wall: ${px.wall}`).toBe(true);
 });
 
-test('Quick edit: a light preset can’t run on top of a waiting paint', async ({ page }) => {
+test('Quick edit: nothing else can change the photo while a paint waits', async ({ page }) => {
   test.setTimeout(60_000);
   await page.setViewportSize({ width: 1280, height: 900 });
   await signIn(page);
@@ -1905,17 +2559,14 @@ test('Quick edit: a light preset can’t run on top of a waiting paint', async (
   await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: makePng(800, 600, (x, y) => (y < 300 ? [236, 230, 218] : [120, 90, 70])) });
   await page.locator('#wizard-quick-edit-btn').click();
   const menu = page.locator('.region-menu');
-  const night = page.locator('.quick-edit-light-chip', { hasText: 'Night' });
   await expect(page.locator('.quick-edit-region-hint')).toContainText('Tap anything to select it');
   const photo = await page.locator('#room-preview').boundingBox();
   await page.mouse.click(photo.x + photo.width * 0.3, photo.y + photo.height * 0.2);
   await expect(menu.locator('.region-menu-picked')).toHaveText('Selected: Wall');
-  await expect(night).toHaveAttribute('aria-disabled', 'true');
   await menu.getByRole('button', { name: 'Paint color…' }).click();
   await menu.getByRole('radio', { name: 'Navy' }).click();
   await menu.locator('.region-menu-paint-apply').click();
   await expect(menu.locator('.region-menu-paint-apply')).toHaveText('Fitting edges…');
-  await expect(night).toBeDisabled();
   await expect(page.locator('#quick-edit-input')).toBeDisabled();
   await expect(page.locator('#quick-edit-apply')).toBeDisabled();
   await expect(page.locator('.quick-edit-region-hint')).toContainText('To change the color, cancel first');
@@ -1955,7 +2606,7 @@ test('compare any two versions: the before label picks the version on that side,
   await expect(before).toHaveAccessibleName('Compare with another version');
 
   // Pick version 1 for the before side.
-  const menu = page.locator('.compare-menu');
+  const menu = page.locator('.compare-menu:not(.save-menu)');
   await before.click();
   await expect(menu).toBeVisible();
   await expect(menu.locator('.compare-menu-title')).toHaveText('Compare v2 with');
@@ -2041,24 +2692,6 @@ test('Light: the version on screen in another light, one tap to a version that k
   // Checked for a moved room, like any whole-image change.
   await expect.poll(() => seen.structureChecks.length).toBe(checks + 1);
   expect(seen.unmocked.filter((call) => !call.endsWith('/api/subscription/usage'))).toEqual([]);
-});
-
-test('Quick edit: the photo in another light, from a row of presets', async ({ page }) => {
-  test.setTimeout(90_000);
-  await page.setViewportSize({ width: 1280, height: 900 });
-  await signIn(page);
-  const seen = await mockBackend(page, { subscribed: true });
-  await page.goto('/');
-  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
-  await page.locator('#wizard-quick-edit-btn').click();
-  const row = page.getByRole('group', { name: 'Light' });
-  await expect(row.getByRole('button')).toHaveText(['Morning sun', 'Bright daylight', 'Golden hour', 'Evening, lamps on', 'Night']);
-  await row.getByRole('button', { name: 'Golden hour' }).click();
-  await expect(page.locator('#design-history-strip .design-history-thumb')).toHaveCount(2, { timeout: 30_000 });
-  const run = seen.predictions[seen.predictions.length - 1];
-  expect(run.version).toBe('google/nano-banana');
-  expect(run.input.prompt).toContain('Relight this room for golden hour');
-  expect(run.input.prompt).not.toContain('Do not add any lamps');
 });
 
 test('without outlines, a tap in Edit one thing still paints a dab', async ({ page }) => {
@@ -2180,8 +2813,17 @@ test('signed in, a redesign is kept as a room: named, renamed, added to, and ope
   const thumbs = page.locator('#design-history-strip .design-history-thumb');
   await expect(thumbs).toHaveCount(2, { timeout: 30_000 });
 
-  // The first saved version makes the room, with the photo; the pieces name it.
+  // Made, and named from its pieces, but nothing is on the account until Save asks for it.
   const title = page.locator('#room-title');
+  await expect(page.locator('#design-carousel .piece-marker')).toHaveCount(3);
+  await page.waitForTimeout(800); // past the room save's delay
+  await expect(title).toHaveText('Living room');
+  expect(seen.designSaves).toHaveLength(0);
+  expect(seen.roomCalls).toEqual([]);
+
+  // The first saved version makes the room, with the photo, and says what it's called.
+  await saveToMyDesigns(page);
+  await expect(page.locator('.toast').last()).toContainText('Saved as “Living room”');
   await expect(title).toHaveText('Living room');
   const created = seen.roomCalls.filter((c) => c.method === 'POST');
   expect(created).toHaveLength(1);
@@ -2199,10 +2841,13 @@ test('signed in, a redesign is kept as a room: named, renamed, added to, and ope
   await expect(title).toBeFocused();
   await expect.poll(() => seen.rooms[0].name).toBe('Front room');
 
-  // Another version joins the same room.
+  // Another version joins the same room once it's saved, and not before.
   await page.locator('#refinement-input').fill('Warmer light');
   await page.locator('#regenerate-btn').click();
   await expect(thumbs).toHaveCount(3, { timeout: 30_000 });
+  await page.waitForTimeout(800);
+  expect(seen.rooms[0].versions.map((x) => x.designId)).toEqual(['d1']);
+  await saveToMyDesigns(page);
   await expect.poll(() => seen.rooms[0].versions.map((x) => x.designId)).toEqual(['d1', 'd2']);
   expect(seen.roomCalls.filter((c) => c.method === 'POST')).toHaveLength(1);
 
@@ -2227,6 +2872,8 @@ test('signed in, a redesign is kept as a room: named, renamed, added to, and ope
   await page.goto('/');
   await page.locator('#room-upload').setInputFiles({ name: 'other.png', mimeType: 'image/png', buffer: roomPhotoPng(1600, 1200) });
   await page.locator('#generate-btn').click();
+  await expect(thumbs).toHaveCount(2, { timeout: 30_000 });
+  await saveToMyDesigns(page);
   await expect(title).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => seen.roomCalls.filter((c) => c.method === 'POST').length).toBe(2);
   expect(seen.rooms.map((r) => r.name)).toEqual(['Living room', 'Front room']);
@@ -2240,10 +2887,13 @@ test('a design is called what its room was named: in the library, and in the fil
   const seen = await mockBackend(page, { subscribed: true, rooms: true, pieces: PIECES, renameDelay: 800 });
   await page.route(/replicate\.delivery\/test\/result\.png\?room=/, (route) => route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: roomPhotoPng(800, 600) }));
   await generateOnce(page);
+  await expect(page.locator('#design-carousel .piece-marker')).toHaveCount(3);
+  await saveToMyDesigns(page);
   const title = page.locator('#room-title');
+  await expect(page.locator('.toast').last()).toContainText('Saved as “Living room”');
   await expect(title).toHaveText('Living room');
   const saveAs = async (button) => {
-    const [download] = await Promise.all([page.waitForEvent('download'), page.locator(button).click()]);
+    const [download] = await Promise.all([page.waitForEvent('download'), pickFromSaveMenu(page, button)]);
     return download.suggestedFilename();
   };
   expect(await saveAs('#save-design-btn')).toBe('Living room.jpg');
@@ -2298,9 +2948,14 @@ test('opening a design from the library never copies it, and another photo start
   await page.locator('#generate-btn').click();
   const title = page.locator('#room-title');
   const thumbs = page.locator('#design-history-strip .design-history-thumb');
+  await expect(thumbs).toHaveCount(2, { timeout: 30_000 });
+  await expect(page.locator('#design-carousel .piece-marker')).toHaveCount(3);
+  await saveToMyDesigns(page);
   await expect(title).toHaveText('Living room', { timeout: 30_000 });
   await page.locator('#refinement-input').fill('Warmer light');
   await page.locator('#regenerate-btn').click();
+  await expect(thumbs).toHaveCount(3, { timeout: 30_000 });
+  await saveToMyDesigns(page);
   const kept = () => seen.rooms.map((r) => r.versions.map((x) => x.designId));
   await expect.poll(kept).toEqual([['d2', 'd3']]);
 
@@ -2329,9 +2984,11 @@ test('opening a design from the library never copies it, and another photo start
   expect(kept()).toEqual([['d2', 'd3']]);
   expect(seen.designSaves).toHaveLength(2);
 
-  // Changing it makes it a room: the design and its new version.
+  // Changing it and saving the change makes it a room: the design and its new version.
   await page.locator('#refinement-input').fill('More plants');
   await page.locator('#regenerate-btn').click();
+  await expect(thumbs).toHaveCount(3, { timeout: 30_000 });
+  await saveToMyDesigns(page);
   await expect.poll(kept, { timeout: 15_000 }).toEqual([['seed1', 'd4'], ['d2', 'd3']]);
 
   // Back to the options with another photo: its versions don't join that room.
@@ -2339,22 +2996,36 @@ test('opening a design from the library never copies it, and another photo start
   await page.locator('#room-upload').setInputFiles({ name: 'other.png', mimeType: 'image/png', buffer: roomPhotoPng(1600, 1200) });
   await expect(page.locator('#generate-btn')).toBeEnabled();
   await page.locator('#generate-btn').click();
+  await expect(thumbs).toHaveCount(2, { timeout: 30_000 });
+  await saveToMyDesigns(page);
   await expect.poll(kept, { timeout: 15_000 }).toEqual([['d5'], ['seed1', 'd4'], ['d2', 'd3']]);
-  await expect(thumbs).toHaveCount(2);
   expect(seen.clientErrors).toEqual([]);
 });
 
-test('a note beside the name says when the design is saved, and offers to try again when it wasn’t', async ({ page }) => {
+test('nothing shows beside the name while saving works; a failed save says so and offers to try again', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await signIn(page);
   const seen = await mockBackend(page, { subscribed: true, rooms: true, pieces: PIECES, renameDelay: 600 });
   seen.designSaveStatus = 500;
   await generateOnce(page);
   const note = page.locator('#save-status-text');
+  const box = page.locator('#save-status');
+  // Not picked to save yet: nothing to say beside the name.
+  await page.waitForTimeout(800);
+  await expect(box).toBeHidden();
+  expect(seen.designSaves).toHaveLength(0);
+  await saveToMyDesigns(page);
+  await expect(page.locator('.toast').last()).toContainText('wasn’t saved');
+  const saved = async () => {
+    await expect(box).toHaveAttribute('data-state', 'saved');
+    await expect(box).toBeHidden();
+  };
   const retry = page.getByRole('button', { name: 'Try again', exact: true });
   const title = page.locator('#room-title');
   await expect(note).toHaveText('Not saved');
-  await expect(title).toHaveCount(0);
+  // Named, but no room until a version is saved.
+  await expect(title).toHaveText('Living room');
+  expect(seen.roomCalls.filter((c) => c.method === 'POST')).toHaveLength(0);
 
   // Still failing: says so, and still offers it.
   await retry.click();
@@ -2367,21 +3038,20 @@ test('a note beside the name says when the design is saved, and offers to try ag
 
   seen.designSaveStatus = 201;
   await retry.click();
-  await expect(note).toHaveText('Saved');
+  await saved();
   await expect(retry).toBeHidden();
   await expect(title).toHaveText('Living room');
   expect(seen.designSaves).toHaveLength(1);
   expect(seen.rooms).toHaveLength(1);
 
-  // A rename shows it being saved, and one that fails is kept for another go.
+  // A rename saves quietly, and one that fails is kept for another go.
   const rename = async (name) => {
     await title.click();
     await page.locator('.room-title-input').fill(name);
     await page.locator('.room-title-input').press('Enter');
   };
   await rename('Front room');
-  await expect(note).toHaveText('Saving…');
-  await expect(note).toHaveText('Saved');
+  await saved();
   seen.roomSaveStatus = 500;
   await rename('Snug');
   await expect(note).toHaveText('Not saved');
@@ -2389,20 +3059,33 @@ test('a note beside the name says when the design is saved, and offers to try ag
   seen.roomSaveStatus = 200;
   await retry.click();
   await expect(title).toBeFocused();
-  await expect(note).toHaveText('Saved');
+  await saved();
   await expect(title).toHaveText('Snug');
   expect(seen.rooms[0].name).toBe('Snug');
 
-  // Download is named for what it does.
-  await expect(page.locator('#save-design-btn')).toHaveText('Download');
+  // One Save in the bar; the downloads are in its menu.
+  await expect(page.locator('#save-menu-btn')).toHaveText('Save');
+  await page.locator('#save-menu-btn').click();
+  await expect(page.locator('#save-menu').getByRole('menuitem')).toHaveText([/Saved to my designs/, /Download picture/, /Design sheet \(PDF\)/]);
 });
 
-test('a visitor’s first design becomes their first room when they sign in', async ({ page }) => {
+test('a visitor who picks Save signs up first, and the design is saved as their first room once they are in', async ({ page }) => {
   const seen = await mockBackend(page, { rooms: true });
   await generateOnce(page);
-  await expect(page.locator('#room-title')).toHaveCount(0);
+  // Named already (from the day: no pieces here), and renamed before anything is kept.
+  await expect(page.locator('#room-title')).toHaveText(/^Room, /);
+  await page.locator('#room-title').click();
+  await page.locator('.room-title-input').fill('Guest room');
+  await page.locator('.room-title-input').press('Enter');
+  await expect(page.locator('#room-title')).toHaveText('Guest room');
   await expect(page.locator('#save-status')).toBeHidden(); // nothing is kept on an account
   expect(seen.roomCalls).toEqual([]);
+  // Save asks for an account first.
+  await page.locator('#save-menu-btn').click();
+  await expect(page.locator('#save-account-hint')).toHaveText('Sign in to keep it on any device');
+  await page.locator('#save-account-btn').click();
+  await expect(page.locator('#auth-modal')).toHaveClass(/show/);
+  expect(seen.designSaves).toHaveLength(0);
   // The sign-up email brings them back, signed in.
   await page.evaluate(() => {
     localStorage.setItem('sb-smoke-test-auth-token', JSON.stringify({
@@ -2412,11 +3095,112 @@ test('a visitor’s first design becomes their first room when they sign in', as
     }));
   });
   await page.reload();
-  await expect(page.locator('#room-title')).toBeVisible({ timeout: 15_000 });
+  // The name typed before signing up came back with the design, and is the room's.
+  await expect(page.locator('.toast').last()).toContainText('Saved as “Guest room”', { timeout: 15_000 });
+  await expect(page.locator('#room-title')).toHaveText('Guest room');
+  expect(seen.rooms[0].name).toBe('Guest room');
   expect(seen.designSaves).toHaveLength(1);
   expect(seen.designSaves[0].imageUrl).toMatch(/^data:image\//);
   expect(seen.rooms).toHaveLength(1);
   expect(seen.rooms[0].versions.map((x) => x.designId)).toEqual(['d1']);
+});
+
+test('a design can be named before it is saved: the files take the name, and Save keeps it and offers Rename', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await signIn(page);
+  const seen = await mockBackend(page, { subscribed: true, rooms: true, pieces: PIECES });
+  await page.route(/replicate\.delivery\/test\/result\.png\?room=/, (route) => route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: roomPhotoPng(800, 600) }));
+  await generateOnce(page);
+  const title = page.locator('#room-title');
+  // What Save would call it, from its pieces, and it can be changed now.
+  await expect(title).toHaveText('Living room');
+  await title.click();
+  await page.locator('.room-title-input').fill('Lake house');
+  await page.locator('.room-title-input').press('Enter');
+  await expect(title).toHaveText('Lake house');
+  await expect(title).toBeFocused();
+  // Escape leaves it as it was.
+  await title.click();
+  await page.locator('.room-title-input').fill('Nope');
+  await page.locator('.room-title-input').press('Escape');
+  await expect(title).toHaveText('Lake house');
+  expect(seen.roomCalls).toEqual([]);
+
+  // A download is called that, before any Save.
+  const [download] = await Promise.all([page.waitForEvent('download'), pickFromSaveMenu(page, '#save-design-btn')]);
+  expect(download.suggestedFilename()).toBe('Lake house.jpg');
+
+  // A refresh keeps it.
+  await page.waitForTimeout(600); // the session is written
+  await page.reload();
+  await expect(title).toHaveText('Lake house', { timeout: 15_000 });
+
+  // Save makes the room with that name, says so, and Rename opens the name.
+  await saveToMyDesigns(page);
+  const toast = page.locator('.toast').last();
+  await expect(toast).toContainText('Saved as “Lake house”');
+  expect(seen.roomCalls.filter((c) => c.method === 'POST').map((c) => c.body.name)).toEqual(['Lake house']);
+  await toast.getByRole('button', { name: 'Rename' }).click();
+  const input = page.locator('.room-title-input');
+  await expect(input).toBeFocused();
+  await input.fill('Cabin');
+  await input.press('Enter');
+  await expect.poll(() => seen.rooms[0].name).toBe('Cabin');
+  // Its pieces never rename a name they chose.
+  await page.waitForTimeout(800);
+  expect(seen.rooms[0].name).toBe('Cabin');
+  expect(seen.clientErrors).toEqual([]);
+});
+
+test('Back never loses the designs: the options screen leads back to them, and the home page continues them', async ({ page }) => {
+  const seen = await mockBackend(page);
+  for (const [w, h] of [[1280, 800], [390, 844]]) {
+    await page.setViewportSize({ width: w, height: h });
+    await generateOnce(page);
+    const made = seen.predictions.length;
+    const back = page.locator('#return-to-results');
+    const shown = page.locator('#design-carousel .generated-image').first();
+    const result = await shown.getAttribute('src');
+
+    // Back to the options: the version is a tap away, at the top of the screen.
+    await expect(back).toBeHidden();
+    await page.locator('#back-to-options-btn').click();
+    await expect(page.locator('#wizard-container')).toBeVisible();
+    await expect(back).toBeVisible();
+    await expect(back).toContainText('Back to your designs');
+    await expect(page.locator('#return-to-results-meta')).toHaveText('1 version');
+    await expect(page.locator('#return-to-results-thumb')).toHaveAttribute('src', result);
+    const box = await back.boundingBox();
+    expect(box.y + box.height, 'on screen without scrolling').toBeLessThan(h);
+    await back.click();
+    await expect(page.locator('#results-section')).toBeVisible();
+    await expect(page).toHaveURL(/\/result$/);
+    await expect(shown).toHaveAttribute('src', result);
+    expect(seen.predictions.length, 'nothing generated').toBe(made);
+
+    // Back twice, to the home page: kept on this device, and offered back.
+    await page.locator('#back-to-options-btn').click();
+    await page.locator('#configure-back-btn').click();
+    await expect(page.locator('#upload-container')).toBeVisible();
+    const resume = page.locator('#upload-resume');
+    await expect(resume).toBeVisible();
+    await expect(page.locator('#upload-resume-meta')).toHaveText('1 version');
+    await resume.click();
+    await expect(page.locator('#results-section')).toBeVisible({ timeout: 15_000 });
+    await expect(page.locator('#design-history-strip .design-history-thumb')).toHaveCount(2);
+    expect(seen.predictions.length, 'nothing generated').toBe(made);
+
+    // The browser's Back to the home page: the same.
+    for (let i = 0; i < 10 && new URL(page.url()).pathname !== '/'; i++) await page.goBack();
+    await expect(page.locator('#upload-container')).toBeVisible();
+    await expect(resume).toBeVisible();
+    await resume.click();
+    await expect(page.locator('#results-section')).toBeVisible();
+    await expect(page.locator('#design-history-strip .design-history-thumb')).toHaveCount(2);
+
+    // Nothing was kept on an account.
+    expect(seen.designSaves).toHaveLength(0);
+  }
 });
 
 test('without rooms on the server, nothing changes: no Rooms tab and no room calls', async ({ page }) => {
@@ -2501,7 +3285,7 @@ test('use a saved design shows placeholders while it loads, and a failed load ca
   // Hold the picker's request so the placeholders can be seen.
   let release;
   const held = new Promise((r) => { release = r; });
-  await page.route(/\/api\/designs\?limit=100/, async (route) => { await held; await route.fallback(); });
+  await page.route(/\/api\/designs\?limit=24&offset=0/, async (route) => { await held; await route.fallback(); });
 
   await page.goto('/design');
   const open = page.locator('#use-saved-btn');
@@ -2516,12 +3300,12 @@ test('use a saved design shows placeholders while it loads, and a failed load ca
   await expect(grid.locator('.ph-card')).toHaveCount(0);
 
   await page.locator('#use-saved-close').click();
-  await page.unroute(/\/api\/designs\?limit=100/);
+  await page.unroute(/\/api\/designs\?limit=24&offset=0/);
   const fail = (route) => route.fulfill({ status: 500, contentType: 'application/json', body: '{}' });
-  await page.route(/\/api\/designs\?limit=100/, fail);
+  await page.route(/\/api\/designs\?limit=24&offset=0/, fail);
   await open.click();
   await expect(grid.getByText('Your designs didn’t load')).toBeVisible();
-  await page.unroute(/\/api\/designs\?limit=100/, fail);
+  await page.unroute(/\/api\/designs\?limit=24&offset=0/, fail);
   await grid.getByRole('button', { name: 'Try again' }).click();
   await expect(grid.locator('.use-saved-card:not(.ph-card)')).toHaveCount(1);
 });
@@ -2955,6 +3739,8 @@ test('on a touch screen, every control on the main screens is at least 44px', as
   await page.locator('#generate-btn').tap();
   await expect(page.locator('#design-carousel .generated-image').first()).toHaveAttribute('src', RESULT_URL, { timeout: 30_000 });
   await check(page, 'results');
+  // On a phone the results cover the app header: its menu is a step back.
+  await page.locator('#back-to-options-btn').tap();
   await page.locator('#user-menu-btn').tap();
   await check(page, 'account menu', 'header');
   await page.goto('/library/designs');
@@ -3617,6 +4403,7 @@ test('34 styles: the popular eight first, all of them under headings, and a chos
   expect(sent.version).toBe('google/nano-banana');
   expect(sent.input.prompt).toContain('dark academia style with deep wood bookshelves');
   expect(sent.input.prompt).not.toContain('Color palette');
+  await saveToMyDesigns(page);
   await expect.poll(() => seen.designSaves.at(-1)?.metadata?.styleName).toBe('Dark Academia');
 });
 
@@ -3644,6 +4431,7 @@ test('a color palette is sent with the style, and moves a run to the model that 
   expect(navy.version).toBe('google/nano-banana');
   expect(navy.input.prompt).toContain('Style: Scandinavian hygge style');
   expect(navy.input.prompt).toContain('Color palette for the furniture, fabrics and decor: navy blue, warm white, brass and walnut. Keep the walls, floor and ceiling their current colors.');
+  await saveToMyDesigns(page);
   await expect.poll(() => seen.designSaves.at(-1)?.metadata?.palette?.name).toBe('Navy & brass');
   // Only the prompt model's version is compared with its photo: the staging
   // model keeps the room by design.
@@ -3732,6 +4520,7 @@ test('match a photo: the photo becomes a style, goes to the model second, and An
   expect(sent.input.aspect_ratio, 'asked for the photo\'s shape').toBe('match_input_image');
   expect(sent.input.prompt).toContain('the interior design style of the second image (the reference photo)');
   expect(sent.input.prompt).toContain('do not copy its room, layout, walls, windows, floor or architecture');
+  await saveToMyDesigns(page);
   await expect.poll(() => seen.designSaves.length).toBeGreaterThan(0);
   const meta = seen.designSaves.at(-1).metadata;
   expect(meta.styleName).toBe('Your photo');
@@ -3785,6 +4574,7 @@ test('the design sheet: a one-page PDF of the version on screen, with the shoppi
   await resultsWithVersions(page, 2, { pieces: PIECES });
   await expect(page.locator('.shop-look-item').first()).toHaveText('1Cream boucle sofa');
   const button = page.locator('#sheet-design-btn');
+  await page.locator('#save-menu-btn').click();
   await expect(button).toHaveAccessibleName('Download a design sheet (PDF)');
 
   const [download] = await Promise.all([page.waitForEvent('download'), button.click()]);

@@ -93,34 +93,46 @@ export function enhanceCompare(container) {
   enhanceHooks.forEach((fn) => fn(container));
 
   // ── Pointer dragging ──
-  let dragging = false;
+  // One finger at a time: the one that started the drag moves the divider,
+  // wherever it wanders up or down, until it lifts. The browser doesn't take
+  // the gesture over to scroll (touch-action: none on the handle, and on the
+  // whole photo wherever the results view has nothing to scroll), which used
+  // to cancel the drag the moment a finger drifted down.
+  let dragId = null;
 
   const onDown = (e) => {
     // Ignore clicks on the labels, and on Shop's markers (src/shopPieces.js).
     if (e.target.closest('.compare-label, .compare-pick, .piece-marker')) return;
-    dragging = true;
+    if (dragId !== null) return; // a second finger mid-drag
+    if (e.button > 0) return;    // not a right click
+    dragId = e.pointerId;
     container.classList.add('is-dragging');
-    container.setPointerCapture?.(e.pointerId);
+    try { container.setPointerCapture?.(e.pointerId); } catch { /* pointer already gone */ }
     setPosition(container, positionFromEvent(container, e.clientX));
     e.preventDefault();
   };
 
   const onMove = (e) => {
-    if (!dragging) return;
+    if (e.pointerId !== dragId) return;
+    e.preventDefault();
     setPosition(container, positionFromEvent(container, e.clientX));
   };
 
   const onUp = (e) => {
-    if (!dragging) return;
-    dragging = false;
+    if (e.pointerId !== dragId) return;
+    dragId = null;
     container.classList.remove('is-dragging');
-    container.releasePointerCapture?.(e.pointerId);
+    try {
+      if (container.hasPointerCapture?.(e.pointerId)) container.releasePointerCapture(e.pointerId);
+    } catch { /* pointer already gone */ }
   };
 
   container.addEventListener('pointerdown', onDown);
   container.addEventListener('pointermove', onMove);
   container.addEventListener('pointerup', onUp);
   container.addEventListener('pointercancel', onUp);
+  // Some browsers drop the capture without a pointerup: the drag ends there too.
+  container.addEventListener('lostpointercapture', onUp);
 
   // ── Keyboard ──
   handle.addEventListener('keydown', (e) => {

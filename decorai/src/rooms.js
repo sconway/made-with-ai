@@ -59,7 +59,8 @@ export function roomVersions(history) {
 }
 
 /**
- * What the results say about saving, which is automatic. Null says nothing:
+ * What the results say about the versions Save was picked for (the caller
+ * leaves out the rest). Null says nothing:
  * signed out (nothing is kept on an account), or no versions yet.
  * A background update to a room already saved isn't announced.
  * @param {object} args

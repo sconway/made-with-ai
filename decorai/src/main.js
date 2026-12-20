@@ -181,6 +181,66 @@ function resultsRegionEls() {
     };
 }
 
+// ── Phone editor ──────────────────────────────────────────────────────────────
+// On a phone, "Edit one thing" opens the result in a full-screen editor, the
+// way phone photo editors do: nothing else on screen, the page can't scroll
+// under a finger, the photo as large as it will go (pinch to zoom in for
+// detail), and the tools in a sheet that stays at the bottom. Quick Edit's
+// photo gets the same stage (the phone styles for .is-quick-edit).
+const PHONE_EDITOR = window.matchMedia('(max-width: 767px)');
+/** Are the results a screen of their own over the page (a phone, either way up)? Matches the CSS. */
+const RESULTS_SCREEN = window.matchMedia('(max-width: 767px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse)');
+
+/** Is the live editor the phone's full-screen one? */
+function isFocusEditor() {
+    return maskScope === 'results' && PHONE_EDITOR.matches;
+}
+
+/** The phone editor's top bar: close, what it is, and how far in the photo is zoomed. */
+let focusBar = null;
+function ensureFocusBar() {
+    if (focusBar || !resultsSection) return focusBar;
+    focusBar = document.createElement('div');
+    focusBar.className = 'focus-bar';
+    focusBar.innerHTML = `
+        <button type="button" class="focus-bar-btn focus-bar-close" aria-label="Close the editor">
+            <i data-feather="x" aria-hidden="true"></i>
+        </button>
+        <span class="focus-bar-title">Edit one thing</span>
+        <button type="button" class="focus-bar-zoom" aria-label="Zoom out to the whole photo" hidden>
+            <i data-feather="minimize-2" aria-hidden="true"></i>
+            <span class="focus-bar-zoom-level"></span>
+        </button>
+        <button type="button" class="focus-bar-done">Done</button>`;
+    focusBar.querySelector('.focus-bar-close').addEventListener('click', () => { if (maskScope === 'results') destroyMaskEditor(); });
+    focusBar.querySelector('.focus-bar-done').addEventListener('click', () => { if (maskScope === 'results') destroyMaskEditor(); });
+    focusBar.querySelector('.focus-bar-zoom').addEventListener('click', () => maskEditor?.resetZoom());
+    resultsSection.prepend(focusBar);
+    feather.replace();
+    return focusBar;
+}
+
+/** The zoom readout: hidden at the whole photo, else "2.4×", which zooms back out. */
+function showZoomLevel(z) {
+    for (const btn of document.querySelectorAll('.focus-bar-zoom, .qe-zoom')) {
+        btn.hidden = !(z > 1.01);
+        const level = btn.querySelector('.focus-bar-zoom-level, .qe-zoom-level');
+        if (level) level.textContent = `${z.toFixed(z < 10 ? 1 : 0)}×`;
+    }
+}
+
+/** The phone editor on or off, following the screen (a phone turned into a tablet's width, or back). */
+function syncFocusEditor() {
+    const on = isFocusEditor();
+    document.documentElement.classList.toggle('editor-focus', on);
+    if (on) ensureFocusBar();
+    if (maskEditor) maskEditor.allowPageScroll = !(on || (maskScope === 'configure' && PHONE_EDITOR.matches));
+    // The sheet follows: always up in the phone editor, beside the strokes elsewhere.
+    if (maskEditor && (on || regionMenu)) updateRegionMenu();
+}
+PHONE_EDITOR.addEventListener?.('change', syncFocusEditor);
+document.querySelector('.qe-zoom')?.addEventListener('click', () => maskEditor?.resetZoom());
+
 /**
  * "Edit one thing" reads "Done" while painting is on, and the header's
  * subtitle (which normally explains the compare divider) says how to paint.
@@ -198,6 +258,7 @@ function setResultsRegionUi(on) {
     }
     // On phones the hint has its own row, shown only while painting.
     resultsSection?.classList.toggle('is-region-editing', on);
+    syncFocusEditor();
 }
 
 /** Tear the live editor down, with its menu. */
@@ -212,6 +273,7 @@ function destroyMaskEditor() {
     resetRegionMenu();
     document.querySelectorAll('.masking').forEach((el) => el.classList.remove('masking'));
     if (scope === 'results') setResultsRegionUi(false);
+    showZoomLevel(1);
     syncEditLocks();
 }
 
@@ -228,8 +290,17 @@ function startRegionEditor(scope) {
     maskEditor.setMode('change');
     maskEditor.setBrushSize(BRUSH_SIZES[brushSizeKey]);
     maskEditor.onChange = updateRegionMenu;
-    maskEditor.onStrokeStart = hideRegionMenu;
+    // Out of the way of the brush, except the phone editor's sheet, which
+    // has its own place under the photo (it would flicker with every stroke).
+    maskEditor.onStrokeStart = () => {
+        if (isFocusEditor()) maskEditor?.setPreview(null);
+        else hideRegionMenu();
+    };
     maskEditor.onLayout = positionRegionMenu;
+    maskEditor.onZoom = showZoomLevel;
+    // On a phone the editor is the whole screen: a finger never scrolls the page.
+    maskEditor.allowPageScroll = !PHONE_EDITOR.matches;
+    showZoomLevel(1);
     maskEditor.onPick = (seg) => track('tap_select', { label: seg.label, group: !!seg.group, scope });
     maskEditor.onMiss = () => showRegionStatus(TAP_MISS_TEXT);
     maskEditor.onBusy = () => {
@@ -577,6 +648,8 @@ function refreshRegionHint() {
         const { hint } = resultsRegionEls();
         if (hint) hint.textContent = regionHintText();
     }
+    const empty = regionMenu?.querySelector('.region-menu-empty-text');
+    if (empty) empty.textContent = regionHintText();
 }
 
 /**
@@ -615,6 +688,10 @@ function buildRegionMenu() {
     el.setAttribute('aria-label', 'Edit what you painted');
     el.tabIndex = -1;
     el.innerHTML = `
+        <div class="region-menu-empty">
+            <p class="region-menu-empty-text"></p>
+            <p class="region-menu-empty-zoom">Pinch to zoom in for detail.</p>
+        </div>
         <p class="region-menu-picked" hidden></p>
         <div class="region-menu-actions">
             <button type="button" class="region-menu-btn is-primary" data-act="remove">
@@ -628,7 +705,7 @@ function buildRegionMenu() {
             </button>
         </div>
         <form class="region-menu-paint hidden">
-            <p class="region-menu-paint-label">Paint it <strong class="region-menu-paint-name">— pick a color</strong></p>
+            <p class="region-menu-paint-label"><span class="region-menu-kicker">Paint color</span> <strong class="region-menu-paint-name">Pick one</strong></p>
             <p class="region-menu-paint-note" hidden></p>
             <div class="region-menu-swatches" role="radiogroup" aria-label="Paint colors">
                 ${PAINT_SWATCHES.map((c) => `
@@ -642,7 +719,9 @@ function buildRegionMenu() {
             </div>
         </form>
         <form class="region-menu-change hidden">
-            <input type="text" class="region-menu-input" placeholder="Make it green velvet" aria-label="How should it change?" maxlength="300" autocomplete="off">
+            <!-- A one-line textarea, not an input: iOS hangs its AutoFill bar
+                 (passwords, cards, addresses) over the photo for a text input. -->
+            <textarea class="region-menu-input" rows="1" placeholder="Make it green velvet" aria-label="How should it change?" maxlength="300" autocomplete="off" autocorrect="on" enterkeyhint="go"></textarea>
             <button type="submit" class="region-menu-apply">Apply</button>
         </form>
         <div class="region-menu-tools">
@@ -687,6 +766,12 @@ function buildRegionMenu() {
         runRegionChange(input.value);
     });
     input.addEventListener('keydown', (e) => {
+        // One line: Enter applies, as it did when this was an input.
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+            e.preventDefault();
+            form.requestSubmit();
+            return;
+        }
         if (e.key !== 'Escape') return;
         form.classList.add('hidden');
         changeBtn.setAttribute('aria-expanded', 'false');
@@ -794,9 +879,7 @@ function syncEditLocks() {
         el.dataset.freeTitle ??= el.title;
         el.title = disabled ? title || wait : held ? WHOLE_ROOM_LOCKED : el.dataset.freeTitle;
     };
-    const onPhoto = hasSelectionIn('configure');
     const onResult = hasSelectionIn('results');
-    document.querySelectorAll('.quick-edit-light-chip').forEach((b) => lock(b, { selected: onPhoto }));
     lock(document.getElementById('results-light-btn'), { selected: onResult });
     // With words in the box it's a change to the whole room, asked for in words: that stays.
     lock(regenerateBtn, {
@@ -854,19 +937,35 @@ function updatePaintControls() {
 function updateRegionMenu() {
     syncEditLocks();
     if (!maskEditor || !maskEditor.hasMask()) {
-        hideRegionMenu();
         // Nothing left to erase: back to selecting, or the next tap would do nothing.
         maskEditor?.setErasing(false);
         regionMenu?.querySelector('[data-act="erase"]')?.setAttribute('aria-pressed', 'false');
+        if (maskEditor && isFocusEditor()) { showEmptyRegionMenu(); return; }
+        hideRegionMenu();
         return;
     }
     regionMenu ||= buildRegionMenu();
+    regionMenu.classList.remove('is-empty');
+    regionMenu.querySelectorAll('[data-act="undo"], [data-act="clear"], [data-act="erase"]').forEach((b) => { b.disabled = false; });
     // What a tap selected, by name ("Selected: sofa and wall").
     const picked = regionMenu.querySelector('.region-menu-picked');
     const names = selectionText(maskEditor.selectedLabels());
     if (picked) {
         picked.hidden = !names;
-        picked.textContent = names ? `Selected: ${names}${maskEditor.hasBrushed() ? ', plus what you brushed' : ''}` : '';
+        // A small "Selected" over the name, the way the other sheets title
+        // themselves. Read (and as text) still "Selected: sofa".
+        const kicker = document.createElement('span');
+        kicker.className = 'region-menu-kicker';
+        kicker.append('Selected');
+        const colon = document.createElement('span');
+        colon.className = 'visually-hidden';
+        colon.textContent = ': ';
+        kicker.append(colon);
+        const name = document.createElement('span');
+        name.className = 'region-menu-picked-name';
+        name.textContent = names ? `${names}${maskEditor.hasBrushed() ? ', plus what you brushed' : ''}` : '';
+        if (names) picked.replaceChildren(kicker, name);
+        else picked.replaceChildren();
     }
     // Not while a design is being made, or while a tap is still selecting (the selection isn't what it will be).
     const busy = isEditBusy() || maskEditor.busy();
@@ -879,6 +978,25 @@ function updateRegionMenu() {
         previewPaint();
         scheduleExactWall();
     }
+    regionMenu.classList.remove('hidden');
+    positionRegionMenu();
+}
+
+/**
+ * The phone editor's sheet with nothing selected: how to select, and the
+ * brush sizes, so a size can be picked before the first stroke. It keeps its
+ * place, so the photo above it never moves.
+ */
+function showEmptyRegionMenu() {
+    regionMenu ||= buildRegionMenu();
+    // A paint color being tried was for the selection that's gone.
+    if (paintPanelOpen()) resetRegionMenu();
+    regionMenu.classList.add('is-empty');
+    regionMenu.querySelector('.region-menu-picked').hidden = true;
+    regionMenu.querySelectorAll('[data-act="undo"], [data-act="clear"], [data-act="erase"]').forEach((b) => { b.disabled = true; });
+    regionMenu.querySelector('.region-menu-empty-text').textContent = regionHintText();
+    regionMenu.querySelector('.region-menu-tools').hidden = false;
+    regionMenu.querySelector('.region-menu-progress').hidden = true;
     regionMenu.classList.remove('hidden');
     positionRegionMenu();
 }
@@ -918,7 +1036,7 @@ function choosePaint(hex, { typed = false } = {}) {
     regionMenu.querySelectorAll('.region-menu-swatch').forEach((b) => {
         b.setAttribute('aria-checked', String(b.dataset.hex.toUpperCase() === paintChoice));
     });
-    regionMenu.querySelector('.region-menu-paint-name').textContent = paintChoice ? colorName(paintChoice) : '— pick a color';
+    regionMenu.querySelector('.region-menu-paint-name').textContent = paintChoice ? colorName(paintChoice) : 'Pick one';
     const hexInput = regionMenu.querySelector('.region-menu-hex');
     if (!typed) hexInput.value = paintChoice || '';
     if (paintChoice) regionMenu.querySelector('.region-menu-picker').value = paintChoice.toLowerCase();
@@ -1131,7 +1249,22 @@ async function postPaintOutline(body) {
  */
 function positionRegionMenu() {
     if (!regionMenu || regionMenu.classList.contains('hidden') || !maskEditor) return;
-    const photo = maskEditor.canvas.getBoundingClientRect();
+    if (isFocusEditor()) {
+        regionMenu.classList.add('is-docked');
+        regionMenu.style.left = '';
+        regionMenu.style.top = '';
+        return;
+    }
+    // What's on screen of the photo: zoomed in, the canvas is bigger than its frame.
+    const shown = maskEditor.canvas.getBoundingClientRect();
+    const frame = maskEditor.container.getBoundingClientRect();
+    const photo = {
+        left: Math.max(shown.left, frame.left),
+        right: Math.min(shown.right, frame.right),
+        top: Math.max(shown.top, frame.top),
+        bottom: Math.min(shown.bottom, frame.bottom),
+    };
+    photo.width = Math.max(0, photo.right - photo.left);
     const box = maskEditor.selectionRect();
     if (!box || !photo.width) { hideRegionMenu(); return; }
     const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), Math.max(lo, hi));
@@ -1958,26 +2091,98 @@ function initGoogleAnalytics(measurementId) {
     document.head.appendChild(script);
 }
 
-// Initialize app: fetch config, Supabase client, and auth state (same pattern as Brandwise)
+// ── Starting fast: what the last visit knew ─────────────────────────────────
+// /api/config is public (the Supabase URL and anon key, prices, switches) and
+// rarely changes, so the last copy starts the sign-in client at once; a fresh
+// copy replaces it when the server answers. Credits and plan from the last
+// visit fill the header until the server confirms them.
+
+const APP_CONFIG_CACHE_KEY = 'decorait:app-config';
+const ACCOUNT_CACHE_KEY = 'decorait:account';
+
+function readCache(key) {
+    try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch { return null; }
+}
+function writeCache(key, value) {
+    try {
+        if (value == null) localStorage.removeItem(key);
+        else localStorage.setItem(key, JSON.stringify(value));
+    } catch { /* private mode or full: the next load just waits for the server */ }
+}
+
+/** Put a config (cached or fresh) to work. Safe to run more than once. */
+function applyAppConfig(config) {
+    appConfig = config;
+    initGoogleAnalytics(appConfig.gaMeasurementId);
+    initOAuthButtons(appConfig.oauthProviders);
+    // Populate purchase UI from config
+    renderTokenPacks(appConfig.tokenPacks);
+    // A restored result may already be on screen; give it the store links.
+    renderShopLook();
+}
+
+async function fetchAppConfig() {
+    const response = await fetch(`${PROXY_SERVER_URL}/api/config`);
+    if (!response.ok) throw Object.assign(new Error(`Config fetch failed (${response.status})`), { status: response.status });
+    return response.json();
+}
+
+/** Credits and plan, as the server last said, for this account only. */
+function rememberAccount() {
+    if (!currentUser) return writeCache(ACCOUNT_CACHE_KEY, null);
+    writeCache(ACCOUNT_CACHE_KEY, { userId: currentUser.id, tokens: userTokens, subscriber: userHasSubscription });
+}
+
+/** True once the server has said this account's credits and plan (or the last visit did). */
+let accountKnown = false;
+
+function prefillAccountFromCache() {
+    const cached = readCache(ACCOUNT_CACHE_KEY);
+    if (!cached || cached.userId !== currentUser?.id) return;
+    userTokens = Number(cached.tokens) || 0;
+    userHasSubscription = cached.subscriber === true;
+    window.__decoraitHasSubscription = userHasSubscription;
+    accountKnown = true;
+}
+
+/** Credits and plan, together; the saved floor plan is read alongside without holding anything up. */
+async function loadAccountDetails() {
+    fetchSavedLayout();
+    await Promise.all([fetchUserTokens(), fetchUserSubscription()]);
+    accountKnown = true;
+    rememberAccount();
+    updateAuthUI();
+}
+
+// Initialize app: config, Supabase client, and auth state. The header shows
+// who's signed in as soon as the stored session is read (no network); credits
+// and plan follow. The returned promise settles once those are known too,
+// since Generate's gate needs them.
 async function initializeApp() {
     authInitError = null;
     authReady = false;
     setHeaderActionsEnabled(false);
     try {
-        const response = await fetch(`${PROXY_SERVER_URL}/api/config`);
-        if (!response.ok) {
-            authInitError = 'Could not load app configuration. Make sure the server is running, then refresh.';
-            throw new Error(`Config fetch failed (${response.status})`);
+        const configRequest = fetchAppConfig();
+        const cached = readCache(APP_CONFIG_CACHE_KEY);
+        if (cached?.supabaseUrl && cached?.supabaseAnonKey) {
+            applyAppConfig(cached);
+            configRequest.then((fresh) => {
+                writeCache(APP_CONFIG_CACHE_KEY, fresh);
+                // The sign-in client keeps the keys it started with; new ones apply next load.
+                applyAppConfig(fresh);
+            }).catch((err) => console.warn('[config] refresh failed; using the last copy:', err));
+        } else {
+            let fresh;
+            try {
+                fresh = await configRequest;
+            } catch (err) {
+                authInitError = 'Could not load app configuration. Make sure the server is running, then refresh.';
+                throw err;
+            }
+            writeCache(APP_CONFIG_CACHE_KEY, fresh);
+            applyAppConfig(fresh);
         }
-        appConfig = await response.json();
-
-        initGoogleAnalytics(appConfig.gaMeasurementId);
-        initOAuthButtons(appConfig.oauthProviders);
-
-        // Populate purchase UI from config
-        renderTokenPacks(appConfig.tokenPacks);
-        // A restored result may already be on screen; give it the store links.
-        renderShopLook();
 
         if (!appConfig.supabaseUrl || !appConfig.supabaseAnonKey) {
             authInitError = 'Sign-in is not configured on the server (missing Supabase keys).';
@@ -1993,11 +2198,16 @@ async function initializeApp() {
             if (session) {
                 currentUser = session.user;
                 currentSession = session;
+                prefillAccountFromCache();
+            }
+            // Who's signed in is known: the header says so now.
+            authReady = true;
+            updateAuthUI();
+            if (session) {
                 noteOAuthReturn(session.user);
-                await fetchSavedLayout();
-                await fetchUserTokens();
-                await fetchUserSubscription();
+                await loadAccountDetails();
             } else {
+                rememberAccount(); // signed out: forget the last account's credits
                 // Back from a sign-in that didn't finish: say so.
                 noteOAuthReturn(null);
                 // Signed out: find out whether this device still has its
@@ -2005,14 +2215,22 @@ async function initializeApp() {
                 // id is already stable by the time they press Generate.
                 if (appConfig.anonGenerationsEnabled) await refreshAnonStatus();
             }
-            supabase.auth.onAuthStateChange(async (_event, session) => {
+            supabase.auth.onAuthStateChange(async (event, session) => {
+                // The session just read above, announced again on subscribing.
+                if (event === 'INITIAL_SESSION') return;
+                const sameUser = !!session && session.user?.id === currentUser?.id;
                 currentUser = session?.user ?? null;
                 currentSession = session ?? null;
+                // A refreshed token changes nothing the header shows.
+                if (event === 'TOKEN_REFRESHED' && sameUser) return;
                 if (session) {
                     anonGenerationsRemaining = 0;
-                    await fetchSavedLayout();
-                    await fetchUserTokens();
-                    await fetchUserSubscription();
+                    if (!sameUser) {
+                        accountKnown = false;
+                        prefillAccountFromCache();
+                    }
+                    updateAuthUI(); // signed in: the header says so before the details arrive
+                    await loadAccountDetails();
                     // Signed in with the editor open: tap to select works now.
                     if (maskEditor && !maskEditor.hasSegments() && maskEditor.outlines !== 'loading') attachSegments(maskEditor);
                 } else {
@@ -2022,6 +2240,8 @@ async function initializeApp() {
                     userTokens = 0;
                     userHasSubscription = false;
                     window.__decoraitHasSubscription = false;
+                    accountKnown = false;
+                    rememberAccount();
                     if (appConfig?.anonGenerationsEnabled) await refreshAnonStatus();
                 }
                 updateAuthUI();
@@ -3136,16 +3356,19 @@ const DESIGN_ROOM_TYPE_LABELS = {
     furnished: 'Furnished room',
 };
 
-async function autoSaveGeneratedDesign(imageUrl, {
+/**
+ * Keep one version in the account's library. Only Save → "Save to my designs"
+ * calls this (saveSelectedVersion): generating keeps versions on this device
+ * (persistRedesignSession), so the library holds only what was chosen.
+ */
+async function saveDesignToLibrary(imageUrl, {
     prompt = null,
     model = null,
     sourceType = 'room-design',
     metadata = {},
-    savedDesignId = null,
 } = {}) {
     // Every signed-in account keeps its designs; the server applies the limit.
-    if (!currentUser || !currentSession?.access_token || !imageUrl) return savedDesignId || null;
-    if (savedDesignId) return savedDesignId;
+    if (!currentUser || !currentSession?.access_token || !imageUrl) return null;
     try {
         const res = await fetch(`${PROXY_SERVER_URL}/api/designs`, {
             method: 'POST',
@@ -3158,13 +3381,13 @@ async function autoSaveGeneratedDesign(imageUrl, {
         // 409: not kept (an account over its limit). The library explains it.
         designSaveRefused = res.status === 409;
         if (!res.ok) {
-            if (res.status !== 409) console.warn('autoSaveGeneratedDesign failed:', res.status);
+            if (res.status !== 409) console.warn('saveDesignToLibrary failed:', res.status);
             return null;
         }
         const data = await res.json();
         return data.id || null;
     } catch (err) {
-        console.warn('autoSaveGeneratedDesign error:', err);
+        console.warn('saveDesignToLibrary error:', err);
         return null;
     }
 }
@@ -3196,22 +3419,19 @@ async function onGenerationSuccess(imageUrl, saveMeta = {}, { structureCheck = n
     });
     // In the background: the picture is already on screen.
     if (entry && structureCheck) requestStructureCheck(entry, structureCheck);
-    // Saved to the library, then to its room (src/rooms.js). Signed out, it
-    // waits: signing in saves it then (syncRoom).
-    if (currentUser) await saveVersionToAccount(entry, () => autoSaveGeneratedDesign(imageUrl, saveMeta));
-    scheduleRoomSync();
-    libraryState.items.designs = null; // the library re-reads it next time
-    // A new saved design may be the user's first — re-check so the
-    // "use a saved design" option appears without needing a reload.
-    invalidateUseSavedAvailability();
-    refreshUseSavedAvailability();
+    // Kept on this device (persistRedesignSession), not on the account: a
+    // version goes to the library and its room only from Save (saveSelectedVersion).
+    renderSaveMenu();
 }
 
-/** The library's first page: designs plus how many the account keeps. */
-async function fetchSavedDesignsPage(bustCache = false) {
+/** Saved designs come a page at a time; the next is asked for near the end of the list. */
+const DESIGNS_PAGE_SIZE = 24;
+
+/** One page of saved designs, newest first, plus how many the account keeps. */
+async function fetchSavedDesignsPage({ offset = 0, limit = DESIGNS_PAGE_SIZE, bustCache = false } = {}) {
     if (!currentSession?.access_token) return { designs: [], total: 0, limit: 0, subscriber: false };
     await roomRename; // so the list has the name just typed
-    const url = `${PROXY_SERVER_URL}/api/designs?limit=100` + (bustCache ? `&_=${Date.now()}` : '');
+    const url = `${PROXY_SERVER_URL}/api/designs?limit=${limit}&offset=${offset}` + (bustCache ? `&_=${Date.now()}` : '');
     const res = await fetch(url, { headers: { Authorization: `Bearer ${currentSession.access_token}` } });
     if (!res.ok) throw new Error(`designs ${res.status}`);
     const data = await res.json();
@@ -3224,20 +3444,87 @@ async function fetchSavedDesignsPage(bustCache = false) {
     };
 }
 
-async function fetchSavedDesigns(bustCache = false) {
-    if (!currentSession?.access_token) return [];
-    try {
-        const url = `${PROXY_SERVER_URL}/api/designs` + (bustCache ? `?_=${Date.now()}` : '');
-        const res = await fetch(url, {
-            headers: { Authorization: `Bearer ${currentSession.access_token}` },
-        });
-        if (!res.ok) return [];
-        const data = await res.json();
-        return Array.isArray(data.designs) ? data.designs : [];
-    } catch (e) {
-        console.error('Failed to fetch designs:', e);
-        return [];
+/**
+ * The saved designs as far as they've been read: `items` grows a page at a
+ * time (loadNextDesigns). One for the library, one for "Use a saved design".
+ */
+function designPager() {
+    return { items: [], meta: null, loading: null, done: false, failed: false };
+}
+
+/** Read the next page into the pager. Resolves to the designs it added. */
+function loadNextDesigns(pager, { bustCache = false } = {}) {
+    if (pager.loading) return pager.loading;
+    if (pager.done) return Promise.resolve([]);
+    pager.failed = false;
+    pager.loading = (async () => {
+        try {
+            const page = await fetchSavedDesignsPage({ offset: pager.items.length, bustCache });
+            // A design saved meanwhile shifts the pages by one: never show one twice.
+            const have = new Set(pager.items.map((d) => d.id));
+            const added = page.designs.filter((d) => !have.has(d.id));
+            pager.items.push(...added);
+            pager.meta = page;
+            pager.done = page.designs.length < DESIGNS_PAGE_SIZE || pager.items.length >= page.total;
+            return added;
+        } catch (err) {
+            pager.failed = true;
+            throw err;
+        } finally {
+            pager.loading = null;
+        }
+    })();
+    return pager.loading;
+}
+
+/** The box `el` scrolls in (the sheet's body), or null for the page. */
+function scrollBoxOf(el) {
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+        if (/(auto|scroll)/.test(getComputedStyle(p).overflowY)) return p;
     }
+    return null;
+}
+
+/**
+ * Call `onNear` whenever `sentinel` comes within a screen of the visible
+ * part of the box it scrolls in. Returns { recheck, stop }: recheck after
+ * adding to the list, since a sentinel still in reach doesn't fire again.
+ */
+function watchListEnd(sentinel, onNear) {
+    if (typeof IntersectionObserver === 'undefined') return { recheck() { onNear(); }, stop() {} };
+    const root = scrollBoxOf(sentinel);
+    const io = new IntersectionObserver((entries) => {
+        if (entries.some((e) => e.isIntersecting)) onNear();
+    }, { root, rootMargin: '0px 0px 100% 0px' });
+    io.observe(sentinel);
+    return {
+        recheck() { io.unobserve(sentinel); io.observe(sentinel); },
+        stop() { io.disconnect(); },
+    };
+}
+
+/** Placeholder cards shown while the next page is on its way. */
+function addMoreSkeletons(grid, before, make, count = 3) {
+    const made = [];
+    for (let i = 0; i < count; i++) {
+        const sk = make();
+        sk.dataset.more = '';
+        grid.insertBefore(sk, before);
+        made.push(sk);
+    }
+    return () => made.forEach((el) => el.remove());
+}
+
+/** How many designs the account keeps, from a one-design page. */
+async function fetchSavedDesignCount() {
+    if (!currentSession?.access_token) return { total: 0 };
+    const res = await fetch(`${PROXY_SERVER_URL}/api/designs?limit=1`, {
+        headers: { Authorization: `Bearer ${currentSession.access_token}` },
+    });
+    if (!res.ok) throw new Error(`designs ${res.status}`);
+    const data = await res.json();
+    const designs = Array.isArray(data.designs) ? data.designs : [];
+    return { total: Number.isFinite(data.total) ? data.total : designs.length };
 }
 
 function formatDesignSourceLabel(sourceType) {
@@ -3360,6 +3647,10 @@ const libraryState = {
     // null = not loaded yet, 'error' = failed, otherwise an array
     items: { rooms: null, designs: null, plans: null, builds: null },
     designsMeta: null,
+    /** The designs read so far (items.designs is its list), a page at a time. */
+    designsPager: null,
+    /** Watches the end of the designs grid for the next page. */
+    designsEnd: null,
     query: '',
     // true when opening the library added a history entry, so closing can go back
     pushedUrl: false,
@@ -3496,9 +3787,12 @@ async function loadLibraryTab(tab, bustCache = false) {
         if (t === 'rooms') {
             libraryState.items.rooms = await fetchRooms();
         } else if (t === 'designs') {
-            const page = await fetchSavedDesignsPage(bustCache);
-            libraryState.items.designs = page.designs;
-            libraryState.designsMeta = page;
+            // The first page shows at once; the rest come as the grid is scrolled.
+            const pager = designPager();
+            await loadNextDesigns(pager, { bustCache });
+            libraryState.designsPager = pager;
+            libraryState.items.designs = pager.items;
+            libraryState.designsMeta = pager.meta;
         } else if (t === 'plans') {
             libraryState.items.plans = await fetchPlansStrict(bustCache);
         } else {
@@ -3535,6 +3829,8 @@ function renderLibrary() {
         if (count) count.textContent = label ? ` ${label}` : '';
     });
 
+    libraryState.designsEnd?.stop();
+    libraryState.designsEnd = null;
     grid.innerHTML = '';
     grid.dataset.tab = tab;
     status?.classList.add('hidden');
@@ -3573,10 +3869,19 @@ function renderLibrary() {
             upsell?.classList.toggle('hidden', !line.upsell);
         }
     }
-    if (shouldShowSearch(items.length)) searchWrap?.classList.remove('hidden');
+    // Designs count all the account keeps, not only the pages read so far.
+    const pager = tab === 'designs' ? libraryState.designsPager : null;
+    const count = pager?.meta ? Math.max(pager.meta.total, items.length) : items.length;
+    if (shouldShowSearch(count)) searchWrap?.classList.remove('hidden');
+    // Search looks through every design: read the rest first, then draw again.
+    if (pager && libraryState.query && !pager.done) {
+        loadAllLibraryDesigns();
+        grid.setAttribute('aria-busy', 'true');
+    }
 
     const shown = filterLibraryItems(items, libraryState.query, (item) => libraryItemText(tab, item));
     if (!shown.length) {
+        if (pager && libraryState.query && !pager.done) return; // still reading
         showLibraryEmpty(emptyState(tab, { signedIn: true, query: items.length ? libraryState.query : '' }));
         return;
     }
@@ -3585,7 +3890,82 @@ function renderLibrary() {
             : tab === 'rooms' ? roomCard(item)
                 : tab === 'plans' ? planCard(item) : buildCard(item));
     }
+    if (pager && !libraryState.query) watchLibraryDesignsEnd(grid, pager);
     if (typeof feather !== 'undefined') feather.replace();
+}
+
+function librarySkeletonCard() {
+    const sk = document.createElement('div');
+    sk.className = 'library-card library-card--skeleton';
+    sk.setAttribute('aria-hidden', 'true');
+    sk.innerHTML = '<span class="library-card-thumb"></span><span class="library-skeleton-line"></span><span class="library-skeleton-line library-skeleton-line--short"></span>';
+    return sk;
+}
+
+/** Near the end of the designs grid: the next page, added to the end (nothing redrawn). */
+function watchLibraryDesignsEnd(grid, pager) {
+    if (pager.done) return;
+    const sentinel = document.createElement('div');
+    sentinel.className = 'list-end';
+    sentinel.setAttribute('aria-hidden', 'true');
+    grid.appendChild(sentinel);
+    const more = async () => {
+        if (pager.loading || pager.done || pager.failed) return;
+        const unskeleton = addMoreSkeletons(grid, sentinel, librarySkeletonCard);
+        grid.setAttribute('aria-busy', 'true');
+        let added = [];
+        try {
+            added = await loadNextDesigns(pager);
+        } catch (err) {
+            console.warn('Library: more designs failed to load', err);
+        }
+        unskeleton();
+        // Redrawn meanwhile (another tab, a search): that drawing has it.
+        if (!sentinel.isConnected) return;
+        grid.setAttribute('aria-busy', 'false');
+        for (const d of added) grid.insertBefore(designCard(d), sentinel);
+        if (pager.failed) return showListEndRetry(sentinel, () => { pager.failed = false; more(); });
+        if (pager.done) { end.stop(); sentinel.remove(); return; }
+        end.recheck();
+    };
+    const end = watchListEnd(sentinel, more);
+    libraryState.designsEnd = end;
+}
+
+/** The next page didn't load: say so where it would have been, with Try again. */
+function showListEndRetry(sentinel, retry) {
+    sentinel.removeAttribute('aria-hidden');
+    sentinel.classList.add('list-end--failed');
+    sentinel.innerHTML = '<span>Couldn’t load more designs.</span>';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'secondary-btn';
+    btn.textContent = 'Try again';
+    btn.addEventListener('click', () => {
+        sentinel.classList.remove('list-end--failed');
+        sentinel.setAttribute('aria-hidden', 'true');
+        sentinel.innerHTML = '';
+        retry();
+    });
+    sentinel.appendChild(btn);
+}
+
+/** Search: every remaining page, then the grid again. */
+let loadingAllDesigns = null;
+function loadAllLibraryDesigns() {
+    const pager = libraryState.designsPager;
+    if (!pager || pager.done || loadingAllDesigns) return loadingAllDesigns;
+    loadingAllDesigns = (async () => {
+        try {
+            while (!pager.done && libraryState.designsPager === pager) await loadNextDesigns(pager);
+        } catch (err) {
+            console.warn('Library: designs failed to load for search', err);
+        } finally {
+            loadingAllDesigns = null;
+        }
+        if (libraryState.designsPager === pager && libraryState.tab === 'designs' && isLibraryOpen()) renderLibrary();
+    })();
+    return loadingAllDesigns;
 }
 
 function showLibraryEmpty(state) {
@@ -3976,7 +4356,6 @@ async function deleteSavedDesignById(id) {
     }
 }
 
-window.__decoraitSaveGeneratedDesign = autoSaveGeneratedDesign;
 
 function updateAuthUI() {
     if (!authButtons || !userMenu) return;
@@ -3985,8 +4364,9 @@ function updateAuthUI() {
     if (currentUser) {
         authButtons.classList.add('hidden');
         userMenu.classList.remove('hidden');
-        // Subscribers see the monthly-usage badge; everyone else sees tokens.
-        if (tokensDisplay) tokensDisplay.classList.toggle('hidden', userHasSubscription);
+        // Subscribers see the monthly-usage badge; everyone else sees tokens,
+        // once known (no "0 tokens" while the server is asked).
+        if (tokensDisplay) tokensDisplay.classList.toggle('hidden', userHasSubscription || !accountKnown);
         if (userEmailDisplay) userEmailDisplay.textContent = currentUser.email?.split('@')[0] || 'Account';
         updateTokensDisplay();
         updateSubscriptionUsageDisplay();
@@ -4667,6 +5047,7 @@ function initServiceWorker() {
 
 document.addEventListener('DOMContentLoaded', async () => {
     initServiceWorker();
+    trackOnScreenKeyboard();
     initMaskControls();
     setupProtectedHeaderActions();
     initFeedbackWidget();
@@ -4705,6 +5086,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('save-status-retry')?.addEventListener('click', retrySave);
     document.getElementById('share-design-btn')?.addEventListener('click', shareCurrentDesign);
     document.getElementById('sheet-design-btn')?.addEventListener('click', downloadDesignSheet);
+    initSaveMenu();
     initShareDialog({
         apiBase: PROXY_SERVER_URL,
         host: window.location.host,
@@ -4951,6 +5333,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
 
     // Back out of configure to the upload view.
+    document.getElementById('return-to-results')?.addEventListener('click', returnToResults);
     document.getElementById('configure-back-btn')?.addEventListener('click', () => {
         if (isQuickEditMode()) exitQuickEdit();
         else goBackToUpload();
@@ -4964,6 +5347,72 @@ document.addEventListener('DOMContentLoaded', async () => {
     await signInKnown;
     finishStarting();
 });
+
+// ── The on-screen keyboard ───────────────────────────────────────────────────
+// Sheets docked to the bottom of a phone's screen (Change it…, the Quick Edit
+// box, the results' refine box) are position: fixed, and the page under them
+// can't scroll. When the keyboard opens, iOS sometimes slides the screen up to
+// show the field and sometimes doesn't; Android leaves fixed things where they
+// are. So: --keyboard-inset on <html> is how much of the bottom of the window
+// the keyboard covers right now, and the docked sheets sit that far up. When
+// the browser did slide the screen up, the cover is 0 and nothing moves twice.
+
+function isTypingField(el) {
+    if (!el || el.disabled || el.readOnly) return false;
+    if (el.isContentEditable) return true;
+    if (el.tagName === 'TEXTAREA') return true;
+    return el.tagName === 'INPUT' && !/^(button|checkbox|radio|range|color|file|submit|reset|image|hidden)$/i.test(el.type);
+}
+
+/** What's docked to the bottom of the screen and holds the focused field. */
+function dockedSheetOf(el) {
+    return el?.closest?.('.region-menu.is-docked, .piece-menu.is-docked, .quick-edit-composer, #results-section .refinement-area') || null;
+}
+
+function trackOnScreenKeyboard() {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const root = document.documentElement;
+    // Where `bottom: 0` puts a fixed thing, measured, not worked out: Safari's
+    // toolbar changes size as the keyboard comes and goes, so the window's
+    // height alone puts the sheet short of the keyboard.
+    const probe = document.createElement('div');
+    probe.setAttribute('aria-hidden', 'true');
+    probe.style.cssText = 'position:fixed;left:0;bottom:0;width:0;height:0;visibility:hidden;pointer-events:none;';
+    document.body.appendChild(probe);
+    let lastInset = -1;
+    let lastDock = -1;
+    const update = () => {
+        const field = document.activeElement;
+        const typing = isTypingField(field) && vv.scale < 1.05;
+        const covered = probe.getBoundingClientRect().top - (vv.offsetTop + vv.height);
+        // Small differences are browser bars, not a keyboard.
+        const inset = typing && covered > 80 ? Math.round(covered) : 0;
+        if (inset !== lastInset) {
+            lastInset = inset;
+            root.style.setProperty('--keyboard-inset', `${inset}px`);
+            root.classList.toggle('keyboard-open', inset > 0);
+        }
+        // The sheet's height, so the photo can shrink into the space above
+        // it rather than sit behind it. Measured after the sheet has its
+        // keyboard layout (the brush row goes).
+        requestAnimationFrame(() => {
+            const dock = inset ? dockedSheetOf(field) : null;
+            const h = dock ? Math.ceil(dock.getBoundingClientRect().height) : 0;
+            if (h === lastDock) return;
+            lastDock = h;
+            root.style.setProperty('--keyboard-dock-h', `${h}px`);
+        });
+    };
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    window.addEventListener('resize', update);
+    document.addEventListener('focusin', () => { update(); setTimeout(update, 350); });
+    // Focus moving between two fields closes nothing: wait to see where it went.
+    document.addEventListener('focusout', () => setTimeout(update, 100));
+    // The sheet can grow while the keyboard is up (a second line of text).
+    document.addEventListener('input', () => { if (lastInset > 0) update(); });
+}
 
 // ── While the app is starting ────────────────────────────────────────────────
 // Everything on the page works before the server has said who's signed in,
@@ -5248,10 +5697,13 @@ function applyRoute(route) {
                 navigate('home', {}, { replace: true, silent: true });
                 showHomeView();
             } else {
+                const fromResults = !!resultsSection && !resultsSection.classList.contains('hidden');
                 resultsSection?.classList.add('hidden');
                 if (uploadSection) uploadSection.classList.remove('hidden');
                 if (uploadContainer) uploadContainer.classList.add('hidden');
                 if (wizardContainer) wizardContainer.classList.remove('hidden');
+                // Back from a phone's full-screen results: the top, as the Back button does.
+                if (fromResults && RESULTS_SCREEN.matches) window.scrollTo({ top: 0 });
             }
             break;
 
@@ -5259,6 +5711,8 @@ function applyRoute(route) {
         default:
             goToRedesign();
             showHomeView();
+            // Back to the home page with a design under way: offer it back.
+            offerResume();
             break;
     }
 
@@ -5410,7 +5864,14 @@ function initConfigureDisclosure() {
         toggle.dataset.bound = 'true';
         toggle.addEventListener('click', () => {
             const isOpen = sectionEl.classList.contains('is-open');
+            // The row tapped stays where it is on screen and its section opens
+            // downward. Without this, closing the open section above it (one
+            // open at a time on phones) shortens the page and the row jumps up,
+            // leaving you at the bottom of what just opened.
+            const before = toggle.getBoundingClientRect().top;
             setConfigureSectionOpen(sectionEl, !isOpen);
+            const moved = toggle.getBoundingClientRect().top - before;
+            if (Math.abs(moved) >= 1) window.scrollBy({ top: moved, behavior: 'instant' });
         });
     });
 
@@ -5536,11 +5997,53 @@ function resetRoomTypeSelection() {
 }
 
 function goBackToUpload() {
+    // Versions made from this photo stay on this device, and the home page
+    // offers them back ("Continue your last design"). Nothing goes to the account.
+    const kept = hasOwnVersions();
+    const written = kept ? persistRedesignSession({ final: true }) : null;
     // The next photo starts on the redesign options.
     dropHeldControl();
     exitQuickEdit();
     hideWizard();
-    resetImageUpload();
+    resetImageUpload({ keepSession: kept });
+    written?.then(() => offerResume());
+}
+
+/** Versions of this photo on screen (not only the photo). */
+function hasOwnVersions() {
+    return designHistory.some((h) => !h.isOriginal);
+}
+
+/**
+ * The options screen, back from the results: the versions are still here.
+ * "Back to your designs" shows them, with a thumbnail of the one last on screen.
+ */
+function renderReturnToResults() {
+    const btn = document.getElementById('return-to-results');
+    if (!btn) return;
+    const versions = designHistory.filter((h) => !h.isOriginal);
+    btn.hidden = !versions.length;
+    if (!versions.length) return;
+    const selected = getSelectedHistoryEntry();
+    const shown = selected && !selected.isOriginal ? selected : versions[versions.length - 1];
+    const thumb = document.getElementById('return-to-results-thumb');
+    if (thumb && thumb.getAttribute('src') !== shown.imageUrl) thumb.src = shown.imageUrl;
+    const meta = document.getElementById('return-to-results-meta');
+    const words = `${versions.length} ${versions.length === 1 ? 'version' : 'versions'}`;
+    if (meta && meta.textContent !== words) meta.textContent = words;
+}
+
+/** "Back to your designs": the results as they were left, nothing generated. */
+function returnToResults() {
+    if (!hasOwnVersions() || !resultsSection) return;
+    if (isQuickEditMode()) exitQuickEdit();
+    document.getElementById('upload-section')?.classList.add('hidden');
+    resultsSection.classList.remove('hidden');
+    backToOptionsBtn?.classList.remove('hidden');
+    syncUrl('result');
+    window.scrollTo({ top: 0 });
+    track('results_returned', { versions: designHistory.filter((h) => !h.isOriginal).length });
+    document.getElementById('back-to-options-btn')?.focus({ preventScroll: true });
 }
 
 function toggleKeyVisibility() { /* no-op */ }
@@ -5624,47 +6127,96 @@ function closeUseSavedPicker() {
 /** How many designs the picker showed last, so the placeholders match. */
 let useSavedLastCount = 0;
 
+/** The picker's designs, a page at a time, and what watches its end. */
+let useSavedPager = null;
+let useSavedEnd = null;
+
 function renderUseSavedGrid() {
     const grid = document.getElementById('use-saved-grid');
     if (!grid) return;
+    useSavedEnd?.stop();
+    useSavedEnd = null;
     grid.setAttribute('aria-busy', 'true');
-    grid.innerHTML = placeholderMarkup('tile', { count: useSavedLastCount, label: 'Loading your designs…' });
+    grid.innerHTML = placeholderMarkup('tile', { count: Math.min(useSavedLastCount, DESIGNS_PAGE_SIZE), label: 'Loading your designs…' });
 
-    // The page fetch throws on a failure, so "didn't load" isn't shown as "nothing saved".
-    fetchSavedDesignsPage().then(({ designs }) => {
+    // The first page shows at once; the rest come as the grid is scrolled.
+    // The fetch throws on a failure, so "didn't load" isn't shown as "nothing saved".
+    const pager = designPager();
+    useSavedPager = pager;
+    loadNextDesigns(pager).then((designs) => {
+        if (useSavedPager !== pager) return;
         grid.removeAttribute('aria-busy');
-        useSavedLastCount = designs.length;
+        useSavedLastCount = pager.meta?.total ?? designs.length;
         grid.innerHTML = '';
         if (!designs.length) {
             showUseSavedEmpty(useSavedEmpty({ signedIn: !!currentUser }));
             return;
         }
-        designs.forEach(design => {
-            const card = document.createElement('button');
-            card.type = 'button';
-            card.className = 'use-saved-card';
-            card.setAttribute('aria-label', `Use ${designName(design)} as the starting photo`);
-
-            const img = document.createElement('img');
-            img.className = 'use-saved-card-img';
-            img.alt = '';
-            img.loading = 'lazy';
-            watchImage(img);
-            img.src = design.imageUrl || '';
-            img.onerror = function () { this.style.visibility = 'hidden'; };
-
-            const label = document.createElement('span');
-            label.className = 'use-saved-card-label';
-            label.textContent = designName(design);
-
-            card.append(img, label);
-            card.addEventListener('click', () => useSavedDesignAsSource(design));
-            grid.appendChild(card);
-        });
+        designs.forEach((design) => grid.appendChild(useSavedCard(design)));
+        watchUseSavedEnd(grid, pager);
     }).catch(() => {
+        if (useSavedPager !== pager) return;
         grid.removeAttribute('aria-busy');
         showUseSavedEmpty(useSavedEmpty({ failed: true }));
     });
+}
+
+/** Near the end of the picker's grid: the next page, added to the end. */
+function watchUseSavedEnd(grid, pager) {
+    if (pager.done) return;
+    const sentinel = document.createElement('div');
+    sentinel.className = 'list-end';
+    sentinel.setAttribute('aria-hidden', 'true');
+    grid.appendChild(sentinel);
+    const tile = () => {
+        const holder = document.createElement('div');
+        holder.innerHTML = placeholderMarkup('tile', { count: 1, label: '' });
+        const el = holder.lastElementChild || document.createElement('div'); // after its status line
+        el.setAttribute('aria-hidden', 'true');
+        return el;
+    };
+    const more = async () => {
+        if (pager.loading || pager.done || pager.failed) return;
+        const unskeleton = addMoreSkeletons(grid, sentinel, tile, 2);
+        let added = [];
+        try {
+            added = await loadNextDesigns(pager);
+        } catch (err) {
+            console.warn('Use a saved design: more designs failed to load', err);
+        }
+        unskeleton();
+        if (!sentinel.isConnected || useSavedPager !== pager) return;
+        for (const d of added) grid.insertBefore(useSavedCard(d), sentinel);
+        if (pager.failed) return showListEndRetry(sentinel, () => { pager.failed = false; more(); });
+        if (pager.done) { end.stop(); sentinel.remove(); return; }
+        end.recheck();
+    };
+    const end = watchListEnd(sentinel, more);
+    useSavedEnd = end;
+}
+
+/** One design in "Use a saved design". */
+function useSavedCard(design) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'use-saved-card';
+    card.setAttribute('aria-label', `Use ${designName(design)} as the starting photo`);
+
+    const img = document.createElement('img');
+    img.className = 'use-saved-card-img';
+    img.alt = '';
+    img.loading = 'lazy';
+    watchImage(img);
+    img.src = design.imageUrl || '';
+    img.onerror = function () { this.style.visibility = 'hidden'; };
+
+    const label = document.createElement('span');
+    label.className = 'use-saved-card-label';
+    label.textContent = designName(design);
+
+    card.append(img, label);
+    card.addEventListener('click', () => useSavedDesignAsSource(design));
+    return card;
 }
 
 function showUseSavedEmpty(state) {
@@ -5698,9 +6250,10 @@ async function refreshUseSavedAvailability() {
     let available = false;
     if (currentUser && currentSession) {
         try {
-            const designs = await fetchSavedDesigns();
-            available = designs.length > 0;
-            useSavedLastCount = designs.length;
+            // One is enough to know; the total sizes the picker's placeholders.
+            const { total } = await fetchSavedDesignCount();
+            available = total > 0;
+            useSavedLastCount = Math.min(total, 12);
         } catch {
             available = false;
         }
@@ -5876,11 +6429,18 @@ function initSampleRooms() {
         img.alt = '';
         img.loading = 'lazy';
         img.decoding = 'async';
-        const label = document.createElement('span');
-        label.className = 'upload-sample-label';
-        label.textContent = room.label;
+        const caption = document.createElement('span');
+        caption.className = 'upload-sample-caption';
+        caption.setAttribute('aria-hidden', 'true');
+        const kind = document.createElement('span');
+        kind.className = 'upload-sample-kind';
+        kind.textContent = room.kind;
+        const name = document.createElement('span');
+        name.className = 'upload-sample-name';
+        name.textContent = room.name;
+        caption.append(kind, name);
         btn.setAttribute('aria-label', `Try the sample ${room.label.toLowerCase()}: ${room.alt}`);
-        btn.append(img, label);
+        btn.append(img, caption);
         btn.addEventListener('click', () => useSampleRoom(room, btn));
         return btn;
     }));
@@ -6012,8 +6572,9 @@ function openFileSelector() {
     }
 }
 
-function resetImageUpload() {
-    clearRedesignSession();
+/** @param {{ keepSession?: boolean }} [opts] keepSession: leave this device's copy, to be continued */
+function resetImageUpload({ keepSession = false } = {}) {
+    if (!keepSession) clearRedesignSession();
     currentUploadedImage = null;
     lastGeneratedImageUrl = null;
     isRoomActuallyEmpty = true;
@@ -7587,6 +8148,11 @@ async function generateDesigns(options = {}) {
     const uploadSection = document.getElementById('upload-section');
     if (uploadSection) uploadSection.classList.add('hidden');
     resultsSection.classList.remove('hidden');
+    // A phone's results cover the page, so the page goes to its top under
+    // them: Back (the button or the browser's) then finds the photo, not the
+    // spot far down where Generate was pressed. The browser keeps /design's
+    // place as it is when /result is pushed, so this comes first.
+    if (RESULTS_SCREEN.matches) window.scrollTo({ top: 0 });
     // Give results its own history entry. Without this, Back from a result
     // skipped straight past /design to / — hiding the configure view and its
     // Generate button even though the photo was still loaded.
@@ -8816,6 +9382,7 @@ function displayDesigns(designs) {
 function resetDesignHistory() {
     // A new photo, or a saved design opened on its own: not the room it was.
     roomSyncFailed = false;
+    draftRoomName = null;
     setCurrentRoom(null);
     designHistory = [];
     selectedHistoryId = null;
@@ -8879,13 +9446,25 @@ let restoringSession = false;
  * Save the current photo and its generated versions to this device. Called
  * whenever either changes. Fire-and-forget: never blocks or fails the UI.
  */
-function persistRedesignSession() {
-    if (restoringSession) return;
+/**
+ * @param {{ final?: boolean }} [opts] final: what's on screen now is kept as
+ *   it is, even though the screen is about to be cleared (Back to the home page).
+ * @returns {Promise<void>} once written (never rejects)
+ */
+function persistRedesignSession({ final = false } = {}) {
+    if (restoringSession) return sessionPersistChain;
+    const snapshot = final ? {
+        original: currentUploadedImage,
+        isRoomEmpty: isRoomActuallyEmpty,
+        history: designHistory.slice(),
+        room: currentRoom,
+        draftName: draftRoomName,
+    } : null;
     sessionPersistChain = sessionPersistChain.then(async () => {
-        const original = currentUploadedImage;
+        const original = snapshot ? snapshot.original : currentUploadedImage;
         if (!original) return;
-        const isRoomEmpty = isRoomActuallyEmpty;
-        const entries = designHistory.filter(h => !h.isOriginal).slice(-MAX_STORED_VERSIONS);
+        const isRoomEmpty = snapshot ? snapshot.isRoomEmpty : isRoomActuallyEmpty;
+        const entries = (snapshot ? snapshot.history : designHistory).filter(h => !h.isOriginal).slice(-MAX_STORED_VERSIONS);
         const versions = [];
         for (const entry of entries) {
             let durable = durableImageCache.get(entry.imageUrl);
@@ -8897,9 +9476,14 @@ function persistRedesignSession() {
         }
         // Fetching images takes time — if the user started over or picked a
         // different photo meanwhile, this snapshot is no longer the session.
+        if (snapshot) {
+            await saveRedesignSession({ original, isRoomEmpty, versions, room: snapshot.room, draftName: snapshot.room ? null : snapshot.draftName });
+            return;
+        }
         if (currentUploadedImage !== original) return;
-        await saveRedesignSession({ original, isRoomEmpty, versions, room: currentRoom });
+        await saveRedesignSession({ original, isRoomEmpty, versions, room: currentRoom, draftName: currentRoom ? null : draftRoomName });
     }).catch(err => console.warn('[session] persist failed:', err));
+    return sessionPersistChain;
 }
 
 /**
@@ -8956,6 +9540,10 @@ async function restoreRedesignSession({ force = false } = {}) {
         }
         // Still the room these versions belong to (resetDesignHistory let it go).
         if (saved.room?.id) setCurrentRoom(saved.room);
+        else if (saved.draftName) {
+            draftRoomName = tidyRoomName(saved.draftName) || null;
+            renderRoomTitle();
+        }
     } catch (err) {
         console.warn('[session] restore failed:', err);
     } finally {
@@ -8963,7 +9551,8 @@ async function restoreRedesignSession({ force = false } = {}) {
     }
     // A version saved before its pieces were read asks for them now.
     renderShopLook();
-    // Versions made before signing in become a room once signed in.
+    // A Save picked before signing in (the sign-up email, Google) finishes now.
+    resumeSaveAfterSignIn();
     scheduleRoomSync();
 }
 
@@ -8975,7 +9564,7 @@ async function offerResume() {
     const btn = document.getElementById('upload-resume');
     if (!btn) return;
     const saved = await loadRedesignSession();
-    if (!saved || currentUploadedImage || !isHomeVisible()) return;
+    if (!saved || !isHomeVisible()) return;
     const latest = saved.versions?.[saved.versions.length - 1]?.imageUrl;
     const thumb = document.getElementById('upload-resume-thumb');
     if (thumb) thumb.src = latest && latest.startsWith('data:') ? latest : saved.original;
@@ -8987,6 +9576,13 @@ async function offerResume() {
         btn.dataset.wired = 'true';
         btn.addEventListener('click', () => {
             track('session_resumed', { versions: count });
+            // Still on screen behind the home page (the browser's Back): show it again.
+            if (currentUploadedImage) {
+                hideResumeOffer();
+                if (hasOwnVersions()) returnToResults();
+                else showWizard();
+                return;
+            }
             restoreRedesignSession({ force: true });
         });
     }
@@ -9005,6 +9601,13 @@ function hideResumeOffer() {
 const ROOMS_URL = `${PROXY_SERVER_URL}/api/rooms`;
 /** The room on screen: { id, name, auto, nameUnsaved } (auto: the app chose the name). Null until made. */
 let currentRoom = null;
+/**
+ * A name typed before the room exists (before the first Save): shown in the
+ * heading, used for downloads, and given to the room when Save makes it.
+ */
+let draftRoomName = null;
+/** Waiting for the room sync now pending to finish (roomSynced). */
+let roomSyncWaiters = [];
 /** The last rename being saved, so the library waits for it. Never rejects. */
 let roomRename = Promise.resolve();
 /** History entry id → the save of its design, so each version is saved once. */
@@ -9017,6 +9620,13 @@ let savesInFlight = 0;
 let roomSyncFailed = false;
 /** The account's last design was turned away (409), rather than lost on the way. */
 let designSaveRefused = false;
+/**
+ * History entry ids Save → "Save to my designs" was picked for. Only these go
+ * to the library (and so to a room); the rest stay on this device.
+ */
+const saveRequested = new Set();
+/** Signed out, Save asks for an account first; this saves it once they're in. */
+const SAVE_AFTER_SIGN_IN_KEY = 'decorait:save-after-sign-in';
 
 /** Count a save while it runs, so the note by the name follows it. */
 async function trackSave(work) {
@@ -9030,7 +9640,11 @@ async function trackSave(work) {
     }
 }
 
-/** "Saving…", "Saved" or "Not saved" beside the room's name. */
+/**
+ * Nothing shows while a save works: only "Not saved" (a version Save was
+ * picked for that didn't reach the account),
+ * with Try again, beside the room's name. data-state still says where it is.
+ */
 function renderSaveStatus() {
     const box = document.getElementById('save-status');
     const text = document.getElementById('save-status-text');
@@ -9038,18 +9652,20 @@ function renderSaveStatus() {
     if (!box || !text || !retry) return;
     const state = saveState({
         signedIn: !!currentUser,
-        history: designHistory,
+        // Versions only on this device aren't "not saved": they wait for Save.
+        history: designHistory.filter((h) => !h.isOriginal && (h.meta?.designId || saveRequested.has(h.id))),
         busy: savesInFlight > 0 || roomSyncTimer !== null,
         settling: !!currentRoom?.nameUnsaved || (roomsAvailable() && !currentRoom),
         failed: roomSyncFailed || !!currentRoom?.nameUnsaved,
     });
-    box.hidden = !state;
+    const failed = state === 'failed';
+    box.hidden = !failed;
     if (state) box.dataset.state = state;
-    const words = { saving: 'Saving…', saved: 'Saved', failed: 'Not saved' }[state] || '';
+    else delete box.dataset.state;
+    const words = failed ? 'Not saved' : '';
     // Only when it changes, so it's read out once.
     if (text.textContent !== words) text.textContent = words;
-    box.title = state === 'saved' ? 'Kept in your library. Changes save on their own.' : '';
-    retry.hidden = state !== 'failed';
+    retry.hidden = !failed;
 }
 
 /** "Try again" beside "Not saved". */
@@ -9060,13 +9676,160 @@ async function retrySave() {
     // The button goes while it saves; the name keeps the keyboard's place.
     document.getElementById('room-title')?.focus();
     track('save_retried', {});
-    await trackSave(saveUnsavedVersions);
-    if (designHistory.some((h) => !h.isOriginal && !h.meta?.designId)) {
+    await trackSave(saveRequestedVersions);
+    renderSaveMenu();
+    if (designHistory.some((h) => saveRequested.has(h.id) && !h.meta?.designId)) {
         showToastMessage(designSaveRefused
             ? 'This design wasn’t kept. Your library may be over its limit: delete some designs, then try again.'
             : 'This design still wasn’t saved. Check your connection and try again.', 'error');
     }
     scheduleRoomSync();
+}
+
+// ── Save (the results bar): to the library, as a picture, as a PDF ─────────
+
+/**
+ * Save → "Save to my designs": keep the version on screen in the library, and
+ * so in its room. The only way a version reaches the account. Signed out, it
+ * asks for an account first and saves once they're in (resumeSaveAfterSignIn).
+ */
+async function saveSelectedVersion(entry = getSelectedHistoryEntry()) {
+    if (!entry || entry.isOriginal || entry.meta?.designId) return;
+    const versions = designHistory.filter((h) => !h.isOriginal);
+    if (!currentUser) {
+        try {
+            localStorage.setItem(SAVE_AFTER_SIGN_IN_KEY, JSON.stringify({
+                at: Date.now(),
+                fromEnd: versions.length - 1 - versions.indexOf(entry),
+            }));
+        } catch { /* private mode: they pick Save again once signed in */ }
+        track('save_needs_account', {});
+        showAuthModal('signup');
+        return;
+    }
+    saveRequested.add(entry.id);
+    versionSaves.delete(entry.id); // a save that failed before goes again
+    renderSaveMenu();
+    const id = await saveVersionToAccount(entry, async () => {
+        const image = durableImageCache.get(entry.imageUrl) || await toDurableImage(entry.imageUrl);
+        return saveDesignToLibrary(image, entry.meta || {});
+    });
+    renderSaveMenu();
+    if (!id) {
+        renderSaveStatus();
+        showToastMessage(designSaveRefused
+            ? 'This design wasn’t kept. Your library may be over its limit: delete some designs, then try again.'
+            : 'This design wasn’t saved. Check your connection and try again.', 'error');
+        return;
+    }
+    track('design_saved', { source_type: entry.meta?.sourceType || 'room-design' });
+    persistRedesignSession(); // the version remembers its id across a refresh
+    libraryState.items.designs = null; // the library re-reads it next time
+    // It may be their first: "use a saved design" appears without a reload.
+    invalidateUseSavedAvailability();
+    refreshUseSavedAvailability();
+    scheduleRoomSync();
+    // Say what it's called, once the room has it, and how to change that.
+    if (roomsAvailable()) await roomSynced();
+    const name = currentRoom?.name;
+    if (name) {
+        showToastMessage(`Saved as “${name}”`, 'success', {
+            actionLabel: 'Rename',
+            onAction: () => {
+                document.getElementById('room-title')?.scrollIntoView({ block: 'nearest' });
+                startRoomRename();
+            },
+        });
+    } else {
+        showToastMessage('Saved to your designs.', 'success');
+    }
+}
+
+/** A Save picked while signed out, finished once they're signed in. */
+function resumeSaveAfterSignIn() {
+    if (!currentUser) return;
+    let pending = null;
+    try { pending = JSON.parse(localStorage.getItem(SAVE_AFTER_SIGN_IN_KEY) || 'null'); } catch { /* none */ }
+    if (!pending) return;
+    // A day old, it's no longer what they meant to save.
+    if (!(Date.now() - pending.at < 24 * 60 * 60 * 1000)) {
+        try { localStorage.removeItem(SAVE_AFTER_SIGN_IN_KEY); } catch { /* ignore */ }
+        return;
+    }
+    // Not back on screen yet (the session is still being restored): it calls again.
+    const versions = designHistory.filter((h) => !h.isOriginal);
+    const entry = versions[versions.length - 1 - (Number(pending.fromEnd) || 0)] || versions[versions.length - 1];
+    if (!entry) return;
+    try { localStorage.removeItem(SAVE_AFTER_SIGN_IN_KEY); } catch { /* ignore */ }
+    saveSelectedVersion(entry);
+}
+
+/** "Save to my designs" says whether the version on screen is in the library. */
+function renderSaveMenu() {
+    const btn = document.getElementById('save-account-btn');
+    const label = document.getElementById('save-account-label');
+    const hint = document.getElementById('save-account-hint');
+    if (!btn || !label || !hint) return;
+    const entry = getSelectedHistoryEntry();
+    const version = entry && !entry.isOriginal ? entry : null;
+    const saved = !!version?.meta?.designId;
+    const saving = !!version && !saved && saveRequested.has(version.id) && savesInFlight > 0;
+    label.textContent = saved ? 'Saved to my designs' : saving ? 'Saving…' : 'Save to my designs';
+    hint.textContent = saved ? 'In your library, on any device'
+        : !currentUser ? 'Sign in to keep it on any device'
+        : 'Keep it in your library, on any device';
+    btn.classList.toggle('is-saved', saved);
+    btn.disabled = !version || saved || saving;
+    if (saving) btn.setAttribute('aria-busy', 'true');
+    else btn.removeAttribute('aria-busy');
+}
+
+function initSaveMenu() {
+    const button = document.getElementById('save-menu-btn');
+    const menu = document.getElementById('save-menu');
+    if (!button || !menu) return;
+    // On the page, so the results bar's own layout can't clip or move it.
+    document.body.appendChild(menu);
+    const items = () => [...menu.querySelectorAll('.save-menu-item:not(:disabled)')];
+    const close = ({ restoreFocus = true } = {}) => {
+        if (menu.hidden) return;
+        menu.hidden = true;
+        button.setAttribute('aria-expanded', 'false');
+        if (restoreFocus) button.focus();
+    };
+    const open = () => {
+        renderSaveMenu();
+        menu.hidden = false;
+        button.setAttribute('aria-expanded', 'true');
+        // Below the button, kept on screen.
+        const b = button.getBoundingClientRect();
+        const m = menu.getBoundingClientRect();
+        const vw = document.documentElement.clientWidth;
+        const left = Math.min(Math.max(8, b.right - m.width), vw - m.width - 8);
+        const below = b.bottom + 6;
+        const top = below + m.height > window.innerHeight - 8 ? Math.max(8, b.top - m.height - 6) : below;
+        menu.style.left = `${Math.round(left + window.scrollX)}px`;
+        menu.style.top = `${Math.round(top + window.scrollY)}px`;
+        items()[0]?.focus();
+    };
+    button.addEventListener('click', () => (menu.hidden ? open() : close()));
+    // Each item does its own work (its own listener); the menu just goes.
+    menu.addEventListener('click', (e) => {
+        if (e.target.closest('.save-menu-item:not(:disabled)')) close({ restoreFocus: false });
+    });
+    document.getElementById('save-account-btn')?.addEventListener('click', () => saveSelectedVersion());
+    menu.addEventListener('keydown', (e) => {
+        const list = items();
+        const at = list.indexOf(document.activeElement);
+        if (e.key === 'Escape') { e.preventDefault(); close(); }
+        else if (e.key === 'ArrowDown') { e.preventDefault(); list[(at + 1) % list.length]?.focus(); }
+        else if (e.key === 'ArrowUp') { e.preventDefault(); list[(at - 1 + list.length) % list.length]?.focus(); }
+        else if (e.key === 'Tab') close({ restoreFocus: false });
+    });
+    document.addEventListener('pointerdown', (e) => {
+        if (!menu.hidden && !menu.contains(e.target) && !button.contains(e.target)) close({ restoreFocus: false });
+    });
+    window.addEventListener('resize', () => close({ restoreFocus: false }));
 }
 
 function roomsAvailable() {
@@ -9104,11 +9867,22 @@ function saveVersionToAccount(entry, save) {
     return versionSaves.get(entry.id);
 }
 
+/** Resolves once the room sync pending now has run, or after `ms` (never rejects). */
+function roomSynced(ms = 5000) {
+    if (roomSyncTimer === null) return roomSyncChain.catch(() => {});
+    return Promise.race([
+        new Promise((resolve) => roomSyncWaiters.push(resolve)),
+        new Promise((resolve) => setTimeout(resolve, ms)),
+    ]);
+}
+
 function scheduleRoomSync() {
     if (!roomsAvailable()) return;
     clearTimeout(roomSyncTimer);
     roomSyncTimer = setTimeout(() => {
         roomSyncTimer = null;
+        const waiters = roomSyncWaiters;
+        roomSyncWaiters = [];
         roomSyncChain = roomSyncChain.then(() => trackSave(async () => {
             try {
                 await syncRoom();
@@ -9118,30 +9892,28 @@ function scheduleRoomSync() {
                 roomSyncFailed = err?.code !== 'ROOM_LIMIT';
                 console.warn('[rooms] sync failed:', err);
             }
-        }));
+        })).finally(() => waiters.forEach((done) => done()));
     }, 400);
     renderSaveStatus();
 }
 
-/** Save the versions on screen that the library doesn't have yet. */
-async function saveUnsavedVersions() {
+/** Save the versions Save was picked for that the library doesn't have yet. */
+async function saveRequestedVersions() {
     for (const entry of designHistory) {
-        if (entry.isOriginal || entry.meta?.designId) continue;
+        if (entry.isOriginal || entry.meta?.designId || !saveRequested.has(entry.id)) continue;
         const image = durableImageCache.get(entry.imageUrl) || await toDurableImage(entry.imageUrl);
-        await saveVersionToAccount(entry, () => autoSaveGeneratedDesign(image, entry.meta || {}));
+        await saveVersionToAccount(entry, () => saveDesignToLibrary(image, entry.meta || {}));
     }
 }
 
 /**
- * Bring the room up to date with the versions on screen: save any not yet in
- * the library (made before signing in), then make the room or add to it.
+ * Bring the room up to date with the saved versions on screen: make the room
+ * with the first one saved, or add to it. Versions not saved (Save) stay out.
  * One at a time (roomSyncChain), so a room is never made twice.
  */
 async function syncRoom() {
     if (!roomsAvailable() || !currentUploadedImage) return;
     const photo = currentUploadedImage;
-    await saveUnsavedVersions();
-    if (currentUploadedImage !== photo) return;
     const versions = roomVersions(designHistory);
     if (!versions.length) return;
     // A design opened from the library and only looked at isn't a new room.
@@ -9178,7 +9950,9 @@ async function syncRoom() {
 
     const original = await toDurableImage(photo);
     if (typeof original !== 'string' || !original.startsWith('data:')) return;
-    const { name, guessed } = suggestRoomName({ pieces: firstPieces });
+    // A name typed before this first Save is the room's name.
+    const typed = draftRoomName;
+    const { name, guessed } = typed ? { name: typed, guessed: false } : suggestRoomName({ pieces: firstPieces });
     const resp = await roomFetch('', 'POST', { name, original, versions });
     if (!resp.ok) {
         const data = await resp.json().catch(() => ({}));
@@ -9190,8 +9964,18 @@ async function syncRoom() {
     }
     const made = await resp.json();
     if (currentUploadedImage !== photo) return;
+    // Renamed again while the room was being made: that name goes next.
+    const renamed = draftRoomName && draftRoomName !== typed ? draftRoomName : null;
+    draftRoomName = null;
     // `existing`: these designs already had a room, whose name may be their own.
-    setCurrentRoom({ id: made.id, name: made.name, auto: !made.existing, guessed });
+    setCurrentRoom({
+        id: made.id,
+        name: renamed || made.name,
+        auto: !made.existing && !typed && !renamed,
+        guessed,
+        nameUnsaved: !!renamed,
+    });
+    if (renamed) scheduleRoomSync();
     libraryState.items.rooms = null;
     libraryState.items.designs = null;
     persistRedesignSession();
@@ -9206,7 +9990,10 @@ function roomNameSaved({ id, name }) {
     persistRedesignSession();
 }
 
-/** Signing in saves the session as a room; signing out (or in as someone else) leaves it. */
+/**
+ * Signing in finishes a Save that asked for an account first; signing out (or
+ * in as someone else) leaves the room.
+ */
 let roomAuthUserId;
 function onRoomAuthChange() {
     const id = currentUser?.id || null;
@@ -9214,8 +10001,27 @@ function onRoomAuthChange() {
     const before = roomAuthUserId;
     roomAuthUserId = id;
     if (before && currentRoom) setCurrentRoom(null);
-    if (id) scheduleRoomSync();
+    if (before) saveRequested.clear();
+    if (id) {
+        scheduleRoomSync();
+        resumeSaveAfterSignIn();
+    }
     renderSaveStatus();
+    renderSaveMenu();
+}
+
+/**
+ * The name on screen: the room's; before the first Save, the one typed, or
+ * the one Save would give it. Null when there's no name to show: no version
+ * of this photo yet, only designs opened from the library, or no rooms.
+ */
+function shownRoomName() {
+    if (currentRoom) return currentRoom.name;
+    if (!appConfig?.roomsEnabled) return null;
+    if (!designHistory.some((h) => !h.isOriginal && !h.meta?.fromLibrary)) return null;
+    if (draftRoomName) return draftRoomName;
+    const pieces = designHistory.find((h) => !h.isOriginal && h.meta?.pieces?.length)?.meta?.pieces || null;
+    return suggestRoomName({ pieces }).name;
 }
 
 /** The results heading: the room's name, which renames it when picked. */
@@ -9223,23 +10029,28 @@ function renderRoomTitle() {
     const h2 = document.querySelector('#results-section .results-header h2');
     if (!h2) return;
     h2.dataset.defaultHtml ||= h2.innerHTML;
-    if (!currentRoom) {
+    // Being renamed: the input stays until it's done.
+    if (h2.querySelector('.room-title-input')) return;
+    const name = shownRoomName();
+    if (!name) {
         if (h2.classList.contains('is-room')) {
             h2.classList.remove('is-room');
             h2.innerHTML = h2.dataset.defaultHtml;
         }
         return;
     }
+    // Unchanged: leave it, so the keyboard's place isn't lost.
+    if (h2.querySelector('#room-title .room-title-text')?.textContent === name) return;
     h2.classList.add('is-room');
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'room-title';
     btn.id = 'room-title';
     btn.title = 'Rename this room';
-    btn.setAttribute('aria-label', `${currentRoom.name}. Rename this room`);
+    btn.setAttribute('aria-label', `${name}. Rename this room`);
     const text = document.createElement('span');
     text.className = 'room-title-text';
-    text.textContent = currentRoom.name;
+    text.textContent = name;
     const icon = document.createElement('i');
     icon.setAttribute('data-feather', 'edit-2');
     icon.setAttribute('aria-hidden', 'true');
@@ -9251,12 +10062,13 @@ function renderRoomTitle() {
 
 function startRoomRename() {
     const h2 = document.querySelector('#results-section .results-header h2');
-    if (!h2 || !currentRoom) return;
+    const shown = shownRoomName();
+    if (!h2 || !shown || h2.querySelector('.room-title-input')) return;
     const room = currentRoom;
     const input = document.createElement('input');
     input.type = 'text';
     input.className = 'room-title-input';
-    input.value = room.name;
+    input.value = shown;
     input.maxLength = 60;
     input.autocomplete = 'off';
     input.setAttribute('aria-label', 'Room name');
@@ -9265,11 +10077,22 @@ function startRoomRename() {
         if (done) return;
         done = true;
         const name = tidyRoomName(input.value);
-        if (!save || !name || name === room.name || currentRoom?.id !== room.id) {
+        const restore = () => {
+            input.remove(); // so the heading draws again
             renderRoomTitle();
             document.getElementById('room-title')?.focus();
-            return;
+        };
+        // Not saved yet: the name waits for the room that Save makes.
+        if (!room) {
+            if (save && name && name !== shown && !currentRoom) {
+                draftRoomName = name;
+                persistRedesignSession();
+                track('room_named_before_save', {});
+            }
+            return restore();
         }
+        if (!save || !name || name === room.name || currentRoom?.id !== room.id) return restore();
+        input.remove();
         setCurrentRoom({ ...room, name, auto: false, nameUnsaved: true });
         document.getElementById('room-title')?.focus();
         persistRedesignSession();
@@ -9679,6 +10502,7 @@ async function requestPieces(entry) {
         track('shop_pieces_found', { pieces: entry.meta.pieces.length });
         persistRedesignSession();
         scheduleRoomSync();
+        renderRoomTitle(); // the pieces may say what room it is
         if (getSelectedHistoryEntry()?.id === entry.id) renderShopLook();
     } catch (err) {
         console.warn('[shop] could not list the pieces in this version:', err);
@@ -9814,7 +10638,12 @@ function buildPieceMenu() {
     el.setAttribute('role', 'dialog');
     el.setAttribute('aria-labelledby', 'piece-menu-title');
     el.innerHTML = `
-        <p class="piece-menu-title" id="piece-menu-title"></p>
+        <div class="piece-menu-grabber" aria-hidden="true"></div>
+        <div class="piece-menu-head">
+            <button type="button" class="piece-menu-back" aria-label="Back to the actions"><i data-feather="chevron-left"></i></button>
+            <p class="piece-menu-title" id="piece-menu-title"></p>
+            <button type="button" class="piece-menu-close" aria-label="Close"><i data-feather="x"></i></button>
+        </div>
         <div class="piece-menu-actions">
             <button type="button" class="piece-menu-btn" data-act="shop"><i data-feather="shopping-bag"></i><span>Shop</span></button>
             <button type="button" class="piece-menu-btn" data-act="swap" aria-expanded="false"><i data-feather="refresh-cw"></i><span>Swap…</span></button>
@@ -9830,9 +10659,23 @@ function buildPieceMenu() {
             </div>
         </form>`;
     document.body.appendChild(el);
+    // Phones: the page dims behind the sheet, and a tap on it closes the sheet.
+    const backdrop = document.createElement('div');
+    backdrop.className = 'piece-menu-backdrop';
+    backdrop.hidden = true;
+    backdrop.setAttribute('aria-hidden', 'true');
+    backdrop.addEventListener('click', () => closePieceMenu());
+    document.body.appendChild(backdrop);
 
     const form = el.querySelector('.piece-menu-form');
     const input = el.querySelector('.piece-menu-input');
+    el.querySelector('.piece-menu-close').addEventListener('click', () => closePieceMenu({ restoreFocus: true }));
+    dragSheetToClose(el, backdrop, () => closePieceMenu());
+    el.querySelector('.piece-menu-back').addEventListener('click', () => {
+        const opener = el.querySelector(`[data-act="${form.dataset.mode}"]`);
+        closePieceForm();
+        opener?.focus();
+    });
     el.querySelector('[data-act="shop"]').addEventListener('click', () => {
         const n = pieceMenuFor;
         closePieceMenu();
@@ -9861,19 +10704,73 @@ function buildPieceMenu() {
         }
     });
     // Anywhere else closes it (a marker toggles it itself).
+    // (The phone's backdrop closes it on its click, so the tap isn't passed on.)
     document.addEventListener('pointerdown', (e) => {
-        if (el.hidden || el.contains(e.target) || e.target.closest?.('.piece-marker')) return;
+        if (el.hidden || el.contains(e.target) || e.target.closest?.('.piece-marker, .piece-menu-backdrop')) return;
         closePieceMenu();
     });
-    window.addEventListener('resize', () => closePieceMenu());
+    // A new width moves the markers; the keyboard opening only changes the height.
+    let width = window.innerWidth;
+    window.addEventListener('resize', () => {
+        if (window.innerWidth === width) return;
+        width = window.innerWidth;
+        closePieceMenu();
+    });
     feather.replace();
     return el;
+}
+
+/**
+ * Phones: drag the sheet down by its grabber or title to close it, as every
+ * other sheet does (src/sheets.js does it for .modal).
+ */
+function dragSheetToClose(sheet, scrim, close) {
+    let startY = 0;
+    let startTime = 0;
+    let dy = 0;
+    let dragging = false;
+    const reset = () => {
+        sheet.style.transform = '';
+        sheet.style.transition = '';
+        scrim?.style.removeProperty('--sheet-drag-progress');
+    };
+    sheet.addEventListener('pointerdown', (e) => {
+        if (!sheet.classList.contains('is-docked')) return;
+        if (!e.target.closest('.piece-menu-grabber, .piece-menu-head') || e.target.closest('button, a, input, textarea')) return;
+        dragging = true;
+        startY = e.clientY;
+        startTime = performance.now();
+        dy = 0;
+        sheet.style.transition = 'none';
+        sheet.setPointerCapture?.(e.pointerId);
+    });
+    sheet.addEventListener('pointermove', (e) => {
+        if (!dragging) return;
+        dy = Math.max(0, e.clientY - startY);
+        sheet.style.transform = `translateY(${dy}px)`;
+        scrim?.style.setProperty('--sheet-drag-progress', String(1 - Math.min(1, dy / sheet.offsetHeight) * 0.6));
+    });
+    const up = () => {
+        if (!dragging) return;
+        dragging = false;
+        sheet.style.transition = '';
+        const fast = dy / Math.max(1, performance.now() - startTime) > 0.5;
+        if (dy > sheet.offsetHeight * 0.3 || (fast && dy > 10)) {
+            sheet.style.transform = `translateY(${sheet.offsetHeight}px)`;
+            setTimeout(() => { close(); reset(); }, 200);
+        } else {
+            reset();
+        }
+    };
+    sheet.addEventListener('pointerup', up);
+    sheet.addEventListener('pointercancel', up);
 }
 
 function closePieceForm() {
     if (!pieceMenu) return;
     const form = pieceMenu.querySelector('.piece-menu-form');
     form.hidden = true;
+    pieceMenu.classList.remove('is-form');
     pieceMenu.querySelectorAll('[aria-expanded]').forEach((b) => b.setAttribute('aria-expanded', 'false'));
     pieceMenu.querySelector('.piece-menu-input').value = '';
     positionPieceMenu();
@@ -9889,6 +10786,8 @@ function openPieceForm(mode) {
     const ideas = pieceMenu.querySelector('.piece-menu-ideas');
     form.dataset.mode = mode;
     form.hidden = false;
+    // Phones: the form takes the actions' place (Back returns to them).
+    pieceMenu.classList.add('is-form');
     pieceMenu.querySelectorAll('[data-act="swap"], [data-act="keep"]').forEach((b) => {
         b.setAttribute('aria-expanded', String(b.dataset.act === mode));
     });
@@ -9912,7 +10811,10 @@ function openPieceForm(mode) {
     }
     ideas.hidden = !ideas.childElementCount;
     positionPieceMenu();
-    input.focus({ preventScroll: true });
+    // With a mouse, straight to typing. On touch the keyboard would cover the
+    // one-tap ideas, so it waits for a tap on the box.
+    if (window.matchMedia('(pointer: fine)').matches) input.focus({ preventScroll: true });
+    else (ideas.querySelector('button') || input).focus({ preventScroll: true, focusVisible: false });
 }
 
 function togglePieceMenu(n, marker) {
@@ -9944,6 +10846,7 @@ function closePieceMenu({ restoreFocus = false } = {}) {
     const n = pieceMenuFor;
     pieceMenu.hidden = true;
     pieceMenuFor = null;
+    document.querySelector('.piece-menu-backdrop')?.setAttribute('hidden', '');
     document.documentElement.style.removeProperty('--docked-sheet-h');
     const markers = document.querySelectorAll('.design-card .piece-marker');
     markers.forEach((b) => b.setAttribute('aria-expanded', 'false'));
@@ -9959,6 +10862,7 @@ function positionPieceMenu() {
     const marker = document.querySelectorAll('.design-card .piece-marker')[pieceMenuFor - 1];
     const docked = window.innerWidth < 640 || !marker;
     pieceMenu.classList.toggle('is-docked', docked);
+    document.querySelector('.piece-menu-backdrop')?.toggleAttribute('hidden', !docked);
     if (docked) {
         pieceMenu.style.left = '';
         pieceMenu.style.top = '';
@@ -10105,6 +11009,8 @@ function getBaseImageForNextGeneration() {
 
 /** Render the history strip; hide it until there's at least one generation. */
 function renderDesignHistory() {
+    renderRoomTitle();
+    renderReturnToResults();
     renderSaveStatus();
     const container = document.getElementById('design-history');
     const strip = document.getElementById('design-history-strip');
@@ -10433,7 +11339,15 @@ function goBackToPreview() {
     if (wizardContainer) wizardContainer.classList.remove('hidden');
     if (wizardProgress) wizardProgress.classList.remove('hidden');
     syncUrl('design');
-    goToWizardStep(4);
+    if (RESULTS_SCREEN.matches) {
+        // A phone's results were a screen of their own over the page, which
+        // stayed scrolled where Generate was pressed: start back at the top,
+        // with the photo, rather than down at the style list.
+        currentWizardStep = 4;
+        window.scrollTo({ top: 0 });
+    } else {
+        goToWizardStep(4);
+    }
 
     // Clear refinement text so it doesn't bleed into the next generation
     if (refinementInput) refinementInput.value = '';
@@ -11241,12 +12155,16 @@ function buildQuickEditPrompt(text) {
     return { prompt: edit, label: edit };
 }
 
-/** Enable/disable Apply based on whether there's any text, and grow the box to fit. */
+/**
+ * Enable/disable Apply based on whether there's any text, and grow the box to
+ * fit. Not on a phone: there the box keeps two lines and scrolls, so the photo
+ * above it never changes size as you type.
+ */
 function updateQuickEditApplyState() {
     syncEditLocks();
     if (quickEditInput) {
         quickEditInput.style.height = 'auto';
-        if (quickEditInput.value) {
+        if (quickEditInput.value && !PHONE_EDITOR.matches) {
             quickEditInput.style.height = `${Math.min(quickEditInput.scrollHeight + 2, 160)}px`;
         }
     }
@@ -11370,13 +12288,17 @@ async function applyQuickEdit() {
  * a whole-image edit, told to keep the room and change only the light, and
  * checked for a moved room like any other.
  */
-function runLighting(key, scope) {
+/**
+ * Light (the results screen's menu): the version on screen in another light,
+ * as a new version. Results only: in Quick Edit a row of presets that each
+ * started a generation on a tap was more confusing than useful.
+ */
+function runLighting(key) {
+    const scope = 'results';
     if (isEditBusy() || wholeRoomHeld(scope)) return;
-    const premium = scope === 'configure'
-        ? !!quickEditPremiumToggle?.checked
-        : getEffectiveDefaultModelPref() === 'premium';
+    const premium = getEffectiveDefaultModelPref() === 'premium';
     const edit = lightingEdit(key, { premium });
-    const source = scope === 'configure' ? currentUploadedImage : getSelectedHistoryEntry()?.imageUrl;
+    const source = getSelectedHistoryEntry()?.imageUrl;
     if (!edit || !source) return;
     track('lighting', { preset: key, scope, premium });
     // The light is for the whole photo: done picking one thing to edit.
@@ -11387,13 +12309,6 @@ function runLighting(key, scope) {
 let lightMenu = null;
 
 function initLighting() {
-    const row = document.querySelector('.quick-edit-light');
-    row?.insertAdjacentHTML('beforeend', LIGHTING_PRESETS.map((p) => `
-        <button type="button" class="quick-edit-light-chip" data-light="${p.key}" title="${p.hint}">${p.label}</button>`).join(''));
-    row?.addEventListener('click', (e) => {
-        const chip = e.target.closest('.quick-edit-light-chip');
-        if (chip) runLighting(chip.dataset.light, 'configure');
-    });
     const btn = document.getElementById('results-light-btn');
     btn?.addEventListener('click', () => toggleLightMenu(btn));
 }
@@ -11418,7 +12333,7 @@ function toggleLightMenu(button) {
             const item = e.target.closest('.light-menu-item');
             if (!item) return;
             closeLightMenu({ restoreFocus: false });
-            runLighting(item.dataset.light, 'results');
+            runLighting(item.dataset.light);
         });
         lightMenu.addEventListener('keydown', (e) => {
             const items = [...lightMenu.querySelectorAll('.light-menu-item')];
@@ -11636,7 +12551,7 @@ async function downloadDesignSheet() {
 
 /** The name of what's on screen, for its files. Null when it has none. */
 function currentDesignName() {
-    return currentRoom?.name || null;
+    return shownRoomName();
 }
 
 function saveCurrentDesign() {

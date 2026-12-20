@@ -182,22 +182,21 @@
                             </div>
                         </div>
 
-                        <figure class="upload-proof" aria-labelledby="upload-proof-caption">
+                        <figure class="upload-proof" aria-label="Example: an empty apartment, before and after a Japandi redesign">
                             <div class="upload-proof-pair">
                                 <div class="upload-proof-frame">
                                     <img id="upload-proof-before" src="/samples/apartment-before.jpg" alt="Example before: an empty apartment with a grey accent wall and floor-to-ceiling windows" width="640" height="360" decoding="async">
-                                    <span class="upload-proof-tag">Before</span>
+                                    <span class="upload-proof-tag" aria-hidden="true"><span class="upload-proof-kicker">Before</span></span>
                                 </div>
                                 <div class="upload-proof-frame">
                                     <img id="upload-proof-after" src="/samples/apartment-japandi-after.jpg" alt="Example after: the same apartment furnished in Japandi style, with a linen sofa, oak shelves and plants" width="960" height="640" decoding="async">
-                                    <span class="upload-proof-tag upload-proof-tag--after">After · Japandi</span>
+                                    <span class="upload-proof-tag upload-proof-tag--after" aria-hidden="true"><span class="upload-proof-kicker">After</span><span class="upload-proof-style">Japandi</span></span>
                                 </div>
                             </div>
-                            <figcaption id="upload-proof-caption" class="upload-proof-caption">An empty apartment, one style picked.</figcaption>
                         </figure>
 
                         <div class="upload-samples">
-                            <p class="upload-samples-label" id="upload-samples-label">No photo handy? Try a sample room</p>
+                            <p class="upload-samples-label" id="upload-samples-label">No photo? Start with one of ours</p>
                             <div class="upload-samples-list" id="upload-samples-list" role="group" aria-labelledby="upload-samples-label">
                                 <!-- Filled from SAMPLE_ROOMS (src/uploadStates.js). -->
                             </div>
@@ -235,6 +234,16 @@
 
                         <!-- Photo — the anchor for every choice below it -->
                         <div class="configure-photo">
+                            <!-- Back from the results: the versions are still here
+                                 (main.js, renderReturnToResults). -->
+                            <button type="button" id="return-to-results" class="return-to-results" hidden>
+                                <img id="return-to-results-thumb" src="" alt="" width="56" height="42">
+                                <span class="return-to-results-text">
+                                    <span class="return-to-results-title">Back to your designs</span>
+                                    <span class="return-to-results-meta" id="return-to-results-meta"></span>
+                                </span>
+                                <i data-feather="arrow-right" aria-hidden="true"></i>
+                            </button>
                             <div class="image-preview-wrapper">
                                 <img id="room-preview" src="" alt="Your room">
                                 <div class="image-overlay">
@@ -247,6 +256,11 @@
                                         <span>Use a saved design</span>
                                     </button>
                                 </div>
+                                <!-- Quick edit on a phone: how far the photo is zoomed; a tap goes back to all of it. -->
+                                <button type="button" class="qe-zoom" aria-label="Zoom out to the whole photo" hidden>
+                                    <i data-feather="minimize-2" aria-hidden="true"></i>
+                                    <span class="qe-zoom-level"></span>
+                                </button>
                             </div>
                             <!-- Quick edit: the photo itself is the region tool. -->
                             <p class="region-hint quick-edit-region-hint">
@@ -276,12 +290,6 @@
                                  meaningful for a targeted change, and the photo it's
                                  painted on is already on screen. -->
                             <section class="quick-edit-panel hidden" id="quick-edit-panel" aria-labelledby="quick-edit-title">
-
-                                <!-- The photo in another light (src/lighting.js): each
-                                     preset is one tap to a version. Filled by main.js. -->
-                                <div class="quick-edit-light" role="group" aria-labelledby="quick-edit-light-label">
-                                    <span class="quick-edit-light-label" id="quick-edit-light-label">Light</span>
-                                </div>
 
                                 <!-- Composer: prompt, region toggle, model and Apply in
                                      one place. Pinned to the bottom on mobile. -->
@@ -474,8 +482,8 @@
                     <div class="results-header-text">
                         <div class="results-title">
                             <h2>Your <em>design</em></h2>
-                            <!-- Whether the versions on screen are kept on the
-                                 account (renderSaveStatus). Saving is automatic. -->
+                            <!-- Shown only when the versions on screen couldn't be
+                                 kept on the account after Save (renderSaveStatus). -->
                             <div class="save-status" id="save-status" hidden>
                                 <i data-feather="check" aria-hidden="true"></i>
                                 <span id="save-status-text" role="status"></span>
@@ -595,23 +603,38 @@
                         <i data-feather="arrow-left"></i>
                         <span>Back</span>
                     </button>
-                    <!-- Share and Download sit together: both are "take this with me". -->
+                    <!-- Share and Save sit together: both are "take this with me".
+                         Save opens a menu of the ways to keep it (see the menu below). -->
                     <div class="results-actions-end">
-                        <!-- A one-page PDF of the version on screen: before and
-                             after, style, colors, shopping list (src/designSheet.js). -->
-                        <button id="sheet-design-btn" class="secondary-btn" type="button" aria-label="Download a design sheet (PDF)" title="Download a one-page PDF: before and after, style, colors and shopping list">
-                            <i data-feather="file-text"></i>
-                            <span>Sheet</span>
-                        </button>
                         <button id="share-design-btn" class="secondary-btn" type="button" aria-label="Share this design" title="Share a before-and-after image">
                             <i data-feather="share-2"></i>
                             <span>Share</span>
                         </button>
-                        <button id="save-design-btn" class="primary-btn" type="button" aria-label="Download this design" title="Download this version as a picture">
-                            <i data-feather="download"></i>
-                            <span>Download</span>
+                        <button id="save-menu-btn" class="primary-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="save-menu" title="Save this version">
+                            <i data-feather="bookmark"></i>
+                            <span>Save</span>
                         </button>
                     </div>
+                </div>
+                <!-- Save's menu (initSaveMenu in main.js). A design is kept on
+                     the account only from here: generating keeps it on this
+                     device (src/sessionStore.js), never in the library. -->
+                <div class="compare-menu save-menu" id="save-menu" role="menu" aria-labelledby="save-menu-title" hidden>
+                    <p class="compare-menu-title" id="save-menu-title">Save this version</p>
+                    <button type="button" class="compare-menu-item save-menu-item" role="menuitem" id="save-account-btn">
+                        <i data-feather="bookmark" aria-hidden="true"></i>
+                        <span class="save-menu-text"><span class="save-menu-name" id="save-account-label">Save to my designs</span><span class="save-menu-hint" id="save-account-hint">Keep it in your library, on any device</span></span>
+                    </button>
+                    <button type="button" class="compare-menu-item save-menu-item" role="menuitem" id="save-design-btn" aria-label="Download this design">
+                        <i data-feather="download" aria-hidden="true"></i>
+                        <span class="save-menu-text"><span class="save-menu-name">Download picture</span><span class="save-menu-hint">This version as a JPG</span></span>
+                    </button>
+                    <!-- A one-page PDF of the version on screen: before and
+                         after, style, colors, shopping list (src/designSheet.js). -->
+                    <button type="button" class="compare-menu-item save-menu-item" role="menuitem" id="sheet-design-btn" aria-label="Download a design sheet (PDF)">
+                        <i data-feather="file-text" aria-hidden="true"></i>
+                        <span class="save-menu-text"><span class="save-menu-name">Design sheet (PDF)</span><span class="save-menu-hint">Before and after, colors and shopping list</span></span>
+                    </button>
                 </div>
                 <!-- Shop this look: retailer searches for the style and items
                      behind the selected version (src/shop.js). -->

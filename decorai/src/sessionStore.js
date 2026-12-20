@@ -69,6 +69,8 @@ export async function saveRedesignSession(session) {
             room: session.room && typeof session.room.id === 'string'
                 ? { id: session.room.id, name: String(session.room.name || ''), auto: !!session.room.auto, guessed: !!session.room.guessed }
                 : null,
+            // A name typed before the room was made (before the first Save).
+            draftName: typeof session.draftName === 'string' && session.draftName ? session.draftName.slice(0, 60) : null,
         }, KEY));
         return true;
     } catch (err) {

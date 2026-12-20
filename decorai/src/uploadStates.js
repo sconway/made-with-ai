@@ -12,23 +12,31 @@ import { looksLikeImageFile } from './roomPhoto.js';
 /**
  * Rooms to try without a photo. The first is the "before" of the example
  * beside the upload buttons (index.html, .upload-proof).
+ * label: what it is, for screen readers. kind and name: what the tile shows
+ * (a small kicker and a serif name), so the home reads less like a form.
  */
 export const SAMPLE_ROOMS = [
     {
         id: 'apartment',
         label: 'Empty room',
+        kind: 'Empty',
+        name: 'City loft',
         src: '/samples/apartment-before.jpg',
         alt: 'An empty apartment with a grey accent wall and city views',
     },
     {
         id: 'living-room',
         label: 'Living room',
+        kind: 'Furnished',
+        name: 'Modern lounge',
         src: '/samples/living-room-before.jpg',
         alt: 'A furnished living room with a dark steel fireplace and a cream sectional',
     },
     {
         id: 'family-room',
         label: 'Family room',
+        kind: 'Furnished',
+        name: 'Timber & stone',
         src: '/samples/lounge-before.jpg',
         alt: 'A family room with wood beams, a stone fireplace and a white sofa',
     },
