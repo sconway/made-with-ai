@@ -188,12 +188,36 @@ function resultsRegionEls() {
 // detail), and the tools in a sheet that stays at the bottom. Quick Edit's
 // photo gets the same stage (the phone styles for .is-quick-edit).
 const PHONE_EDITOR = window.matchMedia('(max-width: 767px)');
+// ── The combined composer ─────────────────────────────────────────────────────
+// On a result, the photo is always ready to select from: a tap selects what's
+// under it, and "What would you change?" then changes just that (with Remove,
+// Paint and the brush beside it), not the whole room. ✕ lets go and it's the
+// compare view again. ?composer=classic brings back the "Edit one thing"
+// button and its floating menu, to compare the two (?composer=combined undoes it).
+const COMPOSER_PREF_KEY = 'decorait:composer';
+const COMBINED_COMPOSER = (() => {
+    try {
+        const asked = new URLSearchParams(window.location.search).get('composer');
+        if (asked === 'classic') localStorage.setItem(COMPOSER_PREF_KEY, 'classic');
+        else if (asked === 'combined') localStorage.removeItem(COMPOSER_PREF_KEY);
+        return localStorage.getItem(COMPOSER_PREF_KEY) !== 'classic';
+    } catch {
+        return true;
+    }
+})();
+document.documentElement.classList.toggle('combined-composer', COMBINED_COMPOSER);
+
+/** Is the region menu part of the results' composer (rather than floating by the photo)? */
+function inlineRegionMenu() {
+    return COMBINED_COMPOSER && maskScope === 'results';
+}
+
 /** Are the results a screen of their own over the page (a phone, either way up)? Matches the CSS. */
 const RESULTS_SCREEN = window.matchMedia('(max-width: 767px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse)');
 
 /** Is the live editor the phone's full-screen one? */
 function isFocusEditor() {
-    return maskScope === 'results' && PHONE_EDITOR.matches;
+    return maskScope === 'results' && PHONE_EDITOR.matches && !COMBINED_COMPOSER;
 }
 
 /** The phone editor's top bar: close, what it is, and how far in the photo is zoomed. */
@@ -271,6 +295,7 @@ function destroyMaskEditor() {
     clearTimeout(regionStatus?.timer);
     regionStatus = null;
     resetRegionMenu();
+    syncPhotoTools();
     document.querySelectorAll('.masking').forEach((el) => el.classList.remove('masking'));
     if (scope === 'results') setResultsRegionUi(false);
     showZoomLevel(1);
@@ -305,7 +330,8 @@ function startRegionEditor(scope) {
     maskEditor.onMiss = () => showRegionStatus(TAP_MISS_TEXT);
     maskEditor.onBusy = () => {
         refreshRegionHint();
-        if (maskEditor?.hasMask()) updateRegionMenu();
+        // In the composer, a tap being worked on holds its button too.
+        if (maskEditor?.hasMask() || inlineRegionMenu()) updateRegionMenu();
     };
     attachSegments(maskEditor);
     maskEditor.onSourceChanged = () => {
@@ -695,13 +721,13 @@ function buildRegionMenu() {
         <p class="region-menu-picked" hidden></p>
         <div class="region-menu-actions">
             <button type="button" class="region-menu-btn is-primary" data-act="remove">
-                <i data-feather="trash-2"></i><span>Remove it</span>
+                <i data-feather="trash-2"></i><span>Remove<span class="region-menu-wordy"> it</span></span>
             </button>
             <button type="button" class="region-menu-btn" data-act="change" aria-expanded="false">
                 <i data-feather="edit-2"></i><span>Change it…</span>
             </button>
             <button type="button" class="region-menu-btn" data-act="paint" aria-expanded="false">
-                <i data-feather="droplet"></i><span>Paint<span class="region-menu-long"> color</span>…</span>
+                <i data-feather="droplet"></i><span>Paint<span class="region-menu-long"> color</span><span class="region-menu-wordy">…</span></span>
             </button>
         </div>
         <form class="region-menu-paint hidden">
@@ -827,7 +853,11 @@ function buildRegionMenu() {
         el.querySelector('.region-menu-paint-apply').focus();
     });
     el.querySelector('[data-act="undo"]').addEventListener('click', () => maskEditor?.undo());
-    el.querySelector('[data-act="clear"]').addEventListener('click', () => maskEditor?.clear());
+    // In the composer, ✕ lets go of the selection and leaves the editor: back to comparing.
+    el.querySelector('[data-act="clear"]').addEventListener('click', () => {
+        if (inlineRegionMenu()) closeResultsEditor();
+        else maskEditor?.clear();
+    });
     el.querySelectorAll('.region-menu-size').forEach((btn) => {
         btn.addEventListener('click', () => {
             brushSizeKey = btn.dataset.size;
@@ -882,9 +912,11 @@ function syncEditLocks() {
     const onResult = hasSelectionIn('results');
     lock(document.getElementById('results-light-btn'), { selected: onResult });
     // With words in the box it's a change to the whole room, asked for in words: that stays.
+    // In the composer the button changes what's selected, so it's never held,
+    // but it waits for a tap that's still selecting.
     lock(regenerateBtn, {
-        disabled: generating || painting,
-        selected: onResult && !refinementInput?.value.trim(),
+        disabled: generating || painting || (inlineRegionMenu() && !!maskEditor?.busy()),
+        selected: !COMBINED_COMPOSER && onResult && !refinementInput?.value.trim(),
         title: generating ? 'Wait for image generation to finish' : '',
     });
     for (const el of [refinementInput, quickEditInput, document.getElementById('refinement-base-latest'),
@@ -893,8 +925,42 @@ function syncEditLocks() {
     const label = document.querySelector('.refinement-label span');
     if (label) {
         label.dataset.defaultText ||= label.textContent;
-        label.textContent = onResult ? 'Or change the whole room' : label.dataset.defaultText;
+        label.textContent = onResult && !COMBINED_COMPOSER ? 'Or change the whole room' : label.dataset.defaultText;
     }
+    syncComposerSelection();
+}
+
+/** What's selected on the result, when the composer is changing just that: { names, brushed }. */
+function composerSelection() {
+    if (!inlineRegionMenu() || !maskEditor?.hasMask()) return null;
+    return { names: selectionText(maskEditor.selectedLabels()), brushed: maskEditor.hasBrushed() };
+}
+
+/** The selection as the composer names it ("sofa"), or '' for a brushed or long one. */
+function composerSelectionName(sel = composerSelection()) {
+    const what = sel?.names && !sel.brushed ? sel.names.toLowerCase() : '';
+    return what.length <= 18 ? what : '';
+}
+
+/** The composer's button: what it will do with the selection, the words typed, or neither. */
+function refineButtonLabel() {
+    // Something selected: the chip says what, so the button is one word.
+    if (composerSelection()) return 'Apply';
+    return refinementInput?.value.trim() ? 'Apply change' : takeableVersion() ? 'Another take' : 'New version';
+}
+
+/** The composer follows the selection: its question and its button. */
+function syncComposerSelection() {
+    if (!refinementInput) return;
+    refinementInput.dataset.defaultPlaceholder ??= refinementInput.placeholder;
+    const sel = composerSelection();
+    const what = sel && composerSelectionName(sel);
+    refinementInput.placeholder = !sel
+        ? refinementInput.dataset.defaultPlaceholder
+        : what ? `How should the ${what} change? e.g. green velvet` : 'How should it change? e.g. green velvet';
+    resultsSection?.classList.toggle('has-selection', !!sel);
+    const label = regenerateBtn?.querySelector('span');
+    if (label) label.textContent = refineButtonLabel();
 }
 
 /** A whole-room action pressed while something's selected: say why not. */
@@ -940,16 +1006,19 @@ function updateRegionMenu() {
         // Nothing left to erase: back to selecting, or the next tap would do nothing.
         maskEditor?.setErasing(false);
         regionMenu?.querySelector('[data-act="erase"]')?.setAttribute('aria-pressed', 'false');
-        if (maskEditor && isFocusEditor()) { showEmptyRegionMenu(); return; }
+        if (maskEditor && (isFocusEditor() || inlineRegionMenu())) { showEmptyRegionMenu(); return; }
         hideRegionMenu();
         return;
     }
     regionMenu ||= buildRegionMenu();
+    placeRegionMenu();
     regionMenu.classList.remove('is-empty');
     regionMenu.querySelectorAll('[data-act="undo"], [data-act="clear"], [data-act="erase"]').forEach((b) => { b.disabled = false; });
     // What a tap selected, by name ("Selected: sofa and wall").
     const picked = regionMenu.querySelector('.region-menu-picked');
-    const names = selectionText(maskEditor.selectedLabels());
+    const inline = inlineRegionMenu();
+    // In the composer there's always a chip (and its ✕): what was brushed has no name of its own.
+    const names = selectionText(maskEditor.selectedLabels()) || (inline ? 'Brushed area' : '');
     if (picked) {
         picked.hidden = !names;
         // Just the name, as the sheet's title. Read (and as text) still
@@ -959,8 +1028,11 @@ function updateRegionMenu() {
         kicker.textContent = 'Selected: ';
         const name = document.createElement('span');
         name.className = 'region-menu-picked-name';
-        name.textContent = names ? `${names}${maskEditor.hasBrushed() ? ', plus what you brushed' : ''}` : '';
-        if (names) picked.replaceChildren(kicker, name);
+        const tapped = maskEditor.selectedLabels().length > 0;
+        name.textContent = names ? `${names}${tapped && maskEditor.hasBrushed() ? ', plus what you brushed' : ''}` : '';
+        // In the composer the chip ends in ✕, which lets go and leaves the editor.
+        const unpick = inline ? regionMenuUnpick() : null;
+        if (names) picked.replaceChildren(...[kicker, name, unpick].filter(Boolean));
         else picked.replaceChildren();
     }
     // Not while a design is being made, or while a tap is still selecting (the selection isn't what it will be).
@@ -976,6 +1048,7 @@ function updateRegionMenu() {
     }
     regionMenu.classList.remove('hidden');
     positionRegionMenu();
+    syncPhotoTools();
 }
 
 /**
@@ -985,16 +1058,193 @@ function updateRegionMenu() {
  */
 function showEmptyRegionMenu() {
     regionMenu ||= buildRegionMenu();
+    placeRegionMenu();
     // A paint color being tried was for the selection that's gone.
     if (paintPanelOpen()) resetRegionMenu();
     regionMenu.classList.add('is-empty');
-    regionMenu.querySelector('.region-menu-picked').hidden = true;
+    // Nothing selected: no name left over from the last selection either.
+    const picked = regionMenu.querySelector('.region-menu-picked');
+    picked.hidden = true;
+    picked.replaceChildren();
     regionMenu.querySelectorAll('[data-act="undo"], [data-act="clear"], [data-act="erase"]').forEach((b) => { b.disabled = true; });
+    // In the composer, ✕ is how you leave: it stays on.
+    if (inlineRegionMenu()) regionMenu.querySelector('[data-act="clear"]').disabled = false;
     regionMenu.querySelector('.region-menu-empty-text').textContent = regionHintText();
     regionMenu.querySelector('.region-menu-tools').hidden = false;
     regionMenu.querySelector('.region-menu-progress').hidden = true;
     regionMenu.classList.remove('hidden');
     positionRegionMenu();
+    syncPhotoTools();
+}
+
+// ── The photo's brush tools (combined composer) ──────────────────────────────
+// While something is being selected on a result, Brush or Erase, the brush's
+// size and Undo float on the photo, where the brushing happens, rather than
+// in the composer's row.
+let photoTools = null;
+
+function buildPhotoTools() {
+    const el = document.createElement('div');
+    el.className = 'photo-tools';
+    el.setAttribute('role', 'toolbar');
+    el.setAttribute('aria-label', 'Brush tools');
+    const sizeNames = { s: 'Small', m: 'Medium', l: 'Large' };
+    el.innerHTML = `
+        <div class="photo-tools-modes" role="group" aria-label="What a drag does">
+            <button type="button" class="photo-tool" data-tool="brush" aria-pressed="true" title="Brush: drag over what to change">
+                <i data-feather="edit-3" aria-hidden="true"></i><span class="visually-hidden">Brush</span>
+            </button>
+            <button type="button" class="photo-tool" data-tool="erase" aria-pressed="false" title="Erase: drag over what shouldn't be selected">
+                <i data-feather="minus-circle" aria-hidden="true"></i><span class="visually-hidden">Erase</span>
+            </button>
+        </div>
+        <span class="photo-tools-sep" aria-hidden="true"></span>
+        <div class="photo-tools-sizes" role="radiogroup" aria-label="Brush size">
+            ${Object.keys(BRUSH_SIZES).map((k) => `
+                <button type="button" class="photo-tool photo-tool-size" role="radio" data-size="${k}"
+                    aria-checked="${k === brushSizeKey}" aria-label="${sizeNames[k]} brush" title="${sizeNames[k]} brush">
+                    <span class="region-menu-dot"></span>
+                </button>`).join('')}
+        </div>
+        <span class="photo-tools-sep" aria-hidden="true"></span>
+        <button type="button" class="photo-tool" data-tool="undo" title="Undo the last stroke or tap">
+            <i data-feather="corner-up-left" aria-hidden="true"></i><span class="visually-hidden">Undo</span>
+        </button>`;
+    el.querySelectorAll('[data-tool="brush"], [data-tool="erase"]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            maskEditor?.setErasing(btn.dataset.tool === 'erase');
+            syncPhotoTools();
+        });
+    });
+    el.querySelectorAll('.photo-tool-size').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            brushSizeKey = btn.dataset.size;
+            maskEditor?.setBrushSize(BRUSH_SIZES[brushSizeKey]);
+            regionMenu?.querySelectorAll('.region-menu-size').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.size === brushSizeKey)));
+            syncPhotoTools();
+        });
+    });
+    el.querySelector('[data-tool="undo"]').addEventListener('click', () => maskEditor?.undo());
+    // Its presses are its own: not a stroke, a tap, or the divider.
+    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    return el;
+}
+
+/** On the photo while a result is being selected from (not while a paint waits); gone otherwise. */
+function syncPhotoTools() {
+    const editor = inlineRegionMenu() && !paintWait ? maskEditor : null;
+    if (!editor) {
+        photoTools?.remove();
+        return;
+    }
+    if (!photoTools) {
+        photoTools = buildPhotoTools();
+        // Built off the page: its icons are drawn once it's in.
+        requestAnimationFrame(() => feather.replace({ 'aria-hidden': 'true' }));
+    }
+    if (photoTools.parentElement !== editor.container) editor.container.appendChild(photoTools);
+    const has = editor.hasMask();
+    // Nothing to take away yet: back to brushing.
+    if (!has && editor.erasing) editor.setErasing(false);
+    photoTools.querySelector('[data-tool="brush"]').setAttribute('aria-pressed', String(!editor.erasing));
+    const erase = photoTools.querySelector('[data-tool="erase"]');
+    erase.setAttribute('aria-pressed', String(editor.erasing));
+    erase.disabled = !has;
+    photoTools.querySelector('[data-tool="undo"]').disabled = !editor.strokes.length;
+    photoTools.querySelectorAll('.photo-tool-size').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.size === brushSizeKey)));
+}
+
+/**
+ * Where the menu lives: in the results' composer (the combined composer), or
+ * on its own, floating by the photo or docked as the phone's sheet.
+ */
+function placeRegionMenu() {
+    if (!regionMenu) return;
+    const inline = inlineRegionMenu();
+    regionMenu.classList.toggle('is-inline', inline);
+    const area = refinementInput?.closest('.refinement-area');
+    if (inline && area) {
+        // Under the heading, over the words: what the words will change.
+        if (regionMenu.parentElement !== area) area.insertBefore(regionMenu, area.querySelector('.refinement-base') || refinementInput);
+        regionMenu.setAttribute('aria-label', 'What you selected');
+    } else if (regionMenu.parentElement !== document.body) {
+        document.body.appendChild(regionMenu);
+        regionMenu.setAttribute('aria-label', 'Edit what you painted');
+    }
+}
+
+/** The chip's ✕ (made once, kept across selections). */
+let unpickBtn = null;
+function regionMenuUnpick() {
+    if (!unpickBtn) {
+        unpickBtn = document.createElement('button');
+        unpickBtn.type = 'button';
+        unpickBtn.className = 'region-menu-unpick';
+        unpickBtn.setAttribute('aria-label', 'Clear selection');
+        unpickBtn.title = 'Clear selection';
+        unpickBtn.innerHTML = '<i data-feather="x" aria-hidden="true"></i>';
+        unpickBtn.addEventListener('click', closeResultsEditor);
+        feather.replace({ 'aria-hidden': 'true' });
+    }
+    if (!unpickBtn.querySelector('svg')) {
+        // feather.replace only finds it in the page.
+        queueMicrotask(() => feather.replace({ 'aria-hidden': 'true' }));
+    }
+    return unpickBtn;
+}
+
+/** Leave the result's editor: nothing selected, and the compare view back. */
+function closeResultsEditor() {
+    if (maskScope !== 'results') return;
+    destroyMaskEditor();
+    refinementInput?.focus({ preventScroll: true });
+}
+
+/**
+ * The combined composer: a press on the result (not on the divider, not on a
+ * marker) opens the editor, and the press carries on in it: a tap selects
+ * what's under it, a drag brushes. A press that comes to nothing (a flick
+ * that scrolled the page) closes it again.
+ */
+function startResultsEditorFromPress(e) {
+    const container = e.target.closest('.image-reveal-container');
+    if (!container || container.classList.contains('is-dragging') || e.button > 0) return;
+    if (e.target.closest('.compare-handle, .compare-label, .compare-pick, .piece-marker, .mask-canvas, button, a')) return;
+    if (maskScope === 'results' || isEditBusy() || container.classList.contains('reveal-loading')) return;
+    const img = container.querySelector('.generated-image');
+    const r = img?.getBoundingClientRect();
+    if (!r?.width || !r.height || !img.naturalWidth) return;
+    // On the photo itself, not the bands beside it (through object-fit, as
+    // the editor measures; the photo is centred in its box).
+    const fit = getComputedStyle(img).objectFit;
+    let sx = r.width / img.naturalWidth;
+    let sy = r.height / img.naturalHeight;
+    if (fit === 'contain') sx = sy = Math.min(sx, sy);
+    else if (fit === 'cover') sx = sy = Math.max(sx, sy);
+    const w = img.naturalWidth * sx;
+    const h = img.naturalHeight * sy;
+    const x = (e.clientX - r.left - (r.width - w) / 2) / w;
+    const y = (e.clientY - r.top - (r.height - h) / 2) / h;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return;
+    // Not the browser's own drag of the image, or a text selection.
+    e.preventDefault();
+    if (!startRegionEditor('results')) return;
+    const editor = maskEditor;
+    setResultsRegionUi(true);
+    track('tap_to_edit', { pointer: e.pointerType });
+    editor.continueGesture(e);
+    updateRegionMenu();
+    const done = (end) => {
+        if (end.pointerId !== e.pointerId) return;
+        window.removeEventListener('pointerup', done, true);
+        window.removeEventListener('pointercancel', done, true);
+        // After the editor has handled the end of it.
+        setTimeout(() => {
+            if (maskEditor === editor && !editor.hasMask() && !editor.busy()) destroyMaskEditor();
+        }, 0);
+    };
+    window.addEventListener('pointerup', done, true);
+    window.addEventListener('pointercancel', done, true);
 }
 
 function hideRegionMenu() {
@@ -1007,6 +1257,8 @@ function hideRegionMenu() {
 function resetRegionMenu() {
     if (!regionMenu) return;
     hideRegionMenu();
+    const picked = regionMenu.querySelector('.region-menu-picked');
+    if (picked) { picked.hidden = true; picked.replaceChildren(); }
     regionMenu.querySelector('.region-menu-change')?.classList.add('hidden');
     regionMenu.querySelector('[data-act="change"]')?.setAttribute('aria-expanded', 'false');
     const input = regionMenu.querySelector('.region-menu-input');
@@ -1245,6 +1497,12 @@ async function postPaintOutline(body) {
  */
 function positionRegionMenu() {
     if (!regionMenu || regionMenu.classList.contains('hidden') || !maskEditor) return;
+    if (regionMenu.classList.contains('is-inline')) {
+        regionMenu.classList.remove('is-docked');
+        regionMenu.style.left = '';
+        regionMenu.style.top = '';
+        return;
+    }
     if (isFocusEditor()) {
         regionMenu.classList.add('is-docked');
         regionMenu.style.left = '';
@@ -1302,8 +1560,9 @@ function runRegionChange(text) {
     const scope = maskScope;
     const editor = activeMask(scope);
     const ask = String(text || '').trim();
-    if (!editor?.hasMask()) return;
-    const input = regionMenu?.querySelector('.region-menu-input');
+    if (!editor?.hasMask() || editor.busy()) return;
+    const inline = inlineRegionMenu();
+    const input = inline ? refinementInput : regionMenu?.querySelector('.region-menu-input');
     if (!ask) { input?.focus(); return; }
     const kind = regionInstructionKind(ask);
     // "Remove this" typed into Change it… is a Remove it.
@@ -1311,7 +1570,8 @@ function runRegionChange(text) {
     const usePremium = scope === 'configure'
         ? !!quickEditPremiumToggle?.checked
         : getEffectiveDefaultModelPref() === 'premium';
-    generateDesigns({
+    const versions = designHistory.length;
+    const made = generateDesigns({
         quickEdit: {
             prompt: ask,
             label: usePremium ? 'Quick edit (premium)' : 'Quick edit',
@@ -1322,6 +1582,15 @@ function runRegionChange(text) {
         regionScope: scope,
         regionMode: kind,
     });
+    // The composer's words are in the picture now: asking again would apply them twice.
+    if (inline) {
+        Promise.resolve(made).then(() => {
+            if (designHistory.length > versions && refinementInput?.value.trim() === ask) {
+                refinementInput.value = '';
+                updateRefinementState();
+            }
+        }).catch(() => {});
+    }
 }
 
 /**
@@ -1429,6 +1698,27 @@ function fitResultsPhotoNow(section) {
 
 function initMaskControls() {
     resultsRegionEls().button?.addEventListener('click', toggleResultsRegion);
+    if (COMBINED_COMPOSER && designCarousel) {
+        // No "Edit one thing": the photo is always ready to select from.
+        const { button } = resultsRegionEls();
+        if (button) button.hidden = true;
+        // compare.js leaves the photo alone here: only the handle and the line move the divider.
+        designCarousel.dataset.tapSelect = '';
+        designCarousel.addEventListener('pointerdown', startResultsEditorFromPress);
+        const { hint } = resultsRegionEls();
+        if (hint) hint.textContent = 'Tap or brush over anything to change it. Drag the line to compare.';
+        // Phones don't show that line: the empty box says it.
+        if (refinementInput) {
+            refinementInput.placeholder = 'Describe a change, or tap anything in the photo to change just that…';
+            refinementInput.dataset.defaultPlaceholder = refinementInput.placeholder;
+        }
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape' || e.defaultPrevented || !inlineRegionMenu() || paintWait) return;
+            // Not one meant for a dialog or menu open over the page.
+            if (e.target.closest?.('dialog, [role="dialog"], [role="menu"], .modal')) return;
+            closeResultsEditor();
+        });
+    }
     window.addEventListener('resize', positionRegionMenu);
     // Measured when the view is shown: main's padding differs on the upload
     // landing page, so a measurement taken there is off.
@@ -11351,6 +11641,11 @@ function goBackToPreview() {
 }
 
 function regenerateDesigns() {
+    // The combined composer with something selected: change just that.
+    if (inlineRegionMenu() && hasSelectionIn('results')) {
+        runRegionChange(refinementInput?.value);
+        return;
+    }
     if (!refinementInput?.value.trim() && wholeRoomHeld('results')) return;
     // Typed text is a change to the version on screen. With the box empty,
     // the button is Another take of that version when it can be taken again.
@@ -11374,11 +11669,8 @@ function takeableVersion() {
 
 /** Keep the button's wording in step with the box. */
 function updateRefinementState() {
-    const text = refinementInput?.value || '';
     const label = regenerateBtn?.querySelector('span');
-    if (label) {
-        label.textContent = text.trim() ? 'Apply change' : takeableVersion() ? 'Another take' : 'New version';
-    }
+    if (label) label.textContent = refineButtonLabel();
     syncEditLocks();
 }
 

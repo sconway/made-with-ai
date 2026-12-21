@@ -10678,6 +10678,8 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
         "history history";
     }
     #results-section .results-header-actions { grid-template-columns: 1fr 1fr; align-self: start; }
+    /* Three tools (no Edit one thing in the combined composer): one row. */
+    html.combined-composer #results-section .results-header-actions { grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); }
     #results-section .refinement-area { display: flex; flex-direction: column; }
     #results-section .refinement-textarea { flex: 1 1 auto; height: auto; min-height: 4rem; }
     #results-section .refinement-footer { display: flex; }
@@ -14523,3 +14525,241 @@ html.keyboard-open .region-menu.is-docked:focus-within .region-menu-tools { disp
     padding-bottom: var(--space-2);
   }
 }
+
+/* ── The combined composer ─────────────────────────────────────────────────
+   On a result, a tap on the photo selects what's under it, and the region
+   menu sits in "What would you change?" instead of floating by the photo:
+   the selection as a chip, Remove and Paint beside it, the brush tools at the
+   end. The text box and its button then change just that (main.js
+   placeRegionMenu, syncComposerSelection). ?composer=classic is the old way. */
+html.combined-composer #results-section .region-select-btn { display: none; }
+/* The photo is for selecting and brushing; only the divider's line (its
+   finger-wide strip) compares. A finger on the photo is the editor's from
+   the start (it scrolls the page itself on a flick: src/maskEditor.js). */
+[data-tap-select] .compare-container { cursor: crosshair; touch-action: none; }
+[data-tap-select] .compare-handle { cursor: ew-resize; }
+/* With something selected, the chip says what; how to select is said. */
+html.combined-composer #results-section.has-selection .results-header-hint { visibility: hidden; }
+
+.region-menu.is-inline {
+  position: static;
+  z-index: auto;
+  flex: none;                 /* its own size, in a composer laid out as a column */
+  grid-column: 1 / -1;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  width: auto;
+  min-width: 0;
+  /* Level with the text box: the composer's own padding, where it has none. */
+  margin: 0 var(--space-4) var(--space-2);
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  animation: none;
+}
+/* Typing is how it's changed, in the box below; the header says how to select. */
+.region-menu.is-inline :is(.region-menu-empty, [data-act="change"], .region-menu-change) { display: none !important; }
+.region-menu.is-inline.is-empty :is(.region-menu-picked, .region-menu-actions, .region-menu-paint) { display: none !important; }
+
+/* One row: [Sofa ✕] [Remove] [Paint] ........ [Erase] [Undo], then Paint's
+   colors under it. The brush is the medium one (the sizes are for the
+   classic editor). */
+.region-menu.is-inline .region-menu-sizes,
+.region-menu.is-inline .region-menu-wordy { display: none; }
+.region-menu.is-inline .region-menu-picked { order: 1; }
+.region-menu.is-inline .region-menu-actions { order: 2; }
+.region-menu.is-inline .region-menu-tools { order: 3; }
+.region-menu.is-inline :is(.region-menu-paint, .region-menu-progress) { order: 4; }
+
+/* The selection, as a chip, its ✕ on its end. */
+.region-menu.is-inline .region-menu-picked {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 32px;
+  padding: 0 0 0 var(--space-3);
+  border-radius: var(--radius-full, 999px);
+  background: var(--color-accent-primary-subtle);
+  color: var(--color-accent-primary);
+}
+.region-menu.is-inline .region-menu-picked[hidden] { display: none; }
+.region-menu.is-inline .region-menu-picked-name {
+  overflow: hidden;
+  font-family: inherit;
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-semibold, 600);
+  line-height: 1.2;
+  letter-spacing: normal;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.region-menu-unpick {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin-left: 2px;           /* a little air between the name and its ✕ */
+  padding: 0 4px 0 0;
+  border: 0;
+  border-radius: 0 var(--radius-full, 999px) var(--radius-full, 999px) 0;
+  background: none;
+  color: color-mix(in srgb, var(--color-accent-primary) 70%, transparent);
+  cursor: pointer;
+  transition: color var(--duration-fast, 150ms) ease;
+}
+/* Hover is just the ✕ darkening: no box of its own crowding the name. */
+.region-menu-unpick:hover { color: var(--brand-800, var(--color-text-primary)); }
+.region-menu-unpick svg { width: 14px; height: 14px; }
+
+/* The brush tools are on the photo (.photo-tools); of the row's own tools
+   only ✕ is left, for leaving with nothing selected (the chip has its own). */
+.region-menu.is-inline :is(.region-menu-erase, [data-act="undo"]) { display: none; }
+.region-menu.is-inline .region-menu-tools {
+  flex-wrap: nowrap;
+  gap: 2px;
+  margin: 0 0 0 auto;
+  padding: 0;
+  border: 0;
+}
+.region-menu.is-inline:not(.is-empty) [data-act="clear"] { display: none; }
+.region-menu.is-inline .region-menu-edits { gap: 2px; }
+.region-menu.is-inline :is(.region-menu-erase, .region-menu-tool) { width: 32px; height: 32px; padding: 0; justify-content: center; }
+.region-menu.is-inline .region-menu-erase span { display: none; }
+
+/* Remove and Paint: small outlined pills, not the menu's full-width rows. */
+.region-menu.is-inline .region-menu-actions { flex-direction: row; gap: var(--space-1); }
+.region-menu.is-inline .region-menu-btn,
+.region-menu.is-inline .region-menu-btn.is-primary {
+  width: auto;
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  gap: 6px;
+  border: 1px solid var(--color-border-primary);
+  border-radius: var(--radius-full, 999px);
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+.region-menu.is-inline .region-menu-btn:hover:not(:disabled) { background: var(--color-bg-tertiary); }
+.region-menu.is-inline .region-menu-btn[aria-expanded="true"] {
+  border-color: color-mix(in srgb, var(--color-accent-primary) 40%, transparent);
+  background: var(--color-accent-primary-subtle);
+  color: var(--color-accent-primary);
+}
+.region-menu.is-inline .region-menu-btn svg { width: 14px; height: 14px; }
+.region-menu.is-inline .region-menu-long { display: none; }
+
+
+/* Paint: its own row under the chips, the swatches across the width. */
+.region-menu.is-inline :is(.region-menu-paint, .region-menu-progress) { flex: 1 1 100%; }
+.region-menu.is-inline .region-menu-paint { margin: 0; padding: var(--space-3) 0 var(--space-1); }
+.region-menu.is-inline .region-menu-swatches {
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 6px;
+}
+.region-menu.is-inline .region-menu-swatch { width: 100%; height: auto; aspect-ratio: 1; }
+.region-menu.is-inline .region-menu-progress { margin: 0; }
+
+/* Where the composer has padding of its own (phones, iPad portrait), the menu needs none. */
+@media (max-width: 767px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
+  .region-menu.is-inline { width: 100%; margin: 0; }   /* a row of its own in the phone's wrapping composer */
+}
+@media (min-width: 768px) and (max-width: 1180px) and (orientation: portrait),
+       (min-width: 768px) and (max-width: 1376px) and (pointer: coarse) and (orientation: portrait) {
+  .region-menu.is-inline { grid-area: sel; margin: 0; }
+  /* The chips take the text box's top, beside Premium, so the box keeps its
+     height and the photo doesn't move when something is selected. */
+  #results-section .refinement-area:has(> .region-menu.is-inline:not(.hidden)) {
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-areas: "sel premium" "text button";
+  }
+  #results-section:not(.re-roomy) .refinement-area:has(> .region-menu.is-inline:not(.hidden)) .refinement-textarea {
+    height: calc(5.5rem - 32px - var(--space-2));
+  }
+  #results-section .refinement-area:has(> .region-menu.is-inline:not(.hidden)) .model-pref-row { align-self: center; }
+  #results-section.re-roomy .refinement-area:has(> .region-menu.is-inline:not(.hidden)) {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-areas: "sel sel sel" "text text text" "premium premium button";
+  }
+  #results-section .refinement-area:has(> .region-menu.is-inline:not(.hidden)):has(> .refinement-base:not([hidden])) {
+    grid-template-areas: "sel sel sel" "base text premium" "base text button";
+  }
+  #results-section.re-roomy .refinement-area:has(> .region-menu.is-inline:not(.hidden)):has(> .refinement-base:not([hidden])) {
+    grid-template-areas: "sel sel sel" "base text text" "premium premium button";
+  }
+}
+@media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
+  .region-menu.is-inline { grid-area: sel; }
+  #results-section .refinement-area:has(> .region-menu.is-inline:not(.hidden)) {
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    grid-template-areas: "sel sel" "base base" "text text" "premium button";
+  }
+}
+
+/* The refine button's words sit in its middle, however wide it's stretched. */
+#results-section #regenerate-btn { justify-content: center; text-align: center; }
+
+/* ── The photo's brush tools (combined composer) ──────────────────────────
+   Brush or Erase, the brush's size and Undo, floating at the bottom of the
+   photo while something is being selected (main.js syncPhotoTools). */
+.photo-tools {
+  position: absolute;
+  z-index: 8;                 /* over the selection's canvas (6) and tap markers (7) */
+  left: 50%;
+  bottom: var(--space-3);
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  transform: translateX(-50%);
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-full, 999px);
+  box-shadow: var(--shadow-md);
+  cursor: default;
+  touch-action: manipulation;
+  animation: region-menu-in var(--duration-fast, 150ms) var(--ease-out, ease-out);
+}
+.photo-tools-modes,
+.photo-tools-sizes { display: flex; gap: 2px; }
+.photo-tools-sep {
+  width: 1px;
+  height: 20px;
+  margin: 0 3px;
+  background: var(--color-border-subtle);
+}
+.photo-tool {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-full, 999px);
+  background: none;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+.photo-tool svg { width: 18px; height: 18px; }
+.photo-tool:hover:not(:disabled) { color: var(--color-text-primary); background: var(--color-bg-tertiary); }
+.photo-tool:disabled { opacity: 0.35; cursor: default; }
+.photo-tool[aria-pressed="true"],
+.photo-tool[aria-checked="true"] {
+  color: var(--color-accent-primary);
+  background: var(--color-accent-primary-subtle);
+}
+.photo-tool:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: 1px; }
+.photo-tool-size .region-menu-dot { display: block; border-radius: 50%; background: currentColor; }
+.photo-tool-size[data-size="s"] .region-menu-dot { width: 6px; height: 6px; }
+.photo-tool-size[data-size="m"] .region-menu-dot { width: 10px; height: 10px; }
+.photo-tool-size[data-size="l"] .region-menu-dot { width: 15px; height: 15px; }
+@media (prefers-reduced-motion: reduce) { .photo-tools { animation: none; } }

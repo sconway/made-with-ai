@@ -648,8 +648,11 @@ export class MaskEditor {
             }
             ctx.save();
             ctx.globalCompositeOperation = stroke.erase ? 'destination-out' : 'source-over';
-            ctx.strokeStyle = paint;
-            ctx.fillStyle = paint;
+            // The eraser takes away everything under it: in the see-through
+            // color the selection is drawn in, it only faded it.
+            const ink = stroke.erase ? '#000' : paint;
+            ctx.strokeStyle = ink;
+            ctx.fillStyle = ink;
             ctx.lineWidth = stroke.size * sw;
             ctx.lineCap = 'round';
             ctx.lineJoin = 'round';
@@ -893,6 +896,30 @@ export class MaskEditor {
         const k = this._content;
         const z = this._view.z;
         return stroke.points.every((p) => Math.hypot((p.x - p0.x) * k.width * z, (p.y - p0.y) * k.height * z) < 8);
+    }
+
+    /**
+     * Take over a press that began before the editor was there (the one that
+     * opened it): it carries on here, a tap selecting and a drag brushing.
+     */
+    continueGesture(e) {
+        if (this._locked || !this._content) return;
+        this.canvas.dispatchEvent(new PointerEvent('pointerdown', {
+            bubbles: true,
+            cancelable: true,
+            pointerId: e.pointerId,
+            pointerType: e.pointerType,
+            isPrimary: e.isPrimary,
+            clientX: e.clientX,
+            clientY: e.clientY,
+            screenX: e.screenX,
+            screenY: e.screenY,
+            button: e.button,
+            buttons: e.buttons,
+            width: e.width,
+            height: e.height,
+            pressure: e.pressure,
+        }));
     }
 
     /** Select (or step out from, or let go of) the thing under a tap. */

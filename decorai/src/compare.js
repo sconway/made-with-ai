@@ -45,6 +45,11 @@ function positionFromEvent(container, clientX) {
   return ((clientX - rect.left) / rect.width) * 100;
 }
 
+/** Is the press on the divider: its grip, or the finger-wide strip along its line (.compare-handle::before)? */
+function onDivider(container, e) {
+  return !!e.target.closest('.compare-handle');
+}
+
 /**
  * Upgrade one reveal container into a compare control.
  * Idempotent — safe to call on re-render.
@@ -105,10 +110,15 @@ export function enhanceCompare(container) {
     if (e.target.closest('.compare-label, .compare-pick, .piece-marker')) return;
     if (dragId !== null) return; // a second finger mid-drag
     if (e.button > 0) return;    // not a right click
+    // Where the photo is also where you select and brush ([data-tap-select]
+    // on an ancestor), only the handle or the line moves the divider: any
+    // other press is left alone, for the app.
+    if (container.closest('[data-tap-select]') && !onDivider(container, e)) return;
     dragId = e.pointerId;
     container.classList.add('is-dragging');
     try { container.setPointerCapture?.(e.pointerId); } catch { /* pointer already gone */ }
-    setPosition(container, positionFromEvent(container, e.clientX));
+    // Grabbed by the line or handle: it doesn't jump to the finger, it follows it.
+    if (!container.closest('[data-tap-select]')) setPosition(container, positionFromEvent(container, e.clientX));
     e.preventDefault();
   };
 
@@ -154,7 +164,10 @@ export function enhanceCompare(container) {
   });
 
   // Double-tap/click snaps back to centre
-  container.addEventListener('dblclick', () => setPosition(container, 50));
+  container.addEventListener('dblclick', (e) => {
+    if (container.closest('[data-tap-select]') && !onDivider(container, e)) return;
+    setPosition(container, 50);
+  });
 }
 
 const enhanceHooks = [];

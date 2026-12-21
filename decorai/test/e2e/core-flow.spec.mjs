@@ -1586,6 +1586,16 @@ async function tapPhoto(page, x, y, { touch = false, hold = 0, photo = '#design-
   } else await page.mouse.click(at.x, at.y);
 }
 
+/**
+ * The classic results editor: "Edit one thing" in the header, its menu floating
+ * by the photo (a sheet on phones). ?composer=classic gives it; the default is
+ * the combined composer, where a tap on the photo selects and the refine box
+ * changes what's selected.
+ */
+async function classicComposer(page) {
+  await page.addInitScript(() => localStorage.setItem('decorait:composer', 'classic'));
+}
+
 /** Tap until the outlines have arrived and the tap selects `text` (the selection cleared each try). */
 async function tapToSelect(page, x, y, text, opts) {
   const menu = page.locator('.region-menu');
@@ -1601,6 +1611,7 @@ async function tapToSelect(page, x, y, text, opts) {
 
 test('in Edit one thing, a tap selects the thing under it, a second tap steps out to bigger things, and Remove erases just that', async ({ page }) => {
   test.setTimeout(90_000);
+  await classicComposer(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await signIn(page);
   const seen = await mockBackend(page, { subscribed: true, segments: SEGMENTS });
@@ -1661,6 +1672,7 @@ test('in Edit one thing, a tap selects the thing under it, a second tap steps ou
 
 test('a free change to one thing on a wide photo goes back exactly where it was', async ({ page }) => {
   test.setTimeout(90_000);
+  await classicComposer(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await signIn(page);
   const seen = await mockBackend(page, { subscribed: true, segments: SEGMENTS });
@@ -1723,6 +1735,7 @@ test('a free change to one thing on a wide photo goes back exactly where it was'
 test('on a phone, a finger tap selects too', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
   const page = await context.newPage();
+  await classicComposer(page);
   await signIn(page);
   const seen = await mockBackend(page, { subscribed: true, segments: SEGMENTS });
   await generateOnce(page);
@@ -1782,6 +1795,7 @@ async function touchPinch(page, cx, cy, from, to, steps = 8) {
 test('on a phone, Edit one thing is a full-screen editor: nothing scrolls, a quick stroke paints, two fingers zoom', async ({ browser }) => {
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
   const page = await context.newPage();
+  await classicComposer(page);
   await signIn(page);
   const seen = await mockBackend(page, { subscribed: true, segments: SEGMENTS });
   await generateOnce(page);
@@ -1847,11 +1861,12 @@ test('on a phone, the before/after divider follows a sideways drag even when the
   const box = await frame.boundingBox();
   const position = () => frame.evaluate((el) => el._comparePosition);
   const y = box.y + box.height * 0.4;
-  // A thumb settles a little downward first, then slides right, drifting down.
-  const x0 = box.x + box.width * 0.3;
+  // A thumb on the line (anywhere else on the photo brushes) settles a
+  // little downward first, then slides right, drifting down.
+  const x0 = box.x + box.width * 0.5 + 12;
   await touchPath(page, [[x0, y], [x0 + 3, y + 14], [box.x + box.width * 0.85, y + 70]]);
   expect(await position()).toBeGreaterThan(80);
-  // And back from the handle itself, settling upward first this time.
+  // And back again, settling upward first this time.
   const handle = await frame.locator('.compare-handle').boundingBox();
   const hx = handle.x + handle.width / 2;
   await touchPath(page, [[hx, y], [hx - 3, y - 14], [box.x + box.width * 0.1, y - 60]]);
@@ -1906,7 +1921,7 @@ test('a phone on its side: generating and the results are one screen too, with n
         return { top: Math.round(r.top), bottom: Math.round(r.bottom), h: innerHeight, scrolled: scrollY };
       });
       expect(b, at).toEqual({ top: 0, bottom: b.h, h: b.h, scrolled: 0 });
-      for (const sel of ['#back-to-options-btn', '#save-menu-btn', '#design-carousel .design-card', '#refinement-input', '#regenerate-btn', '.region-select-btn']) {
+      for (const sel of ['#back-to-options-btn', '#save-menu-btn', '#design-carousel .design-card', '#refinement-input', '#regenerate-btn']) {
         const r = await page.locator(`#results-section ${sel}`).first().boundingBox();
         expect(r.y, `${sel} at ${at}`).toBeGreaterThanOrEqual(0);
         expect(r.y + r.height, `${sel} at ${at}`).toBeLessThanOrEqual(b.h + 1);
@@ -2134,6 +2149,7 @@ test('on a phone, Quick edit puts the photo on a full-screen stage that zooms, a
 
 test('Paint color: a tapped wall takes the exact color chosen, previewed first, as a new version made without a model', async ({ page }) => {
   test.setTimeout(90_000);
+  await classicComposer(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await signIn(page);
   // The wall's outline runs over a door in it, as the model's does.
@@ -2227,6 +2243,7 @@ test('Paint color: a tapped wall takes the exact color chosen, previewed first, 
 
 test('Paint color: with the edges fitted by the image model, the whole wall is painted, around what stands in front of it', async ({ page }) => {
   test.setTimeout(90_000);
+  await classicComposer(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await signIn(page);
   // The tap's outline misses the right part of the wall.
@@ -2347,6 +2364,7 @@ function greenTopHalf(body) {
 
 test('Paint clicked right after the selection changes waits for the exact edges, not the rough outline', async ({ page }) => {
   test.setTimeout(90_000);
+  await classicComposer(page);
   let release;
   const answered = new Promise((r) => { release = r; });
   // The floor, repainted in the key color (the second fit).
@@ -2379,6 +2397,7 @@ test('Paint clicked right after the selection changes waits for the exact edges,
 
 test('once the edges are fitted, the highlight is the fitted outline: what is shown selected is what gets painted', async ({ page }) => {
   test.setTimeout(90_000);
+  await classicComposer(page);
   const { menu } = await openPaintOnWall(page, { paintOutline: greenTopHalf });
   await expect(menu.locator('.region-menu-paint-note')).toHaveText('Edges fitted exactly.');
   // Paint color… closed: the highlight, not the color preview.
@@ -2404,6 +2423,7 @@ test('once the edges are fitted, the highlight is the fitted outline: what is sh
 
 test('when the exact edges can\'t be fitted, Paint says so and paints the rough outline only when asked again', async ({ page }) => {
   test.setTimeout(90_000);
+  await classicComposer(page);
   let fail;
   const failed = new Promise((r) => { fail = r; });
   const { seen, menu, thumbs } = await openPaintOnWall(page, { paintOutline: async () => { await failed; return 502; } });
@@ -2425,6 +2445,7 @@ test('when the exact edges can\'t be fitted, Paint says so and paints the rough 
 
 test('while a paint waits for its edges, nothing else can change the picture or the color, and Cancel gives it all back', async ({ page }) => {
   test.setTimeout(90_000);
+  await classicComposer(page);
   let release;
   const answered = new Promise((r) => { release = r; });
   const { seen, menu, thumbs } = await openPaintOnWall(page, { paintOutline: async (body) => { await answered; return greenTopHalf(body); } });
@@ -2478,6 +2499,7 @@ test('while a paint waits for its edges, nothing else can change the picture or 
 });
 
 test('Done while a paint waits drops it: no version turns up later', async ({ page }) => {
+  await classicComposer(page);
   let release;
   const answered = new Promise((r) => { release = r; });
   const { seen, menu, thumbs } = await openPaintOnWall(page, { paintOutline: async (body) => { await answered; return greenTopHalf(body); } });
@@ -2494,6 +2516,7 @@ test('Done while a paint waits drops it: no version turns up later', async ({ pa
 });
 
 test('with something selected, Light and Another take say to clear it first; words in the box still change the room', async ({ page }) => {
+  await classicComposer(page);
   const { seen, menu, thumbs } = await openPaintOnWall(page, { paintOutline: async (body) => greenTopHalf(body) });
   const light = page.locator('#results-light-btn');
   const take = page.locator('#regenerate-btn');
@@ -2695,6 +2718,7 @@ test('Light: the version on screen in another light, one tap to a version that k
 });
 
 test('without outlines, a tap in Edit one thing still paints a dab', async ({ page }) => {
+  await classicComposer(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await signIn(page);
   const seen = await mockBackend(page, { subscribed: true, segments: 503 });
@@ -2716,6 +2740,7 @@ test('without outlines, a tap in Edit one thing still paints a dab', async ({ pa
 
 test('a tap made while the outlines are on their way waits for them and selects the wall', async ({ page }) => {
   test.setTimeout(60_000);
+  await classicComposer(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await signIn(page);
   const seen = await mockBackend(page, { subscribed: true, segments: SEGMENTS, segmentDelay: 1500 });
@@ -2750,6 +2775,7 @@ test('a tap made while the outlines are on their way waits for them and selects 
 });
 
 test('a tap on nothing outlined selects nothing, paints nothing, and says to brush over it', async ({ page }) => {
+  await classicComposer(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await signIn(page);
   const seen = await mockBackend(page, { subscribed: true, segments: SEGMENTS });
@@ -4051,11 +4077,13 @@ test('on every iPad the results fit one screen, with room below, and the frame h
     // No bands above or below the photo (4:3 here): it's never shorter than its frame.
     expect(at.photo.height, `${name}: no bands above and below`).toBeLessThanOrEqual(at.photo.width * 0.75 + 4);
 
-    // Selecting swaps the name for what to tap; the photo stays put.
-    await page.locator('#results-section .region-select-btn').tap();
+    // A tap on the photo starts selecting, in the refine box; the photo stays put.
+    await tapPhoto(page, 0.25, 0.3, { touch: true }); // not on the divider's handle, in the middle
+    await expect(page.locator('#results-section .refinement-area .region-menu')).toBeVisible();
     await expect(page.locator('#results-section .results-header-hint')).toBeVisible();
     expect((await look()).photo, `${name}: the photo stays put while selecting`).toEqual(at.photo);
-    await page.locator('#results-section .region-select-btn').tap();
+    await page.locator('.region-menu').getByRole('button', { name: 'Clear selection' }).tap();
+    await expect(page.locator('#results-section .refinement-area .region-menu')).toBeHidden();
     await thumbs.first().tap();
     await expect.poll(async () => (await look()).photo, `${name}: and on the original`).toEqual(at.photo);
     await context.close();
@@ -4597,4 +4625,189 @@ test('the design sheet: a one-page PDF of the version on screen, with the shoppi
   if (process.env.SHOT_DIR) (await import('node:fs')).copyFileSync(path, `${process.env.SHOT_DIR}/sheet.pdf`);
   await expect(button).not.toHaveAttribute('aria-busy', 'true');
   await context.close();
+});
+
+// ── The combined composer ────────────────────────────────────────────────────
+// On a result a tap on the photo selects what's under it, and "What would you
+// change?" changes just that; with nothing selected it changes the whole room.
+
+/** A result that's made again for each change (v=1, 2, …), so the versions can be counted. */
+async function composerResults(page, backend = {}) {
+  const seen = await mockBackend(page, { subscribed: true, segments: SEGMENTS, ...backend });
+  let v = 0;
+  await page.route(/\/replicate\/poll/, (route) => route.fulfill({ json: { id: 'pred_test_1', status: 'succeeded', output: [`${RESULT_URL}?v=${++v}`], savedDesignId: null } }));
+  await page.route(/replicate\.delivery\/test\/result\.png\?v=/, (route) => route.fulfill({ status: 200, contentType: 'image/png', headers: { 'access-control-allow-origin': '*' }, body: resultPng() }));
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  await page.locator('#generate-btn').click();
+  const thumbs = page.locator('#design-history-strip .design-history-thumb');
+  await expect(thumbs).toHaveCount(2, { timeout: 30_000 });
+  return { seen, thumbs };
+}
+
+test('the composer: a tap on the photo selects, the refine box changes just that, and ✕ is back to comparing', async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await signIn(page);
+  const { seen, thumbs } = await composerResults(page);
+  const area = page.locator('#results-section .refinement-area');
+  const input = page.locator('#refinement-input');
+  const button = page.locator('#regenerate-btn');
+  // No "Edit one thing": the photo is ready as it is, and says so.
+  await expect(page.locator('#results-section .region-select-btn')).toBeHidden();
+  await expect(page.locator('.results-header-hint')).toHaveText('Tap or brush over anything to change it. Drag the line to compare.');
+  await expect(input).toHaveAttribute('placeholder', /tap anything in the photo/);
+  expect(seen.segmentRequests, 'nothing is outlined until the photo is tapped').toHaveLength(0);
+
+  // The line compares: dragged, the divider follows, and nothing is selected.
+  const card = page.locator('#design-carousel .image-reveal-container').first();
+  const handle = page.locator('.compare-handle').first();
+  const box = await card.boundingBox();
+  await page.mouse.move(box.x + box.width * 0.5 + 10, box.y + box.height * 0.2); // beside the 2px line, in its strip
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.2, { steps: 5 });
+  await page.mouse.up();
+  await expect(handle).toHaveAttribute('aria-valuenow', '30');
+  await expect(card).not.toHaveClass(/masking/);
+  expect(seen.segmentRequests).toHaveLength(0);
+  // Anywhere else, a drag brushes: what's brushed is selected, and the divider stays where it was.
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.35, { steps: 8 });
+  await page.mouse.up();
+  await expect(button).toHaveText('Apply');
+  await expect(card).toHaveClass(/masking/);
+  await expect(handle).toHaveAttribute('aria-valuenow', '30');
+  // The brush tools float on the photo: Brush, Erase, the sizes, Undo.
+  const tools = card.getByRole('toolbar', { name: 'Brush tools' });
+  await expect(tools).toBeVisible();
+  await expect(tools.getByRole('button', { name: 'Brush' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.region-menu [data-act="erase"]')).toBeHidden();
+  // Erase takes the stroke away completely where it goes, not just fainter.
+  const alphaAt = (fx, fy) => page.locator('.mask-canvas').evaluate((c, [fx, fy]) => c.getContext('2d').getImageData(Math.round(c.width * fx), Math.round(c.height * fy), 1, 1).data[3], [fx, fy]);
+  const brushedAt = [0.7, 0.32];
+  expect(await alphaAt(...brushedAt)).toBeGreaterThan(0);
+  await tools.getByRole('button', { name: 'Erase' }).click();
+  await expect(tools.getByRole('button', { name: 'Erase' })).toHaveAttribute('aria-pressed', 'true');
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.35, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(() => alphaAt(...brushedAt)).toBe(0);
+  // Undo brings it back.
+  await tools.getByRole('button', { name: 'Undo' }).click();
+  await expect.poll(() => alphaAt(...brushedAt)).toBeGreaterThan(0);
+  await page.locator('.region-menu').getByRole('button', { name: 'Clear selection' }).click();
+  await expect(card).not.toHaveClass(/masking/);
+  await expect(tools).toHaveCount(0);
+
+  // A tap selects, and the selection is in the refine box: a chip, Remove, Paint.
+  await tapToSelect(page, 0.25, 0.8, 'Selected: Sofa');
+  const menu = area.locator('.region-menu');
+  await expect(menu).toBeVisible();
+  await expect(menu).toHaveClass(/is-inline/);
+  await expect(menu.getByRole('button', { name: 'Remove' })).toBeVisible();
+  await expect(menu.getByRole('button', { name: 'Paint' })).toBeVisible();
+  await expect(menu.locator('[data-act="change"]')).toBeHidden();
+  await expect(input).toHaveAttribute('placeholder', /How should the sofa change\?/);
+  await expect(button).toHaveText('Apply');
+  // Empty, the button asks for the words rather than changing anything.
+  await button.click();
+  await expect(input).toBeFocused();
+  expect(seen.predictions).toHaveLength(1);
+
+  // The words change just the sofa (the marked photo), and are cleared once they're in it.
+  await input.fill('make it green velvet');
+  await button.click();
+  await expect(thumbs).toHaveCount(3, { timeout: 30_000 });
+  const sent = seen.predictions[seen.predictions.length - 1];
+  expect(sent.input.prompt).toMatch(/magenta highlight/);
+  expect(sent.input.prompt).toContain('Instruction: make it green velvet.');
+  await expect(input).toHaveValue('');
+  // The new version is on screen: nothing selected, the compare view back.
+  await expect(menu).toBeHidden();
+  await expect(button).toHaveText('New version');
+  await expect(card).not.toHaveClass(/masking/);
+
+  // With nothing selected, the words are for the whole room.
+  await input.fill('make the room blue');
+  await button.click();
+  await expect(thumbs).toHaveCount(4, { timeout: 30_000 });
+  expect(seen.predictions[seen.predictions.length - 1].input.prompt).toMatch(/^make the room blue\./);
+
+  // ✕ on the chip lets go: the compare view, and the box asks about the room again.
+  await tapToSelect(page, 0.25, 0.8, 'Selected: Sofa');
+  await menu.getByRole('button', { name: 'Clear selection' }).click();
+  await expect(menu).toBeHidden();
+  await expect(card).not.toHaveClass(/masking/);
+  await expect(input).toHaveAttribute('placeholder', /tap anything in the photo/);
+  // So does Escape.
+  await tapToSelect(page, 0.25, 0.8, 'Selected: Sofa');
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeHidden();
+
+  // Remove, from the chip's row.
+  await tapToSelect(page, 0.25, 0.8, 'Selected: Sofa');
+  await menu.getByRole('button', { name: 'Remove' }).click();
+  await expect(thumbs).toHaveCount(5, { timeout: 30_000 });
+  await expect(menu).toBeHidden();
+  expect(seen.clientErrors).toEqual([]);
+});
+
+test('the composer on a phone: a finger tap selects in place, no full-screen editor, and nothing scrolls', async ({ browser }) => {
+  test.setTimeout(90_000);
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
+  const page = await context.newPage();
+  await signIn(page);
+  const { seen } = await composerResults(page);
+  const photo = await page.locator('#design-carousel .generated-image').first().boundingBox();
+  await tapToSelect(page, 0.25, 0.8, 'Selected: Sofa', { touch: true });
+  const menu = page.locator('#results-section .refinement-area .region-menu');
+  await expect(menu).toBeVisible();
+  await expect(page.locator('html')).not.toHaveClass(/editor-focus/);
+  await expect(page.locator('.focus-bar')).toHaveCount(0);
+  await expect(page.locator('#regenerate-btn')).toHaveText('Apply');
+  // A finger dragged over the photo (not the line) brushes too.
+  await menu.getByRole('button', { name: 'Clear selection' }).tap();
+  await expect(menu).toBeHidden();
+  const at = await page.locator('#design-carousel .generated-image').first().boundingBox();
+  await touchDrag(page, [at.x + at.width * 0.15, at.y + at.height * 0.3], [at.x + at.width * 0.35, at.y + at.height * 0.4], { steps: 10, ms: 16 });
+  await expect(page.locator('#regenerate-btn')).toHaveText('Apply');
+  await expect(page.locator('.compare-handle').first()).toHaveAttribute('aria-valuenow', '50');
+  await menu.getByRole('button', { name: 'Clear selection' }).tap();
+  await tapToSelect(page, 0.25, 0.8, 'Selected: Sofa', { touch: true });
+  // Everything still fits the screen, the chip's row included.
+  const fits = await page.evaluate(() => {
+    window.scrollTo(0, 99999);
+    const els = [...document.querySelectorAll('#results-section .refinement-area .region-menu button')].filter((b) => b.offsetParent);
+    return { scrolled: scrollY, out: els.filter((b) => b.getBoundingClientRect().right > innerWidth || b.getBoundingClientRect().bottom > innerHeight).length };
+  });
+  expect(fits).toEqual({ scrolled: 0, out: 0 });
+  // Paint opens under the chips; the photo is no smaller than it has to be.
+  await menu.getByRole('button', { name: 'Paint' }).tap();
+  await expect(menu.locator('.region-menu-paint')).toBeVisible();
+  const swatches = await menu.locator('.region-menu-swatch').evaluateAll((s) => s.map((b) => b.getBoundingClientRect().right));
+  expect(Math.max(...swatches)).toBeLessThanOrEqual(390);
+  await menu.getByRole('button', { name: 'Clear selection' }).tap();
+  await expect(menu).toBeHidden();
+  expect((await page.locator('#design-carousel .generated-image').first().boundingBox()).height).toBeCloseTo(photo.height, 0);
+  expect(seen.clientErrors).toEqual([]);
+  await context.close();
+});
+
+test('?composer=classic brings back Edit one thing, and ?composer=combined the composer', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await signIn(page);
+  await mockBackend(page, { subscribed: true, segments: SEGMENTS });
+  await page.goto('/?composer=classic');
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  await page.locator('#generate-btn').click();
+  await expect(page.locator('#design-carousel .generated-image').first()).toHaveAttribute('src', RESULT_URL, { timeout: 30_000 });
+  await expect(page.locator('.results-header .region-select-btn')).toBeVisible();
+  // A tap on the photo only compares here.
+  await tapPhoto(page, 0.25, 0.8);
+  await expect(page.locator('.region-menu')).toHaveCount(0);
+  await page.goto('/?composer=combined');
+  await expect(page.locator('html')).toHaveClass(/combined-composer/);
 });
