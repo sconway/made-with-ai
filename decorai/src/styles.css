@@ -10318,24 +10318,7 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
      painting, as a label over the top of the image — not a row of its own,
      which shrank the image every time painting was switched on. Touches go
      through it to the canvas. */
-  #results-section .results-header-hint {
-    grid-area: image;
-    align-self: start;
-    justify-self: center;
-    position: relative;
-    z-index: 7;                 /* above the paint canvas (6) */
-    display: none;
-    max-width: calc(100% - 2 * var(--space-4));
-    margin: calc(var(--space-2) + var(--space-3)) 0 0;   /* the image's own top margin, plus a gap */
-    padding: var(--space-1) var(--space-3);
-    border-radius: var(--radius-pill);
-    background: color-mix(in srgb, var(--color-text-primary) 80%, transparent);
-    color: var(--color-text-inverse);
-    font-size: var(--text-xs);
-    text-align: center;
-    pointer-events: none;
-  }
-  #results-section.is-region-editing .results-header-hint { display: block; }
+  #results-section .results-header-hint { display: none; }
 
   /* The image takes every pixel that's left and shows the whole photo. */
   #results-section .results-display { grid-area: image; min-height: 0; margin-top: var(--space-2); }
@@ -10385,9 +10368,11 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
     font-size: var(--text-sm);
   }
   #results-section .feng-shui-action-btn,
-  #results-section .light-action-btn { width: 40px; padding: 0; }
+  #results-section .light-action-btn,
+  #results-section .rearrange-action-btn { width: 40px; padding: 0; }
   #results-section .feng-shui-action-btn span,
-  #results-section .light-action-btn span { display: none; }
+  #results-section .light-action-btn span,
+  #results-section .rearrange-action-btn span { display: none; }
   /* "Edit one thing" reads "Edit", leaving the versions room for three or
      four thumbnails. (The full name stays for screen readers.) */
   #results-section .region-select-btn span { font-size: 0; }
@@ -10542,17 +10527,6 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   /* Only while selecting, when it says what to tap: it takes the name's
      place in the bar, so it never adds a line or moves the photo. */
   #results-section .results-header-hint { display: none; }
-  #results-section.is-region-editing .results-title { visibility: hidden; }
-  #results-section.is-region-editing .results-header-hint {
-    display: block;
-    grid-area: bar;
-    align-self: center;
-    justify-self: start;
-    max-width: calc(100% - 20rem);
-    margin: 0 0 0 calc(var(--results-bar-btn) + var(--space-4));
-    font-size: var(--text-base);
-    line-height: 1.25;
-  }
 
   /* The photo. (No padding: an iPad mini is exactly 768px wide, where the
      phone rules above still give this some.) */
@@ -10695,7 +10669,6 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
       grid-template-areas: "bar" "image" "history" "tools" "composer";
     }
     /* Two lines at most, so the longest tip still fits the bar. */
-    #results-section.is-region-editing .results-header-hint { font-size: var(--text-sm); }
     /* Short on height: the text box on the left, Premium and the button beside it. */
     #results-section .refinement-area {
       display: grid;
@@ -13147,6 +13120,7 @@ img.img-pending {
   #results-section #back-to-options-btn,
   #results-section .feng-shui-action-btn,
   #results-section .light-action-btn,
+  #results-section .rearrange-action-btn,
   #results-section .shop-look-btn,
   #results-section #share-design-btn {
     min-width: var(--tap-target-min);
@@ -13724,15 +13698,14 @@ header,
   #results-section .results-title h2 { flex: 0 0 100%; margin-bottom: var(--space-2); }
   /* Not room for both: what went wrong comes before the tip, and what to tap
      while selecting comes before either. */
-  #results-section:not(.is-region-editing) .results-title:has(.save-status[data-state="failed"]) + .results-header-hint { display: none; }
-  #results-section.is-region-editing .save-status { display: none; }
+  #results-section .results-title:has(.save-status[data-state="failed"]) + .results-header-hint { display: none; }
   /* Back, Share and Save on one row of the side panel. */
   #results-section #back-to-options-btn,
   #results-section #save-menu-btn { padding-inline: var(--space-4); }
 }
 /* Narrower: the note alone, so the header stays two lines. */
 @media (min-width: 1181px) and (max-width: 1279px) and (pointer: fine) {
-  #results-section:not(.is-region-editing) .results-title:has(.save-status:not([hidden])) + .results-header-hint { display: none; }
+  #results-section .results-title:has(.save-status:not([hidden])) + .results-header-hint { display: none; }
 }
 
 .room-title,
@@ -14081,7 +14054,7 @@ header,
     row-gap: 0;
   }
   html.editor-focus #results-section.is-region-editing :is(
-    .design-history, .results-title, .results-header-hint, .results-header-actions,
+    .design-history, .results-title, .results-header-hint, .results-live-hint, .results-header-actions,
     .refinement-area, .results-actions, .shop-look, .shop-look-backdrop,
     .results-upscale-btn, .structure-flag, .piece-markers
   ) { display: none !important; }
@@ -14435,6 +14408,7 @@ header,
   #results-section .results-header-actions > .secondary-btn > svg { width: 20px; height: 20px; margin: 0; }
   #results-section .feng-shui-btn-text,
   #results-section .light-action-btn span,
+  #results-section .rearrange-action-btn span,
   #results-section .shop-look-btn span { display: none; }
   #results-section .region-select-btn span { font-size: 0; }
   #results-section .region-select-btn span::after { content: 'Edit'; font-size: var(--text-sm); }
@@ -14533,23 +14507,72 @@ html.keyboard-open .region-menu.is-docked:focus-within .region-menu-tools { disp
    end. The text box and its button then change just that (main.js
    placeRegionMenu, syncComposerSelection). ?composer=classic is the old way. */
 html.combined-composer #results-section .region-select-btn { display: none; }
+
+/* What to tap, or what's being waited for, while selecting: a label over the
+   top of the photo, so it takes no room and nothing moves for it. Presses go
+   through it. */
+#results-section .results-display { position: relative; }
+.results-live-hint { display: none; }
+#results-section.is-region-editing .results-live-hint:not(:empty) {
+  position: absolute;
+  z-index: 7;                 /* above the paint canvas (6) */
+  top: var(--space-3);
+  left: 50%;
+  display: block;
+  width: max-content;
+  max-width: min(calc(100% - 2 * var(--space-4)), 34rem);
+  margin: 0;
+  padding: 6px var(--space-3);
+  transform: translateX(-50%);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--color-text-primary) 80%, transparent);
+  color: var(--color-text-inverse);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  text-align: center;
+  pointer-events: none;
+  /* A tap that selects at once doesn't flash it. */
+  animation: live-hint-in 150ms 200ms var(--ease-out) backwards;
+}
+@keyframes live-hint-in { from { opacity: 0; } }
 /* The photo is for selecting and brushing; only the divider's line (its
    finger-wide strip) compares. A finger on the photo is the editor's from
    the start (it scrolls the page itself on a flick: src/maskEditor.js). */
 [data-tap-select] .compare-container { cursor: crosshair; touch-action: none; }
 [data-tap-select] .compare-handle { cursor: ew-resize; }
 /* With something selected, the chip says what; how to select is said. */
-html.combined-composer #results-section.has-selection .results-header-hint { visibility: hidden; }
+html.combined-composer #results-section:is(.has-selection, .is-region-editing) .results-header-hint { visibility: hidden; }
+html.combined-composer #results-section.has-selection .results-live-hint { display: none; }
+/* On desktop the text box lights up while something's selected: this is where
+   to say what should change. It has the cursor too (main.js
+   focusComposerWhenPicked); this stays when the cursor goes elsewhere, and
+   gives way while a paint color is being chosen. */
+@media (min-width: 768px) and (hover: hover) and (pointer: fine) {
+  html.combined-composer #results-section.has-selection .refinement-area:not(:has(.region-menu-paint:not(.hidden))) .refinement-textarea:enabled {
+    border-color: var(--brand-500);
+    box-shadow: inset 0 0 0 1px var(--brand-500), 0 0 0 4px var(--brand-100);
+    animation: composer-ready 700ms var(--ease-out) 1;
+  }
+  html.combined-composer #results-section.has-selection .refinement-textarea::placeholder { color: var(--text-secondary); }
+}
+@keyframes composer-ready {
+  from { box-shadow: inset 0 0 0 1px var(--brand-500), 0 0 0 0 var(--brand-500); }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.combined-composer #results-section.has-selection .refinement-area .refinement-textarea:enabled { animation: none !important; }
+}
 
 .region-menu.is-inline {
   position: static;
   z-index: auto;
   flex: none;                 /* its own size, in a composer laid out as a column */
   grid-column: 1 / -1;
-  flex-direction: row;
-  flex-wrap: wrap;
+  /* The chips are always one row, a long name cut short: a second row would
+     push the page down. */
+  display: grid;
+  grid-template-columns: minmax(0, max-content) auto minmax(0, 1fr);
   align-items: center;
-  gap: var(--space-2);
+  gap: 0 var(--space-2);
   width: auto;
   min-width: 0;
   /* Level with the text box: the composer's own padding, where it has none. */
@@ -14570,10 +14593,11 @@ html.combined-composer #results-section.has-selection .results-header-hint { vis
    classic editor). */
 .region-menu.is-inline .region-menu-sizes,
 .region-menu.is-inline .region-menu-wordy { display: none; }
-.region-menu.is-inline .region-menu-picked { order: 1; }
-.region-menu.is-inline .region-menu-actions { order: 2; }
-.region-menu.is-inline .region-menu-tools { order: 3; }
-.region-menu.is-inline :is(.region-menu-paint, .region-menu-progress) { order: 4; }
+.region-menu.is-inline.hidden { display: none; }
+.region-menu.is-inline .region-menu-picked { grid-area: 1 / 1; }
+.region-menu.is-inline .region-menu-actions { grid-area: 1 / 2; }
+.region-menu.is-inline .region-menu-tools { grid-area: 1 / 3; }
+.region-menu.is-inline :is(.region-menu-paint, .region-menu-progress) { grid-column: 1 / -1; }
 
 /* The selection, as a chip, its ✕ on its end. */
 .region-menu.is-inline .region-menu-picked {
@@ -14659,7 +14683,6 @@ html.combined-composer #results-section.has-selection .results-header-hint { vis
 
 
 /* Paint: its own row under the chips, the swatches across the width. */
-.region-menu.is-inline :is(.region-menu-paint, .region-menu-progress) { flex: 1 1 100%; }
 .region-menu.is-inline .region-menu-paint { margin: 0; padding: var(--space-3) 0 var(--space-1); }
 .region-menu.is-inline .region-menu-swatches {
   grid-template-columns: repeat(12, minmax(0, 1fr));
@@ -14668,6 +14691,40 @@ html.combined-composer #results-section.has-selection .results-header-hint { vis
 .region-menu.is-inline .region-menu-swatch { width: 100%; height: auto; aspect-ratio: 1; }
 .region-menu.is-inline .region-menu-progress { margin: 0; }
 
+/* Desktop: the chips take the heading's place, at its height, and the empty
+   box is two lines whatever it asks, so selecting moves nothing. */
+@media (min-width: 1181px) and (pointer: fine), (min-width: 1377px) {
+  #results-section .refinement-header { height: 48px; }
+  .region-menu.is-inline { margin: 0 var(--space-4); padding: var(--space-2) 0; }
+  #results-section .refinement-area:has(> .region-menu.is-inline:not(.hidden, .is-empty)) .refinement-header {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  /* Nothing selected yet: the heading stays, with ✕ at its end. */
+  #results-section .refinement-area { position: relative; }
+  .region-menu.is-inline.is-empty { position: absolute; top: 0; right: 0; display: block; }
+  #results-section .refinement-textarea { min-height: calc(2lh + 2 * var(--space-4) + 2px); }
+}
+
+/* A mouse's Premium switch is shorter than the chips it's level with once
+   something's selected: the 2px and 6px that makes are taken out here. */
+@media (min-width: 768px) and (max-width: 1180px) and (orientation: portrait) and (pointer: fine) {
+  html.combined-composer #results-section:not(.re-roomy) .refinement-area:not(:has(> .region-menu.is-inline:not(.hidden))) .model-pref-row { position: relative; top: 6px; }
+  html.combined-composer #results-section:not(.re-roomy) .refinement-area:has(> .region-menu.is-inline:not(.hidden)) { row-gap: 6px; }
+}
+
+/* Phones: with nothing selected the text box has the chips' row too (32px and
+   the gap), so the photo keeps its size when they come. */
+@media (max-width: 767px) {
+  html.combined-composer #results-section .refinement-area:not(:has(> .region-menu.is-inline:not(.hidden))) .refinement-textarea { height: calc(4.25rem + 32px + var(--space-2)); }
+  /* As wide for "Apply" as for "Another take". */
+  html.combined-composer #results-section #regenerate-btn { min-width: 11.25rem; }
+}
+
 /* Where the composer has padding of its own (phones, iPad portrait), the menu needs none. */
 @media (max-width: 767px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
   .region-menu.is-inline { width: 100%; margin: 0; }   /* a row of its own in the phone's wrapping composer */
@@ -14675,6 +14732,8 @@ html.combined-composer #results-section.has-selection .results-header-hint { vis
 @media (min-width: 768px) and (max-width: 1180px) and (orientation: portrait),
        (min-width: 768px) and (max-width: 1376px) and (pointer: coarse) and (orientation: portrait) {
   .region-menu.is-inline { grid-area: sel; margin: 0; }
+  /* As wide for "Apply" as for "Another take". */
+  html.combined-composer #results-section #regenerate-btn { min-width: 11rem; }
   /* The chips take the text box's top, beside Premium, so the box keeps its
      height and the photo doesn't move when something is selected. */
   #results-section .refinement-area:has(> .region-menu.is-inline:not(.hidden)) {
@@ -14763,3 +14822,94 @@ html.combined-composer #results-section.has-selection .results-header-hint { vis
 .photo-tool-size[data-size="m"] .region-menu-dot { width: 10px; height: 10px; }
 .photo-tool-size[data-size="l"] .region-menu-dot { width: 15px; height: 15px; }
 @media (prefers-reduced-motion: reduce) { .photo-tools { animation: none; } }
+
+/* ── Rearrange (src/rearrange.js) ─────────────────────────────────────────
+   The furniture dragged on the photo, its tools floating like the brush's. */
+.rearrange-action-btn[hidden] { display: none !important; }
+.rearrange-action-btn[aria-pressed="true"] {
+  color: var(--color-accent-primary);
+  border-color: var(--color-accent-primary);
+  background: var(--color-accent-primary-subtle);
+}
+.rearrange-canvas {
+  position: absolute;
+  inset: 0;
+  z-index: 7;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+}
+.rearrange-canvas:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: -2px; }
+.rearranging .compare-handle,
+.rearranging .compare-label,
+.rearranging .image-overlay,
+.rearranging .piece-marker,
+#results-section.is-rearranging .results-upscale-btn,
+#results-section.is-rearranging .structure-flag,
+#results-section.is-rearranging .results-header-hint { visibility: hidden; }
+.rearrange-tools {
+  position: absolute;
+  z-index: 9;
+  left: 50%;
+  bottom: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: calc(100% - 2 * var(--space-2));
+  transform: translateX(-50%);
+}
+.rearrange-tools .photo-tools { position: static; transform: none; animation: none; }
+.rearrange-turn[hidden] { display: none; }
+.rearrange-angle {
+  min-width: 48px;
+  align-self: center;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+.photo-tool.photo-tool-text {
+  width: auto;
+  gap: 6px;
+  padding: 0 var(--space-3);
+  font-size: var(--text-sm);
+  font-weight: var(--font-medium, 500);
+  white-space: nowrap;
+}
+.photo-tool.photo-tool-text svg { width: 16px; height: 16px; }
+.photo-tool.photo-tool-primary { gap: 0; color: #fff; background: var(--color-accent-primary); }
+.photo-tool.photo-tool-primary:hover:not(:disabled) { color: #fff; background: var(--brand-700, var(--color-accent-primary)); }
+.photo-tool.photo-tool-primary:disabled { opacity: 0.45; }
+.rearrange-cost { white-space: pre; }
+.rearrange-status {
+  position: absolute;
+  z-index: 9;
+  top: var(--space-3);
+  left: 50%;
+  width: max-content;
+  max-width: calc(100% - 2 * var(--space-3));
+  padding: 6px 12px;
+  transform: translateX(-50%);
+  border-radius: var(--radius-lg, 12px);
+  background: rgba(20, 18, 15, 0.82);
+  color: #fff;
+  font-size: var(--text-sm);
+  text-align: center;
+  pointer-events: none;
+}
+.rearrange-status.is-busy::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: 8px;
+  vertical-align: -1px;
+  border: 2px solid rgba(255, 255, 255, 0.35);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: rearrange-spin 0.8s linear infinite;
+}
+@keyframes rearrange-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .rearrange-status.is-busy::before { animation: none; } }
+@media (pointer: coarse) { .rearrange-tools .photo-tool { height: 44px; min-width: 44px; } }
+@media (max-width: 420px) { .rearrange-cost { display: none; } }

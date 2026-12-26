@@ -103,6 +103,36 @@ a whole-image edit told that only the light changes and, for the lamp-lit
 ones, to light the fixtures already there rather than add new ones. It's kept
 to the room and checked like any typed change.
 
+**Rearrange** (`src/rearrange.js`, `src/arrangeMask.js`, `lib/rearrange.js`):
+drag the furniture on the version on screen, and rotate it.
+Pieces shrink as they go further back and pass behind what's nearer. The rest
+of the room stays the photo's own pixels:
+
+1. The outlines from tap to select, plus a third set (`arrange`), say what the
+   pieces are. Pillows go with their sofa and a vase with its table. Tall
+   cabinets count as built in.
+2. When a piece is moved, `POST /api/rearrange/clear` has the premium image
+   model clear its old place in the background. That takes no token, so it's
+   only for accounts that could pay for the Apply, at most
+   `REARRANGE_CLEARS_PER_DAY` (default 30) each.
+3. One photo shows one side of a piece, so the first Rotate makes a 3D copy of
+   it (`POST /api/rearrange/model`, about a minute): the image model fills in
+   what the photo hides, then TRELLIS on Replicate builds it
+   (`lib/pieceModel.js`). `src/pieceModel.js` finds how the piece faces in the
+   photo and draws the copy there, turned by a ring at its foot. No token
+   either; at most `REARRANGE_MODELS_PER_DAY` (default 20) per account. Copies
+   are kept until the page closes, for the versions made from them too.
+4. Apply (`POST /api/rearrange/apply`, up to 3 pieces, one premium token) has
+   the model draw them in the cleared room, twice. Only the drawn pieces are
+   blended in, their colors matched to the photo's, and both takes become
+   versions. If both fail the token comes back.
+
+One arrangement costs about $0.22 in model calls: about $0.07 for each clear
+and each take. A 3D copy adds about $0.11. `REARRANGE` is `preview` by default: the button shows only in a
+browser that has opened `?rearrange=1` (`?rearrange=0` undoes it). That hides
+it; it isn't access control. `on` shows it to everyone, `off` turns it and its
+endpoints off.
+
 How a "change this" region edit works (`src/maskEditor.js`):
 
 - **The model is shown the target.** Every tier gets one image: the photo with
@@ -148,13 +178,13 @@ AI floor-plan import.
 | Path | Model | Cost to the user |
 | --- | --- | --- |
 | Free, nothing for the enum to lose | `proplabs/virtual-staging` | Free, up to the daily cap |
-| Free, carries items / a style the enum can't express / refinement text | `google/nano-banana` | Free, up to the daily cap |
+| Free, carries items / a style the enum can't express / refinement text / feng shui suggestions | `google/nano-banana` | Free, up to the daily cap |
 | Premium toggle | OpenAI `gpt-image-2.6-sunburst` (`OPENAI_IMAGE_MODEL`, `lib/openaiImage.js`), in the photo's own shape (`src/editSize.js`) | One generation against the monthly cap |
 
    The free models are rate-limited per IP and per account and capped per
    account per UTC day (`FREE_DAILY_GENERATION_LIMIT`, default 30; subscribers
    `FREE_DAILY_GENERATION_LIMIT_SUBSCRIBER`, default 100 — run
-   `sql/free_generation_daily_cap.sql`), but don't touch the quota. `freeRouteAwayFromProplabs()` in `src/main.js` decides the route —
+   `sql/free_generation_daily_cap.sql`), but don't touch the quota. `freeRouteAwayFromProplabs()` in `src/prompts.js` decides the route —
    proplabs takes only a `room` and `furniture_style` enum, so anything it
    would silently drop goes to the prompt-capable model instead.
 4. Compare, refine, regenerate. Every signed-in account's results are saved to
@@ -421,6 +451,44 @@ Set `MODEL_COST_USD` (a JSON map of model → dollars per run, from your provide
 invoices) to fill in the cost column. Without the SQL the app behaves the same
 and the events only appear in the server log as `[gen] {...}` lines.
 
+## Server API for the native apps
+
+The iOS and Android apps aren't built yet; these routes are ready for them. The
+web app uses none of them. Every route needs a signed-in account.
+
+| Route | What it does |
+| --- | --- |
+| `PUT /api/photos/<sha256>` | Send a photo once, as its bytes (`Content-Type: image/jpeg`, 8 MB at most). `HEAD` says whether it's already there. Kept about a week after it was last sent. |
+| `POST /api/jobs` | Start a picture: `{ clientKey, kind, premium, photo, … }`. Answers 202 at once. `kind` is `redesign`, `edit`, `lighting`, `feng-shui`, `region`, `erase`, `upscale` or `room-render`; `lib/jobSpec.js` lists each one's fields. |
+| `GET /api/jobs/<id>?wait=25` | The job, as soon as it's done or after 25 seconds. `GET /api/jobs` lists the latest. |
+| `PUT /api/devices`, `DELETE /api/devices/<token>` | Which phones get "Your design is ready". |
+| `DELETE /api/account` | Delete the account: `{ "confirm": "DELETE" }`. |
+
+- **Photos by reference.** Wherever a route takes a photo, `photo:<sha256>` or
+  `job:<id>` (what a job made) works in place of a data URL: jobs, `/api/segment`,
+  `/api/shop/pieces`, `/api/structure-check`, `/api/feng-shui`, `/api/rooms` and
+  `/api/designs`. A 409 with `PHOTO_MISSING` means send the photo again. The
+  routes that read a photo still have their own size limits (3 MB and up), so
+  send those a copy about 1024 pixels wide.
+- **Jobs outlive the app and the server.** The same `clientKey` is always the
+  same job, so a repeated request never charges twice. If a deploy interrupts
+  one, another server takes over within about two minutes: Replicate runs are
+  followed to their end, premium ones fail and the token is returned. Results
+  are kept 7 days; save a design or a room to keep it.
+- **Prompts** live in `src/prompts.js`, used by both the web app and the server.
+- **Push** goes straight to Apple and Google: `APNS_*` and `FCM_SERVICE_ACCOUNT`
+  in `.env.example`. Without them jobs work and nothing is sent.
+- **Subscriptions** are one row per store in `subscription_entitlements`;
+  `user_subscriptions` holds the best of them. Only Stripe writes there so far.
+
+### Deleting an account
+
+`lib/account.js` cancels the Stripe subscription first, then removes the files,
+the rows and the sign-in. If a step fails it stops, and trying again finishes
+the job. It doesn't touch `payments`, which this repo has no table definition for: check its
+foreign key to `auth.users` in Supabase. `on delete set null` keeps the record
+of the money without the person; `restrict` makes the last step fail.
+
 ## Security & abuse prevention
 
 Before opening the app to the public, complete this checklist:
@@ -437,6 +505,11 @@ Before opening the app to the public, complete this checklist:
      in Supabase, so they hold across servers and deploys. Without it each
      server counts in its own memory and logs `[rate-limit] … counting on this
      server only`; once it is run, servers switch over within a minute.
+   - `sql/generation_jobs.sql` — jobs and push devices for the native apps.
+     Until it is run `/api/jobs` answers 503; the web app doesn't use it.
+   - `sql/subscription_entitlements.sql` — one row per subscription, whichever
+     store sold it. Copies today's Stripe subscribers in. Until it is run Stripe
+     writes `user_subscriptions` directly.
 2. **Enable "Confirm email"** in Supabase (Authentication → Providers → Email). The
    server also enforces this on every paid endpoint (`requireConfirmed`), so disposable
    accounts can't farm the AI providers — but the dashboard toggle should be on too.
@@ -472,6 +545,9 @@ Before opening the app to the public, complete this checklist:
    is slow (over 500ms) or down, limits fall back to per-server counting for
    a minute rather than holding requests. `RATE_LIMIT_STORE=local` keeps every
    limit per server.
+   The general limit and the ones named `…_MAX_PER_IP` count per account when
+   the request is signed in; its IP address then gets `RATE_LIMIT_SHARED_IP_FACTOR` (5) times
+   as much, because phones on one mobile carrier can share an address.
 
 ### Pre-signup generations
 
@@ -567,6 +643,7 @@ library. "Components" are CSS class conventions.
 | `src/woodworking/` | The 3D woodworking editor (isolated module) |
 | `src/router.js` | History API routing — see the route table there |
 | `src/compare.js`, `src/waitState.js`, `src/sheets.js` | Compare divider, generation wait state, mobile sheets |
+| `src/prompts.js` | Every prompt, shared by the web app and `lib/jobSpec.js` |
 | `src/tokens.css` | The design token layer — load it before `styles.css` |
 | `src/styles.css` | Everything else |
 | `server.js` | Express: auth, Stripe, quotas, and the AI proxies |

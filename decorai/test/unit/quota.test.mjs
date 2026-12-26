@@ -36,6 +36,32 @@ function world({ subscribed = false, monthlyCount = 0, credits = 0, fail = {} } 
   return { state, supabase, quota };
 }
 
+describe('canReserveSlot', () => {
+  const check = ({ sub = null, credits = 0, error = null } = {}) => createQuota({
+    supabase: { from: () => { const q = { select: () => q, eq: () => q, single: async () => (error ? { data: null, error } : { data: { credits }, error: null }) }; return q; } },
+    monthlyLimit: LIMIT,
+    getActiveSubscription: async () => sub,
+    currentMonthStart: () => '2026-11-01',
+  }).canReserveSlot(USER);
+
+  test('a subscription with room left, or a token, will do', async () => {
+    assert.equal(await check({ sub: { monthly_period_start: '2026-11-01', monthly_count: LIMIT - 1 } }), true);
+    assert.equal(await check({ sub: { monthly_period_start: '2026-10-01', monthly_count: LIMIT } }), true, "last month's count is over");
+    assert.equal(await check({ sub: { monthly_period_start: '2026-11-01', monthly_count: LIMIT }, credits: 1 }), true);
+    assert.equal(await check({ credits: 1 }), true);
+  });
+
+  test('neither, or no answer, is a no', async () => {
+    assert.equal(await check({ sub: { monthly_period_start: '2026-11-01', monthly_count: LIMIT } }), false);
+    assert.equal(await check(), false);
+    assert.equal(await check({ error: { code: 'PGRST116' } }), false);
+    await captureConsole(async (out) => {
+      assert.equal(await check({ error: { code: 'XX000' } }), false);
+      assert.equal(out.error.length, 1);
+    });
+  });
+});
+
 describe('reserveSlotForUser — subscriber', () => {
   test('under the monthly cap: counts against the quota, not tokens', async () => {
     const { state, quota } = world({ subscribed: true, monthlyCount: 10, credits: 5 });

@@ -513,6 +513,12 @@
                             <i data-feather="sun"></i>
                             <span>Light</span>
                         </button>
+                        <!-- Rearrange (src/rearrange.js): drag the furniture on the
+                             photo. Hidden until the server says it's on. -->
+                        <button type="button" id="results-rearrange-btn" class="secondary-btn rearrange-action-btn" aria-label="Rearrange" aria-pressed="false" title="Move the furniture around" hidden>
+                            <i data-feather="move"></i>
+                            <span>Rearrange</span>
+                        </button>
                         <!-- Phones and tablets: the results view fits one screen,
                              so Shop this look opens as a sheet from here. -->
                         <button type="button" id="shop-look-btn" class="secondary-btn shop-look-btn" aria-label="Shop this look" aria-controls="shop-look" aria-expanded="false" hidden>
@@ -522,6 +528,8 @@
                     </div>
                 </div>
                 <div class="results-display">
+                    <!-- What to tap, or what is being waited for, while selecting (main.js regionHintText). -->
+                    <p class="results-live-hint" role="status"></p>
                     <!-- Unused by the app (generation renders its wait state
                          inside each design card) — kept only because older code
                          paths still reference the id. -->

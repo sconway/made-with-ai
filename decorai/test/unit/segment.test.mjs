@@ -96,6 +96,8 @@ test('the surfaces can be asked for first, then the things; anything else asks f
   assert.deepEqual(promptsFor('things'), THING_PROMPTS);
   assert.deepEqual(promptsFor(undefined), SEGMENT_PROMPTS);
   assert.deepEqual(promptsFor('nonsense'), SEGMENT_PROMPTS);
+  assert.ok(promptsFor('arrange').includes('ottoman'));
+  assert.ok(promptsFor('arrange').every((p) => !SEGMENT_PROMPTS.includes(p)), 'Rearrange asks only for what the others leave out');
   assert.deepEqual([...SURFACE_PROMPTS, ...THING_PROMPTS], SEGMENT_PROMPTS);
   assert.equal(new Set(SEGMENT_PROMPTS).size, SEGMENT_PROMPTS.length);
 });

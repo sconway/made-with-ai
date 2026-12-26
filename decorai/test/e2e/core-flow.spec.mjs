@@ -5,6 +5,7 @@
 // dev proxy points at a dead port (see playwright.config.js), so a call this
 // file forgot to mock fails instead of reaching a real server.
 import { test, expect } from '@playwright/test';
+import { boxGlb } from '../boxGlb.mjs';
 import { makePng, roomPhotoPng, resultPng } from './png.mjs';
 import { auditPage } from './a11yAudit.mjs';
 import { smallTargets } from './targets.mjs';
@@ -28,7 +29,7 @@ const FENG_SHUI_REPORT = {
   ],
 };
 
-async function mockBackend(page, { resultSize = null, anonEnabled = true, anonRemaining = 1, shareLinks = true, designs = [], shop = undefined, subscribed = false, pieces = [], segments = [], segmentDelay = 0, paintOutline = 503, rooms = false, renameDelay = 0, structure = { changes: [] }, fengShui = FENG_SHUI_REPORT } = {}) {
+async function mockBackend(page, { resultSize = null, anonEnabled = true, anonRemaining = 1, shareLinks = true, designs = [], shop = undefined, subscribed = false, pieces = [], segments = [], segmentDelay = 0, paintOutline = 503, rooms = false, renameDelay = 0, structure = { changes: [] }, fengShui = FENG_SHUI_REPORT, rearrange = 'off' } = {}) {
   const seen = { segmentRequests: [], paintOutlines: [], fengShuiRequests: [], structureChecks: [], rooms: [], roomCalls: [], pieceRequests: [], predictions: [], polls: 0, unmocked: [], clientErrors: [], shareUploads: [], shares: [], revoked: [], checkouts: [], credits: 0, designs: [...designs], designSaves: [], designSaveStatus: 201, roomSaveStatus: 200, projectSaves: [], projectSaveStatus: 201 };
   const isApi = (url) => ['/api/', '/replicate/', '/openai/'].some((p) => url.pathname.startsWith(p)) || url.pathname === '/health';
 
@@ -95,6 +96,7 @@ async function mockBackend(page, { resultSize = null, anonEnabled = true, anonRe
           oauthProviders: ['google'],
           shareLinksEnabled: shareLinks,
           roomsEnabled: rooms,
+          rearrange,
           ...(shop ? { shop } : {}),
         });
       // What a signed-in session asks for on load.
@@ -191,7 +193,7 @@ async function mockBackend(page, { resultSize = null, anonEnabled = true, anonRe
         if (typeof segments === 'number') return json({ error: 'Not available' }, segments);
         const surface = (m) => ['wall', 'floor', 'ceiling'].includes(m.label);
         if (body.set === 'surfaces' && segmentDelay) await new Promise((r) => setTimeout(r, segmentDelay));
-        const masks = body.set === 'surfaces' ? segments.filter(surface) : body.set === 'things' ? segments.filter((m) => !surface(m)) : segments;
+        const masks = body.set === 'surfaces' ? segments.filter(surface) : body.set === 'things' ? segments.filter((m) => !surface(m)) : body.set === 'arrange' ? [] : segments;
         return json({ masks });
       }
       case '/api/paint-outline': {
@@ -654,6 +656,44 @@ test('the feng shui report is kept on its version, and each suggestion applies o
   expect(room.input.prompt).toContain('Turn the sofa so it faces the doorway.');
   expect(room.input.prompt).toContain('Keep the room itself exactly as it is');
   expect(seen.unmocked.filter((call) => !call.endsWith('/api/subscription/usage'))).toEqual([]);
+});
+
+test('Apply all on the free tier goes to the model that reads the suggestions, and so does another take', async ({ page }) => {
+  test.setTimeout(90_000);
+  await signIn(page);
+  const seen = await mockBackend(page); // no plan and no tokens: free only
+  await distinctVersions(page);
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
+  await page.locator('#generate-btn').click();
+  const thumbs = page.locator('#design-history-strip .design-history-thumb');
+  await expect(thumbs).toHaveCount(2, { timeout: 30_000 });
+
+  await page.locator('#results-feng-shui-btn').click();
+  const apply = page.locator('#feng-shui-apply-btn');
+  await expect(apply).toHaveText(/Apply all to my room/);
+  await apply.click();
+  await expect(thumbs).toHaveCount(3, { timeout: 30_000 });
+
+  // Both suggestions a picture can show, the most important first; not the habit.
+  const applied = seen.predictions.at(-1);
+  expect(applied.version).toBe('google/nano-banana');
+  expect(applied.input.prompt).toMatch(/^Turn the sofa so it faces the doorway\. Add a tall fiddle-leaf fig in a white ceramic pot\./);
+  expect(applied.input.prompt).toContain('Keep the room itself exactly as it is');
+  expect(applied.input.prompt).not.toContain('Shoes by the door');
+  await saveToMyDesigns(page);
+  await expect.poll(() => seen.designSaves.at(-1)?.sourceType).toBe('feng-shui');
+
+  // Again, with nothing typed: the same suggestions, on the same model.
+  await page.locator('#regenerate-btn').click();
+  await expect(thumbs).toHaveCount(4, { timeout: 30_000 });
+  const again = seen.predictions.at(-1);
+  expect(again.version).toBe('google/nano-banana');
+  expect(again.input.prompt).toBe(applied.input.prompt);
+  await saveToMyDesigns(page);
+  await expect.poll(() => seen.designSaves.length).toBe(2);
+  expect(seen.designSaves.at(-1).sourceType).toBe('feng-shui');
+  expect(seen.clientErrors).toEqual([]);
 });
 
 test('on a reload, the header shows who is signed in at once, without waiting for the server', async ({ page }) => {
@@ -2726,12 +2766,12 @@ test('without outlines, a tap in Edit one thing still paints a dab', async ({ pa
   await page.locator('.results-header .region-select-btn').click();
   await expect.poll(() => seen.segmentRequests.length).toBe(1);
   // Once it's said there are no outlines, a tap is brushing.
-  await expect(page.locator('.results-header-hint')).toHaveText(/Couldn't outline this photo/);
+  await expect(page.locator('.results-live-hint')).toHaveText(/Couldn't outline this photo/);
   await tapPhoto(page, 0.5, 0.5);
   const menu = page.locator('.region-menu');
   await expect(menu).toBeVisible();
   await expect(menu.locator('.region-menu-picked')).toBeHidden();
-  await expect(page.locator('.results-header-hint')).toHaveText(/Couldn't outline this photo, so brush over all of/);
+  await expect(page.locator('.results-live-hint')).toHaveText(/Couldn't outline this photo, so brush over all of/);
   // Painting a dab would look broken: the panel says only what's marked is painted.
   await menu.getByRole('button', { name: 'Paint color…' }).click();
   await expect(menu.locator('.region-menu-paint-note')).toHaveText("Only what you've marked gets painted. Brush over all of it.");
@@ -2747,7 +2787,7 @@ test('a tap made while the outlines are on their way waits for them and selects 
   await generateOnce(page);
   await page.locator('.results-header .region-select-btn').click();
   await expect.poll(() => seen.segmentRequests.length).toBe(1);
-  await expect(page.locator('.results-header-hint')).toHaveText(/Finding the walls and furniture/);
+  await expect(page.locator('.results-live-hint')).toHaveText(/Finding the walls and furniture/);
   // Tapped once, before the walls are known: a small marker where it landed
   // and a note that it will select (nothing painted, no menu), then the wall.
   await tapPhoto(page, 0.5, 0.2);
@@ -2755,11 +2795,11 @@ test('a tap made while the outlines are on their way waits for them and selects 
   const marker = page.locator('.tap-marker');
   await expect(marker).toHaveCount(1);
   expect((await marker.boundingBox()).width).toBeLessThan(20);
-  await expect(page.locator('.results-header-hint')).toHaveText(/your tap will select as soon as they’re found/);
+  await expect(page.locator('.results-live-hint')).toHaveText(/your tap will select as soon as they’re found/);
   await expect(menu).toBeHidden();
   await expect(menu.locator('.region-menu-picked')).toHaveText('Selected: Wall', { timeout: 10_000 });
   await expect(marker).toHaveCount(0);
-  await expect(page.locator('.results-header-hint')).not.toHaveText(/your tap will select/);
+  await expect(page.locator('.results-live-hint')).not.toHaveText(/your tap will select/);
   // Every button is inside the menu, Clear at the end of the row included.
   const edges = await menu.evaluate((m) => {
     const right = m.getBoundingClientRect().right - parseFloat(getComputedStyle(m).paddingRight);
@@ -2782,10 +2822,10 @@ test('a tap on nothing outlined selects nothing, paints nothing, and says to bru
   await generateOnce(page);
   await page.locator('.results-header .region-select-btn').click();
   await expect.poll(() => seen.segmentRequests.length).toBe(2);
-  await expect(page.locator('.results-header-hint')).toHaveText(/Tap anything to select it/);
+  await expect(page.locator('.results-live-hint')).toHaveText(/Tap anything to select it/);
   // Below the wall and beside the sofa: nothing there.
   await tapPhoto(page, 0.05, 0.95);
-  await expect(page.locator('.results-header-hint')).toHaveText(/Nothing’s outlined there, so nothing was selected\. Brush over it instead\./);
+  await expect(page.locator('.results-live-hint')).toHaveText(/Nothing’s outlined there, so nothing was selected\. Brush over it instead\./);
   await expect(page.locator('.region-menu')).toBeHidden();
   await expect(page.locator('.tap-marker')).toHaveCount(0);
   // The canvas has nothing painted on it.
@@ -2799,7 +2839,7 @@ test('a tap on nothing outlined selects nothing, paints nothing, and says to bru
   expect(painted).toBe(0);
   // A slow click there (held a second) is a tap too: still nothing painted.
   await tapPhoto(page, 0.05, 0.95, { hold: 1000 });
-  await expect(page.locator('.results-header-hint')).toHaveText(/Nothing’s outlined there/);
+  await expect(page.locator('.results-live-hint')).toHaveText(/Nothing’s outlined there/);
   await expect(page.locator('.region-menu')).toBeHidden();
   // A slow click on the sofa selects it.
   await tapPhoto(page, 0.25, 0.8, { hold: 1000 });
@@ -4080,7 +4120,7 @@ test('on every iPad the results fit one screen, with room below, and the frame h
     // A tap on the photo starts selecting, in the refine box; the photo stays put.
     await tapPhoto(page, 0.25, 0.3, { touch: true }); // not on the divider's handle, in the middle
     await expect(page.locator('#results-section .refinement-area .region-menu')).toBeVisible();
-    await expect(page.locator('#results-section .results-header-hint')).toBeVisible();
+    await expect(page.locator('#results-section .results-live-hint')).toBeVisible();
     expect((await look()).photo, `${name}: the photo stays put while selecting`).toEqual(at.photo);
     await page.locator('.region-menu').getByRole('button', { name: 'Clear selection' }).tap();
     await expect(page.locator('#results-section .refinement-area .region-menu')).toBeHidden();
@@ -4678,6 +4718,8 @@ test('the composer: a tap on the photo selects, the refine box changes just that
   await expect(button).toHaveText('Apply');
   await expect(card).toHaveClass(/masking/);
   await expect(handle).toHaveAttribute('aria-valuenow', '30');
+  // The text box is where to say what should change: it gets the cursor.
+  await expect(input).toBeFocused();
   // The brush tools float on the photo: Brush, Erase, the sizes, Undo.
   const tools = card.getByRole('toolbar', { name: 'Brush tools' });
   await expect(tools).toBeVisible();
@@ -4694,9 +4736,11 @@ test('the composer: a tap on the photo selects, the refine box changes just that
   await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.35, { steps: 8 });
   await page.mouse.up();
   await expect.poll(() => alphaAt(...brushedAt)).toBe(0);
-  // Undo brings it back.
+  // Undo brings it back, and keeps the keyboard; the text box stays lit.
   await tools.getByRole('button', { name: 'Undo' }).click();
   await expect.poll(() => alphaAt(...brushedAt)).toBeGreaterThan(0);
+  await expect(input).not.toBeFocused();
+  await expect(input).not.toHaveCSS('box-shadow', 'none');
   await page.locator('.region-menu').getByRole('button', { name: 'Clear selection' }).click();
   await expect(card).not.toHaveClass(/masking/);
   await expect(tools).toHaveCount(0);
@@ -4710,6 +4754,7 @@ test('the composer: a tap on the photo selects, the refine box changes just that
   await expect(menu.getByRole('button', { name: 'Paint' })).toBeVisible();
   await expect(menu.locator('[data-act="change"]')).toBeHidden();
   await expect(input).toHaveAttribute('placeholder', /How should the sofa change\?/);
+  await expect(input).toBeFocused();
   await expect(button).toHaveText('Apply');
   // Empty, the button asks for the words rather than changing anything.
   await button.click();
@@ -4740,11 +4785,26 @@ test('the composer: a tap on the photo selects, the refine box changes just that
   await menu.getByRole('button', { name: 'Clear selection' }).click();
   await expect(menu).toBeHidden();
   await expect(card).not.toHaveClass(/masking/);
+  await expect(input).toBeFocused();
   await expect(input).toHaveAttribute('placeholder', /tap anything in the photo/);
   // So does Escape.
   await tapToSelect(page, 0.25, 0.8, 'Selected: Sofa');
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
+
+  // While a paint color is being chosen, the text box leaves the keyboard alone, and isn't lit.
+  await tapToSelect(page, 0.25, 0.8, 'Selected: Sofa');
+  await expect(input).toBeFocused();
+  await menu.getByRole('button', { name: 'Paint' }).click();
+  await expect(menu.locator('.region-menu-paint')).toBeVisible();
+  await expect(input).toHaveCSS('box-shadow', 'none');
+  await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.7, box.y + box.height * 0.3, { steps: 5 });
+  await page.mouse.up();
+  await expect(menu.locator('.region-menu-picked')).toContainText('+ brush');
+  await expect(input).not.toBeFocused();
+  await menu.getByRole('button', { name: 'Clear selection' }).click();
 
   // Remove, from the chip's row.
   await tapToSelect(page, 0.25, 0.8, 'Selected: Sofa');
@@ -4767,9 +4827,12 @@ test('the composer on a phone: a finger tap selects in place, no full-screen edi
   await expect(page.locator('html')).not.toHaveClass(/editor-focus/);
   await expect(page.locator('.focus-bar')).toHaveCount(0);
   await expect(page.locator('#regenerate-btn')).toHaveText('Apply');
+  // The text box doesn't take the cursor here: the keyboard would cover the photo.
+  await expect(page.locator('#refinement-input')).not.toBeFocused();
   // A finger dragged over the photo (not the line) brushes too.
   await menu.getByRole('button', { name: 'Clear selection' }).tap();
   await expect(menu).toBeHidden();
+  await expect(page.locator('#refinement-input'), 'the ✕ does not bring up the keyboard').not.toBeFocused();
   const at = await page.locator('#design-carousel .generated-image').first().boundingBox();
   await touchDrag(page, [at.x + at.width * 0.15, at.y + at.height * 0.3], [at.x + at.width * 0.35, at.y + at.height * 0.4], { steps: 10, ms: 16 });
   await expect(page.locator('#regenerate-btn')).toHaveText('Apply');
@@ -4810,4 +4873,299 @@ test('?composer=classic brings back Edit one thing, and ?composer=combined the c
   await expect(page.locator('.region-menu')).toHaveCount(0);
   await page.goto('/?composer=combined');
   await expect(page.locator('html')).toHaveClass(/combined-composer/);
+});
+
+// ── Rearrange (src/rearrange.js) ────────────────────────────────────────────
+
+/** The model's answers: `clear` and `apply` are statuses (200 answers with a picture). */
+async function mockRearrange(page, { clear = 200, apply = 200, model = 200, modelDelay = 0 } = {}) {
+  const calls = { clears: [], applies: [], models: [], clear, apply, model };
+  // One color with a dark block where the sofa is dragged to: something was drawn there.
+  const picture = (block, shade = 40) => `data:image/png;base64,${makePng(300, 225, (x, y) => (block && x > 60 && x < 290 && y > 120 && y < 215 ? [shade, 40, 40] : [200, 190, 180])).toString('base64')}`;
+  await page.route(/\/api\/rearrange\/clear/, (route) => {
+    calls.clears.push(route.request().postDataJSON());
+    return calls.clear === 200 ? route.fulfill({ json: { image: picture(false) } }) : route.fulfill({ status: calls.clear, json: { error: 'no' } });
+  });
+  await page.route(/\/api\/rearrange\/model/, async (route) => {
+    calls.models.push(route.request().postDataJSON());
+    if (modelDelay) await new Promise((r) => setTimeout(r, modelDelay));
+    // A box the shape of the sofa in SEGMENTS.
+    return calls.model === 200 ? route.fulfill({ json: { picture: picture(true), model: `data:model/gltf-binary;base64,${boxGlb([2.3, 1, 0.4]).toString('base64')}` } }) : route.fulfill({ status: calls.model, json: { error: 'no' } });
+  });
+  await page.route(/\/api\/rearrange\/apply/, (route) => {
+    calls.applies.push(route.request().postDataJSON());
+    return calls.apply === 200 ? route.fulfill({ json: { images: [picture(true), picture(true, 60)] } }) : route.fulfill({ status: calls.apply, json: { error: 'no' } });
+  });
+  return calls;
+}
+const arrangeCanvas = (page) => page.locator('.rearrange-canvas');
+async function openRearrange(page) {
+  await page.locator('#results-rearrange-btn').click();
+  await expect(arrangeCanvas(page)).toBeVisible({ timeout: 15_000 });
+}
+/** Drag a piece by fractions of the photo. */
+async function dragPiece(page, name, dx, dy) {
+  const p = await arrangeCanvas(page).evaluate((c, n) => c.arranger.screenPoint(n), name);
+  await page.mouse.move(p.x, p.y);
+  await page.mouse.down();
+  await page.mouse.move(p.x + dx * p.width, p.y + dy * p.height, { steps: 8 });
+  await page.mouse.up();
+}
+const pieceAt = (page, name) => arrangeCanvas(page).evaluate((c, n) => c.arranger.pieces.find((p) => p.name === n).at, name);
+
+test('rearrange: drag the sofa on the photo, and Apply adds two versions for one token', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await signIn(page);
+  const { seen, thumbs } = await composerResults(page, { rearrange: 'on' });
+  const calls = await mockRearrange(page);
+  await openRearrange(page);
+  const apply = page.locator('[data-act="apply"]');
+  await expect(apply).toBeDisabled();
+  await expect(page.locator('#results-light-btn')).toBeDisabled();
+  await expect(page.locator('#regenerate-btn')).toBeDisabled();
+
+  const from = await pieceAt(page, 'Sofa');
+  await dragPiece(page, 'Sofa', 0.1, 0.05);
+  const to = await pieceAt(page, 'Sofa');
+  expect(to.x - from.x).toBeCloseTo(0.1, 1);
+  expect(to.scale).toBeGreaterThan(1);
+  // The place it left is cleared without being asked, and without Apply.
+  await expect(page.locator('.rearrange-status')).toHaveText('Apply makes two versions for 1 premium token.', { timeout: 15_000 });
+  expect(calls.clears).toHaveLength(1);
+  // The pillows on it go with it.
+  expect(calls.clears[0].pieces).toEqual([{ label: 'sofa', loaded: true }]);
+
+  await apply.click();
+  await expect(thumbs).toHaveCount(4, { timeout: 30_000 });
+  await expect(arrangeCanvas(page)).toHaveCount(0);
+  expect(calls.applies).toHaveLength(1);
+  const sent = calls.applies[0];
+  expect(sent.pieces.map(({ close, ...p }) => p)).toEqual([{ label: 'sofa', loaded: true, cut: false, turned: false }]);
+  for (const img of [sent.room, sent.guide, sent.pieces[0].close]) expect(img).toMatch(/^data:image\/jpeg;base64,/);
+  await expect(page.locator('.toast')).toContainText('Two versions made');
+
+  // Everything away from the sofa is the version before, pixel for pixel.
+  const same = await page.evaluate(async (before) => {
+    const load = async (src) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.src = src; await i.decode(); const c = document.createElement('canvas'); c.width = i.naturalWidth; c.height = i.naturalHeight; const x = c.getContext('2d'); x.drawImage(i, 0, 0); return { w: c.width, h: c.height, d: x.getImageData(0, 0, c.width, Math.floor(c.height * 0.3)).data }; };
+    const a = await load(before), b = await load(document.querySelector('#design-carousel .generated-image').src);
+    return a.w === b.w && a.h === b.h && a.d.every((v, i) => v === b.d[i]);
+  }, `${RESULT_URL}?v=1`);
+  expect(same).toBe(true);
+  // An empty box doesn't do a rearranged room over.
+  await page.locator('#regenerate-btn').click();
+  await expect(page.locator('.toast').last()).toContainText('Say what to change first');
+  await expect(thumbs).toHaveCount(4);
+  expect(seen.clientErrors).toEqual([]);
+});
+
+test('rearrange: undo, the keyboard and Cancel; reopening does not clear the same place again', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await signIn(page);
+  const { thumbs } = await composerResults(page, { rearrange: 'on' });
+  const calls = await mockRearrange(page);
+  await openRearrange(page);
+  const undo = page.locator('[data-act="undo"]'), apply = page.locator('[data-act="apply"]');
+  await arrangeCanvas(page).focus();
+  await page.keyboard.press('Space');
+  await expect(page.locator('.rearrange-status')).toContainText('Sofa');
+  const from = await pieceAt(page, 'Sofa');
+  await page.keyboard.press('Shift+ArrowLeft');
+  expect((await pieceAt(page, 'Sofa')).x).toBeCloseTo(from.x - 0.05, 3);
+  await undo.click();
+  expect((await pieceAt(page, 'Sofa')).x).toBeCloseTo(from.x, 5);
+  await expect(apply).toBeDisabled();
+
+  await arrangeCanvas(page).focus();
+  await page.keyboard.press('Shift+ArrowLeft');
+  await expect(apply).toBeEnabled();
+  await expect.poll(() => calls.clears.length).toBe(1);
+  await expect.poll(() => arrangeCanvas(page).evaluate((c) => c.arranger.clearingPieces().length)).toBe(0);
+
+  await page.locator('[data-act="cancel"]').click();
+  await expect(arrangeCanvas(page)).toHaveCount(0);
+  await expect(page.locator('#results-light-btn')).toBeEnabled();
+  await expect(thumbs).toHaveCount(2);
+  expect(calls.applies).toHaveLength(0);
+
+  await openRearrange(page);
+  await dragPiece(page, 'Sofa', -0.1, 0);
+  await expect(page.locator('.rearrange-status')).toHaveText('Apply makes two versions for 1 premium token.');
+  await page.waitForTimeout(1000); // longer than the wait before a clear
+  expect(calls.clears).toHaveLength(1);
+});
+
+test('rearrange: when it fails the layout stays, and Apply tries the clearing again', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await signIn(page);
+  const { thumbs } = await composerResults(page, { rearrange: 'on' });
+  const calls = await mockRearrange(page, { clear: 502, apply: 502 });
+  await openRearrange(page);
+  await dragPiece(page, 'Sofa', 0.1, 0.05);
+  await expect(page.locator('.rearrange-status')).toContainText("Couldn't clear the old spot", { timeout: 15_000 });
+  // Failing isn't a loop of paid requests.
+  await page.waitForTimeout(1000);
+  expect(calls.clears).toHaveLength(1);
+  const apply = page.locator('[data-act="apply"]');
+  await apply.click();
+  await expect(page.locator('.rearrange-status')).toContainText('no token was used');
+  expect(calls.applies).toHaveLength(0);
+  const at = await pieceAt(page, 'Sofa');
+  calls.clear = 200;
+  await apply.click();
+  await expect.poll(() => calls.applies.length, { timeout: 15_000 }).toBe(1);
+  await expect(apply).toBeEnabled();
+  await expect(page.locator('.rearrange-status')).toContainText('no token was used');
+  expect(await pieceAt(page, 'Sofa')).toEqual(at);
+  calls.apply = 200;
+  await apply.click();
+  await expect(thumbs).toHaveCount(4, { timeout: 30_000 });
+  expect(calls.clears).toHaveLength(3);
+});
+
+test('rearrange: in preview only ?rearrange=1 shows it, and it needs a premium token', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await composerResults(page, { rearrange: 'preview', subscribed: false });
+  const calls = await mockRearrange(page);
+  await expect(page.locator('#results-rearrange-btn')).toBeHidden();
+  await page.evaluate(() => localStorage.setItem('decorait:rearrange', '1'));
+  await page.reload();
+  await expect(page.locator('#results-rearrange-btn')).toBeVisible({ timeout: 15_000 });
+  await page.locator('#results-rearrange-btn').click();
+  await expect(page.locator('.rearrange-bar')).toHaveCount(0);
+  expect(calls.clears).toHaveLength(0);
+  await page.goto('/?rearrange=0');
+  expect(await page.evaluate(() => localStorage.getItem('decorait:rearrange'))).toBe(null);
+});
+
+/** Drag the ring's knob round by this many degrees. */
+async function dragRing(page, deg) {
+  const k = await arrangeCanvas(page).evaluate((c) => c.arranger.knobPoint());
+  const from = Math.atan2((k.x - k.cx) / k.rx, (k.y - k.cy) / k.ry);
+  await page.mouse.move(k.x, k.y);
+  await page.mouse.down();
+  for (let i = 1; i <= 8; i++) {
+    const a = from + (((deg * Math.PI) / 180) * i) / 8;
+    await page.mouse.move(k.cx + k.rx * Math.sin(a), k.cy + k.ry * Math.cos(a));
+  }
+  await page.mouse.up();
+}
+const turnOf = (page) => arrangeCanvas(page).evaluate((c) => c.arranger.selectedPiece.turn);
+
+test('rearrange: Rotate makes a 3D copy once, the ring turns the piece, and Apply sends it as turned', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await signIn(page);
+  const { seen, thumbs } = await composerResults(page, { rearrange: 'on' });
+  const calls = await mockRearrange(page, { modelDelay: 1200 });
+  await openRearrange(page);
+  const rotate = page.locator('[data-act="turn"]'), status = page.locator('.rearrange-status'), angle = page.locator('.rearrange-angle');
+  await expect(rotate).toBeDisabled();
+  const p = await arrangeCanvas(page).evaluate((c) => c.arranger.screenPoint('Sofa'));
+  await page.mouse.click(p.x, p.y);
+  await rotate.click();
+  await expect(status).toContainText('Making a 3D copy of the sofa');
+  // It can be moved while that's made.
+  await dragPiece(page, 'Sofa', -0.05, 0);
+  await expect(page.locator('.rearrange-turn')).toBeVisible({ timeout: 20_000 });
+  expect(calls.models).toHaveLength(1);
+  expect(calls.models[0].piece).toEqual({ label: 'sofa', loaded: true, cut: false });
+  expect(await turnOf(page)).toBe(0);
+
+  await dragRing(page, 60);
+  expect(await turnOf(page)).toBeCloseTo(60, 0);
+  await expect(angle).toHaveText('60°');
+  // What's drawn is the 3D copy: it covers other pixels now.
+  const wide = await arrangeCanvas(page).evaluate((c) => { const a = c.arranger, q = a.selectedPiece, b = a._placed(q); return (b.right - b.left) / (q.box.right - q.box.left) / q.at.scale; });
+  expect(wide).toBeLessThan(0.9);
+  await page.getByRole('button', { name: 'Rotate 15 degrees right' }).click();
+  await expect(angle).toHaveText('75°');
+  await arrangeCanvas(page).focus();
+  await page.keyboard.press('[');
+  await expect(angle).toHaveText('60°');
+  await page.getByRole('button', { name: 'As it was' }).click();
+  await expect(angle).toHaveText('0°');
+  await page.locator('[data-act="undo"]').click();
+  await expect(angle).toHaveText('60°');
+
+  await page.locator('[data-act="apply"]').click();
+  await expect(thumbs).toHaveCount(4, { timeout: 30_000 });
+  const [sent] = calls.applies[0].pieces;
+  expect(sent.turned).toBe(true);
+  expect(sent.whole).toMatch(/^data:image\/jpeg;base64,/);
+  expect(seen.clientErrors).toEqual([]);
+});
+
+test('rearrange: closing while the 3D copy is made does not lose it or pay twice; a failed one can be tried again', async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await composerResults(page, { rearrange: 'on' });
+  const calls = await mockRearrange(page, { modelDelay: 1500, model: 502 });
+  const pick = async () => { const p = await arrangeCanvas(page).evaluate((c) => c.arranger.screenPoint('Sofa')); await page.mouse.click(p.x, p.y); };
+  const rotate = page.locator('[data-act="turn"]');
+  await openRearrange(page);
+  await pick();
+  await rotate.click();
+  await expect(page.locator('.rearrange-status')).toContainText("Couldn't make a 3D copy", { timeout: 15_000 });
+  calls.model = 200;
+  await rotate.click();
+  await expect(page.locator('.rearrange-status')).toContainText('Making a 3D copy');
+  await page.locator('[data-act="cancel"]').click();
+  await openRearrange(page);
+  await pick();
+  await rotate.click();
+  await expect(page.locator('.rearrange-turn')).toBeVisible({ timeout: 20_000 });
+  expect(calls.models).toHaveLength(2);
+  // The ring and its knob are on the screen, clear of the toolbar.
+  const k = await arrangeCanvas(page).evaluate((c) => c.arranger.knobPoint());
+  const bar = await page.locator('.rearrange-tools').boundingBox();
+  expect(k.cx - k.rx).toBeGreaterThan(0);
+  expect(k.cx + k.rx).toBeLessThan(390);
+  expect(k.cy + k.ry).toBeLessThan(bar.y);
+});
+
+test('selecting or brushing on a result moves nothing on the page, from the press to letting go of it', async ({ browser }) => {
+  test.setTimeout(90_000);
+  const sizes = [['desktop', 1280, 900], ['wide', 1920, 1080], ['narrow window', 800, 900], ['iPad', 820, 1180, true], ['small iPad', 768, 1024, true], ['iPad on its side', 1180, 820, true], ['phone', 390, 844, true], ['small phone', 375, 667, true]];
+  await Promise.all(sizes.map(async ([name, width, height, touch]) => {
+    const context = await browser.newContext({ viewport: { width, height }, ...(touch ? { hasTouch: true, isMobile: true } : {}), baseURL: test.info().project.use.baseURL });
+    const page = await context.newPage();
+    await signIn(page);
+    await composerResults(page, { rearrange: 'on' });
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(1000);
+    // Every frame, not just before and after: a jump and back is a jump too.
+    await page.evaluate(() => {
+      const els = [...document.querySelectorAll(`#results-section :is(.results-title, .results-display, .generated-image, .design-history,
+        .results-header-actions > *, .refinement-area, .model-pref-row, #regenerate-btn, .results-actions button, .shop-look, #shop-look-btn)`)].filter((e) => e.getClientRects().length);
+      const at = (e) => { const r = e.getBoundingClientRect(); return [r.x, r.y + scrollY, r.width, r.height]; };
+      const was = els.map(at);
+      window.jumps = {};
+      window.watched = els.length;
+      (function look() {
+        els.forEach((e, i) => { const d = at(e).map((v, k) => Math.round(v - was[i][k])); if (d.some(Boolean)) window.jumps[e.id || e.className] = d.join(); });
+        requestAnimationFrame(look);
+      })();
+    });
+    await tapToSelect(page, 0.25, 0.8, 'Selected: Sofa', touch ? { touch: true } : undefined);
+    const b = await page.locator('#design-carousel .generated-image').first().boundingBox();
+    const from = [b.x + b.width * 0.6, b.y + b.height * 0.3], to = [b.x + b.width * 0.8, b.y + b.height * 0.33];
+    if (touch) await touchDrag(page, from, to, { steps: 10, ms: 16 });
+    else { await page.mouse.move(...from); await page.mouse.down(); await page.mouse.move(...to, { steps: 6 }); await page.mouse.up(); }
+    // The longest chip: its name is cut short rather than taking a second row, and ✕ stays.
+    await expect(page.locator('.region-menu-picked')).toContainText('+ brush');
+    const clear = page.locator('.region-menu').getByRole('button', { name: 'Clear selection' });
+    await expect(clear).toBeInViewport();
+    await clear.click();
+    await page.waitForTimeout(300);
+    const { jumps, watched } = await page.evaluate(() => ({ jumps: window.jumps, watched: window.watched }));
+    expect(watched, name).toBeGreaterThan(8);
+    expect(jumps, `${name}: x, y, width, height`).toEqual({});
+    await context.close();
+  }));
 });

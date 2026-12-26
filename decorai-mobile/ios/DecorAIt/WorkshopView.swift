@@ -1,0 +1,134 @@
+import DecoraitCore
+import MetalKit
+import SwiftUI
+
+/// The boards on the workshop floor, drawn by the graphics chip only when something has changed.
+struct WorkshopView: UIViewRepresentable {
+    let view: WoodView?
+
+    func makeCoordinator() -> Drawer? { Drawer.make() }
+
+    func makeUIView(context: Context) -> MTKView {
+        let page = MTKView(frame: .zero, device: context.coordinator?.device)
+        page.colorPixelFormat = Drawer.color
+        page.depthStencilPixelFormat = Drawer.depth
+        page.sampleCount = Drawer.samples
+        page.clearColor = MTLClearColor(red: 0xEE / 255, green: 0xF2 / 255, blue: 0xF7 / 255, alpha: 1)
+        page.isPaused = true
+        page.enableSetNeedsDisplay = true
+        page.contentMode = .redraw
+        page.isUserInteractionEnabled = false
+        page.delegate = context.coordinator
+        return page
+    }
+
+    func updateUIView(_ page: MTKView, context: Context) {
+        guard let drawer = context.coordinator, drawer.view !== view else { return }
+        drawer.view = view
+        page.setNeedsDisplay()
+    }
+
+    final class Drawer: NSObject, MTKViewDelegate {
+        static let color = MTLPixelFormat.bgra8Unorm, depth = MTLPixelFormat.depth32Float, samples = 4
+        let device: MTLDevice
+        var view: WoodView?
+        private let queue: MTLCommandQueue
+        private let floor: MTLRenderPipelineState
+        private let boards: MTLRenderPipelineState
+        private let nearer: MTLDepthStencilState
+        private var sent: BoardMesh?
+        private var corners: MTLBuffer?
+
+        private init(device: MTLDevice, queue: MTLCommandQueue, floor: MTLRenderPipelineState, boards: MTLRenderPipelineState, nearer: MTLDepthStencilState) {
+            self.device = device; self.queue = queue; self.floor = floor; self.boards = boards; self.nearer = nearer
+            super.init()
+        }
+
+        /// nil where there's no graphics chip to ask.
+        static func make() -> Drawer? {
+            guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
+            do {
+                let library = try device.makeLibrary(source: shaders, options: nil)
+                func pipeline(_ corner: String, _ point: String) throws -> MTLRenderPipelineState {
+                    let wants = MTLRenderPipelineDescriptor()
+                    wants.vertexFunction = library.makeFunction(name: corner)
+                    wants.fragmentFunction = library.makeFunction(name: point)
+                    wants.colorAttachments[0].pixelFormat = color
+                    wants.depthAttachmentPixelFormat = depth
+                    wants.rasterSampleCount = samples
+                    return try device.makeRenderPipelineState(descriptor: wants)
+                }
+                let nearest = MTLDepthStencilDescriptor()
+                nearest.depthCompareFunction = .less
+                nearest.isDepthWriteEnabled = true
+                guard let nearer = device.makeDepthStencilState(descriptor: nearest) else { return nil }
+                return try Drawer(device: device, queue: queue, floor: pipeline("floorAt", "floorColor"), boards: pipeline("boardAt", "boardColor"), nearer: nearer)
+            } catch {
+                assertionFailure("\(error)")
+                return nil
+            }
+        }
+
+        func mtkView(_: MTKView, drawableSizeWillChange _: CGSize) {}
+
+        func draw(in page: MTKView) {
+            guard let view, page.bounds.width > 0, let pass = page.currentRenderPassDescriptor, let drawable = page.currentDrawable,
+                  let commands = queue.makeCommandBuffer(), let draw = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+            if sent !== view.mesh {
+                sent = view.mesh
+                // A new one each time: the chip may still be reading the last.
+                corners = view.mesh.count == 0 ? nil : view.corners().withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count) }
+            }
+            let scale = page.drawableSize.width / page.bounds.width
+            draw.setViewport(MTLViewport(originX: 0, originY: 0, width: view.width * scale, height: view.height * scale, znear: 0, zfar: 1))
+            draw.setDepthStencilState(nearer)
+            view.cameraData().withUnsafeBytes { draw.setVertexBytes($0.baseAddress!, length: $0.count, index: 1) }
+            var wide = Float(scale)
+            draw.setFragmentBytes(&wide, length: 4, index: 0)
+            draw.setRenderPipelineState(floor)
+            draw.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            if let corners {
+                draw.setRenderPipelineState(boards)
+                draw.setVertexBuffer(corners, offset: 0, index: 0)
+                draw.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Int(view.mesh.count))
+            }
+            draw.endEncoding()
+            commands.present(drawable)
+            commands.commit()
+        }
+
+        /// The same sums as WoodScene in the shared code, which makes the picture that's exported. Depth goes from 0 here, not -1.
+        private static let shaders = """
+        #include <metal_stdlib>
+        using namespace metal;
+
+        static float4 seen(constant float4x4 &camera, float3 at) { float4 p = camera * float4(at, 1); p.z = (p.z + p.w) / 2; return p; }
+
+        struct Ground { float4 at [[position]]; float2 place; };
+        vertex Ground floorAt(uint i [[vertex_id]], constant float4x4 &camera [[buffer(1)]]) {
+            float2 p = float2(i & 1 ? 5000 : -5000, i & 2 ? 5000 : -5000);
+            return { seen(camera, float3(p.x, 0, p.y)), p };
+        }
+        static float grid(float2 v, float wide) {
+            float2 s = max(fwidth(v), 1e-6);
+            float2 on = saturate(1 + (wide - 1) * 0.5 - abs(v - floor(v + 0.5)) / s) * saturate(1.5 - s * wide * 3);
+            return max(on.x, on.y);
+        }
+        fragment float4 floorColor(Ground in [[stage_in]], constant float &wide [[buffer(0)]]) {
+            float3 c = mix(float3(0.749, 0.765, 0.780), float3(0.235, 0.275, 0.333), grid(in.place, wide) * 0.18);
+            return float4(mix(c, float3(0.157, 0.196, 0.255), grid(in.place / 12, wide) * 0.42), 1);
+        }
+
+        struct Corner { packed_float3 at; packed_float3 paint; packed_float2 along; packed_float2 size; };
+        struct Side { float4 at [[position]]; float3 paint; float2 along; float2 size [[flat]]; };
+        vertex Side boardAt(uint i [[vertex_id]], const device Corner *corners [[buffer(0)]], constant float4x4 &camera [[buffer(1)]]) {
+            Corner c = corners[i];
+            return { seen(camera, c.at), c.paint, c.along, c.size };
+        }
+        fragment float4 boardColor(Side in [[stage_in]], constant float &wide [[buffer(0)]]) {
+            float2 d = min(in.along, in.size - in.along) / max(fwidth(in.along), 1e-6);
+            return float4(mix(float3(0.165, 0.129, 0.094), in.paint, saturate(min(d.x, d.y) - (wide - 1) * 0.6)), 1);
+        }
+        """
+    }
+}

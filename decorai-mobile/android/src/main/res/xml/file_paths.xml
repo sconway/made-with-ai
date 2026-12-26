@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Where the camera app puts the photo it was asked for. -->
+    <cache-path name="camera" path="camera/" />
+    <!-- The picture being shared (core's ShareModel). -->
+    <cache-path name="share" path="decorait/share/" />
+</paths>

@@ -1,0 +1,16 @@
+.gradle/
+.kotlin/
+build/
+local.properties
+.idea/
+*.iml
+.DS_Store
+xcuserdata/
+DerivedData/
+*.xcuserstate
+# Signing and secrets
+*.jks
+*.keystore
+*.p8
+*.mobileprovision
+google-services.json

@@ -100,7 +100,7 @@ services:
       # Comma-separated host allowlist for server-side image fetches (SSRF guard).
       # - key: IMAGE_FETCH_ALLOWED_HOSTS
       #   value: "replicate.delivery,replicate.com"
-      # Rate limits. General = per-IP across all routes, counted per server;
+      # Rate limits. General = per account, or per IP signed out, counted per server;
       # Gen = per-IP/per-account on the paid AI endpoints over
       # RATE_LIMIT_GEN_WINDOW_MS, shared by every server once
       # sql/rate_limits.sql is run in Supabase.
@@ -146,3 +146,14 @@ services:
       # rooms on.
       - key: MAX_ROOMS_PER_USER
         value: "100"
+      # Push notifications for the native apps (optional; see .env.example)
+      - key: APNS_KEY_ID
+        sync: false
+      - key: APNS_TEAM_ID
+        sync: false
+      - key: APNS_BUNDLE_ID
+        sync: false
+      - key: APNS_PRIVATE_KEY
+        sync: false
+      - key: FCM_SERVICE_ACCOUNT
+        sync: false

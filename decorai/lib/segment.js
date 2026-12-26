@@ -37,17 +37,24 @@ export const THING_PROMPTS = [
     'sofa', 'chair', 'table', 'bed', 'lamp', 'plant', 'pillow', 'artwork', 'shelf', 'mirror',
 ];
 export const SEGMENT_PROMPTS = [...SURFACE_PROMPTS, ...THING_PROMPTS];
+/**
+ * More for Rearrange (src/rearrange.js), asked for when it opens: other things
+ * that move, what lies on them, and small things to leave alone when a piece
+ * beside them is cleared.
+ */
+export const ARRANGE_PROMPTS = ['ottoman', 'stool', 'bench', 'blanket', 'vase', 'books', 'tray', 'sculpture'];
 
 /**
  * The model runs one prompt at a time (about 0.4 s each, queued on one
  * machine), so all twenty-two take 8–20 s. The client asks for the surfaces
  * first (a wall is what people tap to paint, back in a second or two), then
  * the things.
- * @param {unknown} set  'surfaces' | 'things' | anything else for all
+ * @param {unknown} set  'surfaces' | 'things' | 'arrange' | anything else for all
  */
 export function promptsFor(set) {
     if (set === 'surfaces') return SURFACE_PROMPTS;
     if (set === 'things') return THING_PROMPTS;
+    if (set === 'arrange') return ARRANGE_PROMPTS;
     return SEGMENT_PROMPTS;
 }
 

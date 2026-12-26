@@ -55,6 +55,29 @@ export function createRateLimiter({ windowMs, max, keyFn, message, name, store }
   };
 }
 
+/**
+ * One limit, counted per account when the request is signed in and per IP
+ * when it isn't.
+ *
+ * Phones on one mobile carrier can share an IP address by the thousand, so a
+ * per-IP limit sized for a household would lock strangers out for each other.
+ * Signed in, the account carries the limit and the address gets a looser one
+ * (`ipFactor` times it), which still bounds someone making accounts in bulk.
+ *
+ * @param {object} opts as createRateLimiter's, with `ipKey` and `userKey` for keyFn
+ * @param {number} [opts.ipFactor]
+ */
+export function createAccountLimiter({ ipKey, userKey, max, name, ipFactor = 5, ...rest }) {
+  const named = (suffix) => (name ? { name: `${name}${suffix}` } : {});
+  const signedOut = createRateLimiter({ ...rest, ...named(''), max, keyFn: ipKey });
+  const account = createRateLimiter({ ...rest, ...named('-account'), max, keyFn: userKey });
+  const address = createRateLimiter({ ...rest, ...named('-shared-ip'), max: max * ipFactor, keyFn: ipKey });
+  return function accountLimit(req, res, next) {
+    if (!userKey(req)) return signedOut(req, res, next);
+    return account(req, res, (err) => (err ? next(err) : address(req, res, next)));
+  };
+}
+
 /** Counts per key in a Map; windows start at a key's first hit. */
 function createLocalCounter() {
   const hits = new Map(); // key -> { count, resetAt }

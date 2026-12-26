@@ -1,0 +1,200 @@
+package app.decorait.core.plan
+
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sign
+import kotlin.math.sin
+
+/** A plan in feet, for making a picture of a room: the web app's src/room3d/scene.js. */
+internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furniture: List<Piece>) {
+    class Space(val key: String, var name: String, val points: List<Pt>)
+    class Hole(val type: String, val position: Double, val width: Double)
+    class Side(val a: Pt, val b: Pt, val thickness: Double, val holes: List<Hole>)
+    class Piece(val type: String, val x: Double, val y: Double, val w: Double, val h: Double, val rotation: Double)
+
+    companion object {
+        fun of(plan: Plan, usualWall: Double): Floor {
+            fun feet(p: At) = Pt(p.x / SCALE, p.y / SCALE)
+            val floor = Floor(
+                plan.rooms().map { r -> Space(r.key, plan.roomNames[r.key].orEmpty(), r.points.map(::feet)) },
+                // A bent wall is several short ones; the web draws it straight across.
+                plan.walls.flatMap { w -> w.path(8).zipWithNext { a, b -> Side(feet(a), feet(b), (w.thickness ?: usualWall) / SCALE, if (w.control == null) w.openings.map { Hole(it.type, it.position, it.width / SCALE) } else emptyList()) } },
+                plan.furniture.map { Piece(it.typeId, it.middle.x / SCALE, it.middle.y / SCALE, it.width / SCALE, it.height / SCALE, it.rotation) },
+            )
+            for (r in floor.rooms) if (r.name.isEmpty()) r.name = plan.labels.find { inside(feet(Pt(it.x, it.y)), r.points) }?.text ?: RoomViews.guessName(floor, r)
+            return Floor(floor.rooms.sortedByDescending { abs(area(it.points)) }, floor.walls, floor.furniture)
+        }
+
+        fun area(points: List<Pt>): Double {
+            var a = 0.0
+            var j = points.size - 1
+            for (i in points.indices) { a += points[j].x * points[i].y - points[i].x * points[j].y; j = i }
+            return a / 2
+        }
+    }
+}
+
+/** Where the camera stands and looks; [fov] is how wide it sees, in degrees. */
+internal class RoomView(val id: String, val at: Pt, val look: Pt, val fov: Double, val label: String)
+
+internal class RoomFacts(val width: Double, val depth: Double, val area: Double, /** What's on the other side of each doorway. */ val doors: List<Door>, val windows: Int, val furniture: Map<String, Int>) {
+    class Door(val center: Pt, val ux: Double, val uy: Double, val beyond: Floor.Space?)
+}
+
+internal object RoomViews {
+    private const val CLEAR = 0.6
+    private val NAMES = mapOf("tv-stand" to "TV stand", "buffet" to "sideboard", "fridge" to "refrigerator", "sink-kitchen" to "kitchen sink", "sink-bath" to "bathroom sink", "towel-holder" to "towel rail", "floor-mat" to "rug", "light-fixture" to "lamp", "office-chair" to "desk chair", "stairs" to "staircase")
+
+    fun furnitureName(type: String) = NAMES[type] ?: type.replace('-', ' ')
+
+    fun facts(floor: Floor, room: Floor.Space): RoomFacts {
+        val box = Box.around(room.points)!!
+        val doors = mutableListOf<RoomFacts.Door>()
+        var windows = 0
+        for (w in floor.walls) {
+            val dx = w.b.x - w.a.x
+            val dy = w.b.y - w.a.y
+            val length = distance(w.a, w.b).let { if (it == 0.0) 1.0 else it }
+            for (h in w.holes) {
+                val c = Pt(w.a.x + dx * h.position, w.a.y + dy * h.position)
+                if (room.points.indices.none { toLine(c, room.points[it], room.points[(it + 1) % room.points.size]) <= w.thickness / 2 + 0.4 }) continue
+                if (h.type == "window") { windows += 1; continue }
+                val ux = dx / length
+                val uy = dy / length
+                val out = listOf(1, -1).map { Pt(c.x - uy * it * 2, c.y + ux * it * 2) }.find { !inside(it, room.points) }
+                doors += RoomFacts.Door(c, ux, uy, out?.let { p -> floor.rooms.find { it !== room && inside(p, it.points) } })
+            }
+        }
+        val furniture = LinkedHashMap<String, Int>()
+        for (f in floor.furniture) if (inside(Pt(f.x, f.y), room.points)) furnitureName(f.type).let { furniture[it] = (furniture[it] ?: 0) + 1 }
+        return RoomFacts(box.width, box.height, abs(Floor.area(room.points)), doors, windows, furniture)
+    }
+
+    /** Up to six places to take it from: the doorways, then the corners, farthest first. */
+    fun views(floor: Floor, room: Floor.Space): List<RoomView> {
+        val views = mutableListOf<RoomView>()
+        /** Along the way in until it isn't standing in furniture, up to 3 feet more. */
+        fun clear(from: Pt, way: Pt, back: Double): Pt? {
+            var d = back
+            while (d <= back + 3) {
+                val p = Pt(from.x + way.x * d, from.y + way.y * d)
+                if (!inside(p, room.points)) return null
+                if (!inFurniture(floor, p)) return p
+                d += 0.25
+            }
+            return null
+        }
+        for (d in facts(floor, room).doors) {
+            if (views.size >= 3) break
+            val s = if (inside(Pt(d.center.x - d.uy * 1.5, d.center.y + d.ux * 1.5), room.points)) 1 else -1
+            val way = Pt(-d.uy * s, d.ux * s)
+            val at = clear(d.center, way, 0.05) ?: continue
+            // The two leaves of a double door are one doorway.
+            if (views.any { distance(it.at, at) < 4 }) continue
+            val label = d.beyond?.let { if (it.name.isNotEmpty()) "From the ${it.name} doorway" else "From the doorway" } ?: "From the entrance"
+            if (views.any { it.label == label }) continue
+            views += framed("door-${views.size}", room, at, way, label)
+        }
+        val c = centroid(room.points)
+        val n = room.points.size
+        val turn = sign(Floor.area(room.points))
+        val corners = mutableListOf<Pair<RoomView, Double>>()
+        for (i in 0 until n) {
+            val p = room.points[i]
+            val before = room.points[(i - 1 + n) % n]
+            val next = room.points[(i + 1) % n]
+            if (sign((p.x - before.x) * (next.y - p.y) - (p.y - before.y) * (next.x - p.x)) != turn) continue
+            fun unit(q: Pt): Pt { val l = distance(q, p).let { if (it == 0.0) 1.0 else it }; return Pt((q.x - p.x) / l, (q.y - p.y) / l) }
+            val a = unit(before)
+            val b = unit(next)
+            val l = distance(a.x + b.x, a.y + b.y, 0.0, 0.0)
+            if (l < 1e-3) continue
+            val way = Pt((a.x + b.x) / l, (a.y + b.y) / l)
+            val half = abs(a.x * way.y - a.y * way.x).let { if (it == 0.0) 1.0 else it }
+            val wall = floor.walls.minByOrNull { toLine(p, it.a, it.b) }?.let { (if (it.thickness > 0) it.thickness else 0.5) / 2 } ?: 0.25
+            val at = clear(p, way, min((wall + CLEAR) / half, 4.0)) ?: continue
+            corners += framed("corner-$i", room, at, way, "From the ${if (p.y < c.y) "north" else "south"}-${if (p.x < c.x) "west" else "east"} corner") to distance(c, p)
+        }
+        for ((v) in corners.sortedByDescending { it.second }) if (views.none { it.label == v.label }) views += v
+        return views.take(6)
+    }
+
+    /** Aimed at the middle of the walls it can see, and wide enough for all of them if a lens can be. */
+    private fun framed(id: String, room: Floor.Space, at: Pt, way: Pt, label: String): RoomView {
+        val base = atan2(way.y, way.x)
+        val limit = 85 * PI / 180
+        var low = Double.POSITIVE_INFINITY
+        var high = Double.NEGATIVE_INFINITY
+        for (i in room.points.indices) {
+            val a = room.points[i]
+            val b = room.points[(i + 1) % room.points.size]
+            val steps = max(1, ceil(distance(a, b) / 0.5).toInt())
+            for (k in 0..steps) {
+                val x = a.x + (b.x - a.x) * k / steps
+                val y = a.y + (b.y - a.y) * k / steps
+                if (distance(x, y, at.x, at.y) < 4) continue
+                val off = (atan2(y - at.y, x - at.x) - base).let { atan2(sin(it), cos(it)) }
+                if (abs(off) > limit) continue
+                low = min(low, off)
+                high = max(high, off)
+            }
+        }
+        if (low.isInfinite()) return RoomView(id, at, Pt(at.x + way.x * 10, at.y + way.y * 10), 100.0, label)
+        val aim = base + (low + high) / 2
+        return RoomView(id, at, Pt(at.x + cos(aim) * 10, at.y + sin(aim) * 10), jsRound(((high - low) * 180 / PI + 6).coerceIn(75.0, 100.0)), label)
+    }
+
+    fun centroid(points: List<Pt>): Pt {
+        var a = 0.0
+        var cx = 0.0
+        var cy = 0.0
+        var j = points.size - 1
+        for (i in points.indices) {
+            val f = points[j].x * points[i].y - points[i].x * points[j].y
+            a += f
+            cx += (points[j].x + points[i].x) * f
+            cy += (points[j].y + points[i].y) * f
+            j = i
+        }
+        return if (abs(a) < 1e-6) Pt(points.sumOf { it.x } / points.size, points.sumOf { it.y } / points.size) else Pt(cx / (3 * a), cy / (3 * a))
+    }
+
+    private fun inFurniture(floor: Floor, p: Pt) = floor.furniture.any { f ->
+        if (f.type == "floor-mat") return@any false
+        val at = rotated(p, Pt(f.x, f.y), -f.rotation)
+        abs(at.x - f.x) <= f.w / 2 + 0.3 && abs(at.y - f.y) <= f.h / 2 + 0.3
+    }
+
+    /** What the image model is told about the room. */
+    fun brief(floor: Floor, room: Floor.Space, view: RoomView): String {
+        val f = facts(floor, room)
+        fun round(v: Double) = jsRound(v).toLong()
+        fun s(n: Int) = if (n == 1) "" else "s"
+        val parts = mutableListOf("${if (room.name.isNotEmpty()) "${room.name}, " else ""}about ${round(f.area)} sq ft (${round(f.width)} ft by ${round(f.depth)} ft) with an 8.5 ft ceiling")
+        if (f.windows > 0) parts += "${f.windows} window${s(f.windows)}"
+        val beyond = f.doors.mapNotNull { d -> d.beyond?.name?.takeIf { it.isNotEmpty() } }.distinct()
+        if (f.doors.isNotEmpty()) parts += "${f.doors.size} doorway${s(f.doors.size)}" + if (beyond.isEmpty()) "" else " leading to the ${beyond.joinToString(", the ")}"
+        if (f.furniture.isNotEmpty()) parts += "furnished with " + f.furniture.entries.joinToString { (name, n) -> if (n > 1) "$n ${name}s" else "a $name" }
+        return "${parts.joinToString("; ")}. The photo is taken ${view.label.lowercase()}."
+    }
+
+    fun guessName(floor: Floor, room: Floor.Space): String {
+        val has = floor.furniture.filter { inside(Pt(it.x, it.y), room.points) }.map { it.type }.toSet()
+        fun any(vararg types: String) = types.any { it in has }
+        return when {
+            any("toilet", "bathtub", "shower", "sink-bath") -> "Bathroom"
+            any("stove", "fridge", "sink-kitchen", "dishwasher") -> "Kitchen"
+            any("queen-bed", "king-bed", "twin-bed") -> "Bedroom"
+            any("dining-table") -> "Dining room"
+            any("sofa", "armchair", "tv-stand", "coffee-table") -> "Living room"
+            any("desk", "office-chair", "filing-cabinet") -> "Office"
+            any("stairs") -> "Stair hall"
+            else -> ""
+        }
+    }
+}

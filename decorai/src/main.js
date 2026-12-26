@@ -36,6 +36,7 @@ import { sheetContent, imagePdf } from './designSheet.js';
 import { drawDesignSheet } from './designSheetCanvas.js';
 import { loadImage } from './shareImage.js';
 import { cleanSegments, groupSegments, cutFromSurfaces, isSurface, isFurniture, isOpening, selectionText } from './segments.js';
+import { RoomRearranger, hasPieces } from './rearrange.js';
 import { fitSurface, squareOpening } from './refineMask.js';
 import { requestExactWall, paintExactWall } from './paintOutline.js';
 import { editSize } from './editSize.js';
@@ -49,10 +50,15 @@ import { cleanFengShuiReport, fengShuiApplyPlan, markApplied, scoreBand, scoreOf
 import { suggestRoomName, roomCardMeta, roomVersions, tidyRoomName, designFileName, saveState } from './rooms.js';
 import { foldedHistoryIds, HISTORY_GRID_CELLS } from './historyFold.js';
 import { variationMeta, variationBase, isHd } from './variations.js';
-import { DESIGN_STYLES, popularStyles, stylesByGroup, findStyle, mapPromptToProplabsStyle, proplabsCanExpressStyle, FURNISH_EMPTY_ROOM_PROMPT, styleThumbnail } from './styleCatalog.js';
+import {
+    ROOM_ITEMS as roomItems, designPrompts, buildRefinementPrompt, freeRouteAwayFromProplabs,
+    getFengShuiNegativePrompt, fengShuiShowable, buildFengShuiGenerationPrompt, roomRenderPrompt, keepFraming, stagingInput, nanoInput,
+    trimInstruction, REMOVAL, regionInstructionKind, regionPrompt, regionRemovalPrompt, regionKeepPrompt, regionKeepMarkerPrompt,
+} from './prompts.js';
+import { DESIGN_STYLES, popularStyles, stylesByGroup, findStyle, styleThumbnail } from './styleCatalog.js';
 import {
     PRESET_PALETTES, STYLE_PALETTE_ID, CUSTOM_PALETTE_ID, MAX_CUSTOM_COLORS, nextCustomColor,
-    resolvePalette, paletteClause, paletteSummary, nameForHex, normaliseHex, hasPaletteClause,
+    resolvePalette, paletteSummary, nameForHex, normaliseHex, hasPaletteClause,
 } from './palettes.js';
 import {
     LIBRARY_TABS, TAB_LABELS, normaliseTab, shouldShowSearch, filterLibraryItems, designsStatus, emptyState,
@@ -147,6 +153,8 @@ let regionMenu = null;
  * version is off until it's done or cancelled (syncEditLocks).
  */
 let paintWait = null;
+/** Rearrange, while it's open on the result (src/rearrange.js): { token, source, container, arranger, bar, status, applying }. */
+let rearrange = null;
 
 const MASK_TARGETS = {
     configure: () => {
@@ -178,6 +186,7 @@ function resultsRegionEls() {
     return {
         button: document.querySelector('.results-header .region-select-btn'),
         hint: document.querySelector('.results-header-hint'),
+        live: document.querySelector('.results-live-hint'),
     };
 }
 
@@ -188,6 +197,8 @@ function resultsRegionEls() {
 // detail), and the tools in a sheet that stays at the bottom. Quick Edit's
 // photo gets the same stage (the phone styles for .is-quick-edit).
 const PHONE_EDITOR = window.matchMedia('(max-width: 767px)');
+/** A mouse and a real keyboard: focusing a text box doesn't bring up a keyboard over the photo. */
+const DESKTOP_COMPOSER = window.matchMedia('(min-width: 768px) and (hover: hover) and (pointer: fine)');
 // ── The combined composer ─────────────────────────────────────────────────────
 // On a result, the photo is always ready to select from: a tap selects what's
 // under it, and "What would you change?" then changes just that (with Remove,
@@ -270,17 +281,15 @@ document.querySelector('.qe-zoom')?.addEventListener('click', () => maskEditor?.
  * subtitle (which normally explains the compare divider) says how to paint.
  */
 function setResultsRegionUi(on) {
-    const { button, hint } = resultsRegionEls();
+    const { button, live } = resultsRegionEls();
     if (button) {
         button.setAttribute('aria-pressed', String(on));
         const label = button.querySelector('span');
         if (label) label.textContent = on ? 'Done' : 'Edit one thing';
     }
-    if (hint) {
-        hint.dataset.defaultText ||= hint.textContent;
-        hint.textContent = on ? regionHintText() : hint.dataset.defaultText;
-    }
-    // On phones the hint has its own row, shown only while painting.
+    // What's going on is said on the photo. The header's own line keeps its
+    // words, so nothing on the page moves when something is selected.
+    if (live) live.textContent = on ? regionHintText() : '';
     resultsSection?.classList.toggle('is-region-editing', on);
     syncFocusEditor();
 }
@@ -318,6 +327,7 @@ function startRegionEditor(scope) {
     // Out of the way of the brush, except the phone editor's sheet, which
     // has its own place under the photo (it would flicker with every stroke).
     maskEditor.onStrokeStart = () => {
+        composerFocusDue = true;
         if (isFocusEditor()) maskEditor?.setPreview(null);
         else hideRegionMenu();
     };
@@ -358,7 +368,7 @@ const SEGMENT_GRID = 200; // hit-test grid width; the height follows the photo
 /**
  * The photo's outlines, decoded for hit-testing (not yet cleaned). Rejects on
  * failure (not cached).
- * @param {'surfaces'|'things'} set
+ * @param {'surfaces'|'things'|'arrange'} set
  */
 function segmentsFor(src, set) {
     const cacheKey = `${set}:${src}`;
@@ -671,8 +681,8 @@ function refreshRegionHint() {
         if (span) span.textContent = regionHintText();
         fitQuickEdit();
     } else if (maskScope === 'results') {
-        const { hint } = resultsRegionEls();
-        if (hint) hint.textContent = regionHintText();
+        const { live } = resultsRegionEls();
+        if (live) live.textContent = regionHintText();
     }
     const empty = regionMenu?.querySelector('.region-menu-empty-text');
     if (empty) empty.textContent = regionHintText();
@@ -871,9 +881,9 @@ function buildRegionMenu() {
     return el;
 }
 
-/** One thing at a time: a version is being made, or a paint is waiting to be. */
+/** One thing at a time: a version is being made, a paint is waiting to be, or the furniture is being moved. */
 function isEditBusy() {
-    return isDesignGenerationInProgress() || !!paintWait;
+    return isDesignGenerationInProgress() || !!paintWait || !!rearrange;
 }
 
 const WHOLE_ROOM_LOCKED = 'Clear the selection to change the whole room.';
@@ -895,9 +905,9 @@ function hasSelectionIn(scope) {
  *   (aria-disabled), since a phone has no tooltip.
  */
 function syncEditLocks() {
-    const painting = !!paintWait;
+    const painting = !!paintWait || !!rearrange;
     const generating = isDesignGenerationInProgress();
-    const wait = painting ? 'Wait for the paint to finish, or cancel it' : '';
+    const wait = rearrange ? 'Finish rearranging first: Apply or Cancel' : painting ? 'Wait for the paint to finish, or cancel it' : '';
     maskEditor?.setLocked(painting);
 
     const lock = (el, { disabled = painting, selected = false, title = '' } = {}) => {
@@ -911,6 +921,12 @@ function syncEditLocks() {
     };
     const onResult = hasSelectionIn('results');
     lock(document.getElementById('results-light-btn'), { selected: onResult });
+    // Rearrange closes itself with the same button, until its two versions are being made.
+    lock(document.getElementById('results-rearrange-btn'), {
+        disabled: generating || !!paintWait || !!rearrange?.applying,
+        selected: onResult,
+        title: generating ? 'Wait for image generation to finish' : rearrange ? 'Wait for the new versions' : '',
+    });
     // With words in the box it's a change to the whole room, asked for in words: that stays.
     // In the composer the button changes what's selected, so it's never held,
     // but it waits for a tap that's still selecting.
@@ -963,6 +979,22 @@ function syncComposerSelection() {
     if (label) label.textContent = refineButtonLabel();
 }
 
+/** The photo was pressed, and what that selects hasn't been answered with the text box yet. */
+let composerFocusDue = false;
+
+/**
+ * On desktop, once a tap or a stroke has selected something, the cursor goes
+ * to the text box: that's where to say what should change. Only after a press
+ * on the photo (Undo, Erase and the like keep the keyboard where it is), and
+ * not while a paint color is being chosen.
+ */
+function focusComposerWhenPicked() {
+    if (!composerFocusDue || !maskEditor || maskEditor.stroking() || maskEditor.busy()) return;
+    composerFocusDue = false;
+    if (!composerSelection() || !DESKTOP_COMPOSER.matches || paintPanelOpen() || paintWait) return;
+    refinementInput?.focus({ preventScroll: true });
+}
+
 /** A whole-room action pressed while something's selected: say why not. */
 function wholeRoomHeld(scope) {
     if (!hasSelectionIn(scope)) return false;
@@ -1002,6 +1034,7 @@ function updatePaintControls() {
 /** Show the menu while something is painted; hide it otherwise. */
 function updateRegionMenu() {
     syncEditLocks();
+    focusComposerWhenPicked();
     if (!maskEditor || !maskEditor.hasMask()) {
         // Nothing left to erase: back to selecting, or the next tap would do nothing.
         maskEditor?.setErasing(false);
@@ -1029,7 +1062,9 @@ function updateRegionMenu() {
         const name = document.createElement('span');
         name.className = 'region-menu-picked-name';
         const tapped = maskEditor.selectedLabels().length > 0;
-        name.textContent = names ? `${names}${tapped && maskEditor.hasBrushed() ? ', plus what you brushed' : ''}` : '';
+        name.textContent = names ? `${names}${tapped && maskEditor.hasBrushed() ? (inline ? ' + brush' : ', plus what you brushed') : ''}` : '';
+        // The composer's chip cuts a long one short.
+        if (inline) name.title = name.textContent;
         // In the composer the chip ends in ✕, which lets go and leaves the editor.
         const unpick = inline ? regionMenuUnpick() : null;
         if (names) picked.replaceChildren(...[kicker, name, unpick].filter(Boolean));
@@ -1197,7 +1232,8 @@ function regionMenuUnpick() {
 function closeResultsEditor() {
     if (maskScope !== 'results') return;
     destroyMaskEditor();
-    refinementInput?.focus({ preventScroll: true });
+    // Not on phones and tablets: it would bring the keyboard up over the photo.
+    if (DESKTOP_COMPOSER.matches) refinementInput?.focus({ preventScroll: true });
 }
 
 /**
@@ -1896,126 +1932,6 @@ async function applyRegion(design, imageUrl) {
     return url;
 }
 
-const trimInstruction = (text) => String(text || '').trim().replace(/[.!\s]+$/, '');
-
-const REMOVAL = /\b(remove|delete|erase|get rid of|take (?:out|away)|clear (?:out|away))\b/i;
-
-// What "this" can be called in an instruction about the painted area.
-const DEIXIS = String.raw`(?:this|these|that|those|it|them|the (?:selected|marked|highlighted|painted) (?:area|item|thing|part)s?)`;
-
-// The instruction is about the REST of the photo, and the painted thing is
-// what to protect: "keep this and remove everything else", "restyle
-// everything except this", "don't touch it, paint the walls". These used to
-// be read as removing (or changing) the painted thing — "remove" was the only
-// word that mattered.
-const INVERSE = new RegExp([
-    String.raw`\b(?:everything|anything|all)\s+(?:else|but|except|apart|other)\b`,
-    String.raw`\b(?:the\s+)?rest of (?:the )?(?:room|photo|picture|image|space)\b`,
-    String.raw`\b(?:change|edit|remove|clear|empty|restyle|redo|paint)\s+the rest\b`,
-    String.raw`\b(?:except|but not|other than|apart from|besides|aside from|excluding|save for)\s+(?:for\s+)?${DEIXIS}`,
-    // "keep this" as its own clause — not "keep it green", which changes it.
-    String.raw`\b(?:keep|leave|preserve|protect|save|retain)\s+(?:only\s+|just\s+)?${DEIXIS}(?=\s*(?:$|[,.;]|and\b|but\b|as (?:it )?is\b|the same\s*(?:$|[,.;]|and\b)|unchanged\b|untouched\b|intact\b|alone\b|exactly\b|where\b|in place\b))`,
-    String.raw`\b(?:only|just)\s+keep\b`,
-    String.raw`\b(?:don'?t|do not|never|without)\s+(?:change|changing|touch|touching|edit|editing|alter|altering|move|moving|remove|removing)\s+${DEIXIS}`,
-    String.raw`\b(?:around|surrounding)\s+${DEIXIS}`,
-].join('|'), 'i');
-
-// Nothing but "remove this": the eraser does that better than any
-// instruction model. "Remove this and add a lamp" is not one.
-const PURE_REMOVAL = new RegExp(String.raw`^(?:please\s+)?(?:(?:remove|delete|erase|get rid of|take (?:out|away)|clear (?:out|away))(?:\s+${DEIXIS})?|(?:take|get|clear)\s+${DEIXIS}\s+(?:out|away))(?:\s+(?:from|out of) (?:the )?(?:room|photo|picture|image))?$`, 'i');
-
-/**
- * What a "Change it…" instruction wants done with the painted area:
- * 'keep'  — protect it, apply the instruction to everything else;
- * 'erase' — just remove it (the eraser model);
- * 'change' — apply the instruction to it.
- */
-function regionInstructionKind(text) {
-    const ask = trimInstruction(text);
-    if (INVERSE.test(ask)) return 'keep';
-    if (PURE_REMOVAL.test(ask)) return 'erase';
-    return 'change';
-}
-
-/**
- * What to do with the target, spelled out. "remove this" on its own failed on
- * the real model even with the target highlighted: "this" still had to be
- * linked to the highlight, and nothing said a removal means the legs and
- * shadow too, or what goes in the gap.
- */
-function regionIntent(instruction, target) {
-    const ask = trimInstruction(instruction);
-    const deixis = `Words like "this", "these", "it" or "here" refer to ${target}.`;
-    if (REMOVAL.test(ask)) {
-        return `Instruction: ${ask}. ${deixis} Remove ${target} entirely — every part of it, `
-            + 'including legs, base, cords and the shadow it casts — and fill the space naturally '
-            + 'with whatever would be behind it (floor, rug, wall or furniture).';
-    }
-    return `Instruction: ${ask}. ${deixis} Apply it to the whole of ${target}, including any parts `
-        + 'the highlight does not cover. If the instruction adds something, place it in the highlighted area.';
-}
-
-const REGION_FRAME = 'Do not change anything else. Keep the same framing, camera angle and composition, '
-    + 'and keep the lighting and perspective consistent with the rest of the room.';
-
-/**
- * Wrap an instruction for a model editing the marked photo (every tier).
- * The instruction alone ("remove this") points at nothing the model can see,
- * and the marker itself must not survive into the result.
- */
-function regionPrompt(instruction) {
-    return 'This is a photo of a room. One object or area has been marked on it with a magenta '
-        + 'highlight — a translucent magenta tint with a solid magenta outline. That marker is not '
-        + 'part of the room; it was drawn on top of the photo to show which thing the instruction is about. '
-        + `${regionIntent(instruction, 'the highlighted target')} ${REGION_FRAME} `
-        + 'Remove the marker completely: the result must contain no magenta tint or outline anywhere, '
-        + 'and the target must show its real colors wherever it is not being changed.';
-}
-
-/**
- * A removal on the CLEAN photo, with the target named by identifyRegionTarget.
- * Keeps the user's words so anything else they asked for still happens.
- */
-function regionRemovalPrompt(instruction, target) {
-    const ask = trimInstruction(instruction);
-    return `Remove ${target} from this photo of a room. `
-        + `The user's instruction was: "${ask}". Words like "this", "these", "it" or "here" refer to ${target}. `
-        + `Remove every part of ${target}, including legs, base, cords and the shadow it casts, `
-        + 'and fill the space naturally with whatever would be behind it (floor, rug, wall or furniture). '
-        + REGION_FRAME;
-}
-
-/**
- * The part of a "keep this, change the rest" prompt that's the same with or
- * without a name for the target. "Remove everything else" has to be told
- * what "everything" means, or the walls and floor go too.
- */
-function regionKeepBody(ask, target) {
-    return `Keep ${target} exactly as it is: the same position, size, shape, colors and texture. `
-        + `Apply this instruction to the rest of the photo only: "${ask}". `
-        + `Words like "this", "these", "it" or "here" refer to ${target}, so "everything else" and "the rest" mean everything except ${target}. `
-        + (REMOVAL.test(ask)
-            ? 'Removing everything else means taking out every other object: all furniture, storage units, '
-                + 'lamps, rugs, tables, plants, wall art, mirrors, TVs and other electronics, and decor. Keep only '
-                + 'the building itself — walls, floor, ceiling, windows, doors and built-in cabinetry. Fill the space '
-                + 'they leave naturally, so it looks like an empty room. '
-            : '')
-        + 'Keep the same framing, camera angle and composition, and keep the lighting and perspective consistent.';
-}
-
-/** "Keep this, change the rest" on the clean photo, with the target named. */
-function regionKeepPrompt(instruction, target) {
-    return `This is a photo of a room. ${regionKeepBody(trimInstruction(instruction), target)}`;
-}
-
-/** The same, when the target couldn't be named: it's marked on the photo instead. */
-function regionKeepMarkerPrompt(instruction) {
-    return 'This is a photo of a room. One object or area has been marked on it with a magenta '
-        + 'highlight — a translucent magenta tint with a solid magenta outline. That marker is not part '
-        + 'of the room; it shows what to keep. '
-        + `${regionKeepBody(trimInstruction(instruction), 'the highlighted target')} `
-        + 'Remove the marker completely: the result must contain no magenta tint or outline anywhere.';
-}
 const itemsSelectionError = document.getElementById('items-selection-error');
 const wizardFengShuiBtn = document.getElementById('wizard-feng-shui-btn');
 const resultsFengShuiBtn = document.getElementById('results-feng-shui-btn');
@@ -2266,29 +2182,6 @@ const customItemSvgs = {
     pillows: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7c0-1 1-2 2-2h10c1 0 2 1 2 2v10c0 1-1 2-2 2H7c-1 0-2-1-2-2z"/><path d="M7 5l-1-1"/><path d="M17 5l1-1"/><path d="M7 19l-1 1"/><path d="M17 19l1 1"/></svg>`
 };
 
-// Room items that can be added to empty rooms
-const roomItems = [
-    { id: 'sofa', name: 'Sofa', icon: 'sofa', category: 'furniture' },
-    { id: 'coffee-table', name: 'Coffee Table', icon: 'table', category: 'furniture' },
-    { id: 'dining-table', name: 'Dining Table', icon: 'table', category: 'furniture' },
-    { id: 'chairs', name: 'Chairs', icon: 'chairs', category: 'furniture' },
-    { id: 'bed', name: 'Bed', icon: 'bed', category: 'furniture' },
-    { id: 'desk', name: 'Desk', icon: 'monitor', category: 'furniture' },
-    { id: 'bookshelf', name: 'Bookshelf', icon: 'book-open', category: 'furniture' },
-    { id: 'tv', name: 'TV', icon: 'tv', category: 'electronics' },
-    { id: 'lamp', name: 'Lamp', icon: 'zap', category: 'lighting' },
-    { id: 'floor-lamp', name: 'Floor Lamp', icon: 'zap', category: 'lighting' },
-    { id: 'rug', name: 'Rug', icon: 'rug', category: 'decor' },
-    { id: 'curtains', name: 'Curtains', icon: 'maximize-2', category: 'decor' },
-    { id: 'art', name: 'Art', icon: 'image', category: 'decor' },
-    { id: 'mirror', name: 'Mirror', icon: 'eye', category: 'decor' },
-    { id: 'plants', name: 'Plants', icon: 'plants', category: 'decor' },
-    { id: 'pillows', name: 'Pillows', icon: 'pillows', category: 'decor' },
-    { id: 'throw-blanket', name: 'Throw Blanket', icon: 'square', category: 'decor' },
-    { id: 'vase', name: 'Vase', icon: 'droplet', category: 'decor' },
-    { id: 'candles', name: 'Candles', icon: 'zap', category: 'decor' },
-    { id: 'clock', name: 'Clock', icon: 'clock', category: 'decor' }
-];
 
 // Interior design styles (src/styleCatalog.js): the grid on the configure
 // screen, and what each one tells the model.
@@ -2403,6 +2296,7 @@ function applyAppConfig(config) {
     initOAuthButtons(appConfig.oauthProviders);
     // Populate purchase UI from config
     renderTokenPacks(appConfig.tokenPacks);
+    syncRearrangeAvailable();
     // A restored result may already be on screen; give it the store links.
     renderShopLook();
 }
@@ -5759,6 +5653,7 @@ function initializeAppUI() {
     initCompare();
     initComparePicker();
     initLighting();
+    initRearrange();
     initShell();
     initRefinement();
     initStructureFlag();
@@ -5984,6 +5879,7 @@ function applyRoute(route) {
                 showHomeView();
             } else {
                 const fromResults = !!resultsSection && !resultsSection.classList.contains('hidden');
+                closeRearrange();
                 resultsSection?.classList.add('hidden');
                 if (uploadSection) uploadSection.classList.remove('hidden');
                 if (uploadContainer) uploadContainer.classList.add('hidden');
@@ -6008,6 +5904,7 @@ function applyRoute(route) {
 /** Reset the redesign workspace to the upload view. */
 function showHomeView() {
     const uploadSection = document.getElementById('upload-section');
+    closeRearrange();
     resultsSection?.classList.add('hidden');
     if (uploadSection) uploadSection.classList.remove('hidden');
     if (wizardContainer) wizardContainer.classList.add('hidden');
@@ -6236,14 +6133,6 @@ function wizardNext() {
 
 function scrollPageToTop() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
-}
-
-function buildRefinementPrompt(basePrompt, refinementText) {
-    const base = (basePrompt || '').trim();
-    const refinement = (refinementText || '').trim();
-    if (!refinement) return base;
-    if (!base) return refinement;
-    return `${base} Apply these refinements: ${refinement}`;
 }
 
 /** Scroll the viewport to a design card's loading placeholder. */
@@ -7374,127 +7263,20 @@ function updateItemsSelectionUI(context) {
 }
 
 // Generate positive and negative prompts based on selected room items and room type
+
+
+
+/** What the models are told for the choices on the configure screen (src/prompts.js). */
 function generatePromptsWithItems(basePrompt, style) {
-    const result = {
-        positivePrompt: '',
-        negativePrompt: '',
-        // Always true now that every combination has a prompt (items are
-        // optional). Kept because callers still branch on it.
-        shouldGenerate: true
-    };
-
-    // Simplified architectural preservation constants
-    const ARCHITECTURAL_PRESERVATION_PREFIX = "DO NOT change walls, floor, ceiling, windows, or doors. Only add furniture.";
-    const ARCHITECTURAL_PRESERVATION_SUFFIX = "Same style as the original room.";
-
-    // When the user hasn't picked a style, force the model to preserve the room's existing style/materials/colors.
-    // When they have picked one, append it as an explicit "Style: ..." instruction.
-    const hasStyle = !!(style && String(style).trim());
-    // A chosen palette (src/palettes.js) follows the style: colors for the
-    // furniture, fabrics and decor, never the walls.
-    const palette = currentPalette();
-    const styleClause = (hasStyle
-        ? ` Style: ${style}.`
-        : ' Preserve the existing style, materials, colors, and finishes of the room exactly as they appear in the original image. Do not restyle.')
-        + paletteClause(palette);
-    const styleNegatives = hasStyle || palette
-        ? ''
-        : ', restyled, different style, changed style, different materials, different colors, different finishes, repainted, redecorated';
-
-    // Simplified base negative prompt - focused on architectural preservation
-    const baseNegativePrompt = "blurry, distorted, out of frame, unrealistic shadows, text, watermark, signature, low quality, pixelated, artifacts, change walls, change windows, change floor, change ceiling, change doors, architectural changes, structural modifications, zoomed in, cropped, close-up, tighter framing, recomposed, cut off, parts of room missing, narrower field of view, different camera distance" + styleNegatives;
-
-    // If the image looks empty but the user picked "furnished", we usually treat it like an empty room
-    // (pick items, etc.) — except for "keep existing items", which has its own prompt and no item grid.
-    const shouldTreatAsEmpty =
-        isRoomActuallyEmpty && currentRoomType === 'furnished' && furnishedOption !== 'keep-existing';
-
-    // Special case: "start fresh" should always generate, even with no items
-    if (currentRoomType === 'furnished' && furnishedOption === 'start-fresh') {
-        if (selectedRoomItems.size === 0) {
-            result.positivePrompt = `Given this image of a furnished room, remove all furniture, leaving an empty room. DO NOT change walls, floor, ceiling, windows, or doors.${styleClause}`;
-            result.negativePrompt = `${baseNegativePrompt}, furniture, decor, items, objects`;
-        } else {
-            // Get selected and unselected items
-            const selectedItems = roomItems.filter(item => selectedRoomItems.has(item.id));
-            const unselectedItems = roomItems.filter(item => !selectedRoomItems.has(item.id));
-
-            // Build positive prompt with selected items
-            const selectedItemNames = selectedItems.map(item => item.name.toLowerCase()).join(', ');
-            result.positivePrompt = `DO NOT change walls, floor, ceiling, windows, or doors. Remove all existing furniture, then add ONLY: ${selectedItemNames}. ${ARCHITECTURAL_PRESERVATION_SUFFIX}${styleClause}`;
-
-            // Build negative prompt with unselected items
-            const unselectedItemNames = unselectedItems.map(item => item.name.toLowerCase()).join(', ');
-            result.negativePrompt = `${baseNegativePrompt}, ${unselectedItemNames}, existing furniture, other furniture`;
-        }
-    } else if (currentRoomType === 'empty' || shouldTreatAsEmpty) {
-        // Empty room: add ONLY selected items, room stays identical (no other changes)
-        if (selectedRoomItems.size === 0) {
-            // Nothing picked: furnish it as a designer would. Items are
-            // optional (the picker says so) — refusing here left Generate
-            // doing nothing on a first visit until the visitor found the grid.
-            // NOTE: no room-kind words (bedroom, office, …) in this text;
-            // mapPromptToProplabsRoom reads the prompt for them.
-            result.positivePrompt = `${FURNISH_EMPTY_ROOM_PROMPT}${styleClause}`;
-            result.negativePrompt = `${baseNegativePrompt}, modified walls, modified floor, modified ceiling, modified windows, modified doors, changed perspective, architectural change, structural change, different room, empty room without furniture`;
-        } else {
-            const selectedItems = roomItems.filter(item => selectedRoomItems.has(item.id));
-            // Use prompt-friendly names so the model clearly generates the object (e.g. "television" not just "tv")
-            const promptItemNames = selectedItems.map(item => {
-                const name = item.name.toLowerCase();
-                if (name === 'tv') return 'television';
-                if (name === 'art') return 'wall art';
-                if (name === 'chairs') return 'chair';
-                return name;
-            }).join(', ');
-            const selectedItemNames = selectedItems.map(item => item.name.toLowerCase()).join(', ');
-            const allOtherItems = roomItems.filter(item => !selectedRoomItems.has(item.id));
-            const allOtherItemNames = allOtherItems.map(item => item.name.toLowerCase()).join(', ');
-
-            // Edit-style instruction: lead with the action, then explicit preservation. Works better with gpt-image-1.
-            result.positivePrompt = `Edit the image: add ${promptItemNames} to the room, placed naturally on the floor. Do not change anything else. Keep every wall, the floor, the ceiling, the windows, the doors, the lighting, the wall colors, the floor color, the materials, and the camera perspective exactly as they appear in the original image. The only difference between the input and output should be the newly added ${promptItemNames}.${styleClause}`;
-
-            // Strong negative: no room/lighting changes, no other furniture or decor
-            result.negativePrompt = `${baseNegativePrompt}, modified walls, modified floor, modified ceiling, modified windows, modified doors, changed lighting, different lighting, altered lighting, brighter, darker, shadow change, different shadows, changed perspective, changed colors, different materials, architectural change, structural change, ${allOtherItemNames}, other furniture, decor, plants, art, rugs, curtains, accessories, extra objects, style change, different room, empty room without furniture`;
-        }
-    } else {
-        // Furnished room logic (and room is actually furnished)
-        if (furnishedOption === 'keep-existing') {
-            result.positivePrompt = `Given this image of a furnished room, rearrange the furniture to a different layout. Do not change anything about the structural parts of the room like the walls, floors, ceiling, windows, etc. ${ARCHITECTURAL_PRESERVATION_SUFFIX}${styleClause}`;
-            result.negativePrompt = baseNegativePrompt;
-        } else if (furnishedOption === 'add-new') {
-            if (selectedRoomItems.size === 0) {
-                // Nothing picked for "add to it": let the model choose what
-                // the room is missing, rather than refusing to run.
-                result.positivePrompt = `Given this image of a furnished room, keep the existing furniture and add a few complementary pieces of furniture and decor that suit the room and fit the available space. Do not change anything about the structural parts of the room like the walls, floors, ceiling, windows, etc. ${ARCHITECTURAL_PRESERVATION_SUFFIX}${styleClause}`;
-                result.negativePrompt = baseNegativePrompt;
-            } else {
-                // Get selected items to add
-                const selectedItems = roomItems.filter(item => selectedRoomItems.has(item.id));
-                const selectedItemNames = selectedItems.map(item => item.name.toLowerCase()).join(', ');
-
-                result.positivePrompt = `Given this image of a furnished room, add ONLY the following items: ${selectedItemNames}. Do not change anything about the structural parts of the room like the walls, floors, ceiling, windows, etc. ${ARCHITECTURAL_PRESERVATION_SUFFIX}${styleClause}`;
-                result.negativePrompt = baseNegativePrompt;
-            }
-        } else if (furnishedOption === 'start-fresh') {
-            if (selectedRoomItems.size === 0) {
-                result.positivePrompt = `Given this image of a furnished room, remove all furniture before adding ONLY the following items: (empty room). Do not change anything about the structural parts of the room like the walls, floors, ceiling, windows, etc. ${ARCHITECTURAL_PRESERVATION_SUFFIX}${styleClause}`;
-                result.negativePrompt = `${baseNegativePrompt}, furniture, decor, items, objects`;
-            } else {
-                // Get selected items to add
-                const selectedItems = roomItems.filter(item => selectedRoomItems.has(item.id));
-                const selectedItemNames = selectedItems.map(item => item.name.toLowerCase()).join(', ');
-
-                result.positivePrompt = `Given this image of a furnished room, remove all furniture before adding ONLY the following items: ${selectedItemNames}. Do not change anything about the structural parts of the room like the walls, floors, ceiling, windows, etc. ${ARCHITECTURAL_PRESERVATION_SUFFIX}${styleClause}`;
-                result.negativePrompt = `${baseNegativePrompt}, furniture, decor, items, objects`;
-            }
-        }
-    }
-
-    return result;
+    return designPrompts({
+        roomType: currentRoomType,
+        furnishedOption,
+        photoEmpty: isRoomActuallyEmpty,
+        items: selectedRoomItems,
+        style,
+        palette: currentPalette(),
+    });
 }
-
-
 
 // Helper: Generate a depth map using Replicate
 async function getDepthMapWithReplicate(imageBase64) {
@@ -7788,48 +7570,7 @@ async function premiumOutputSize(dataUri) {
     return editSize(img?.naturalWidth, img?.naturalHeight);
 }
 
-// Map free-form prompt text to proplabs/virtual-staging's `room` enum.
-// Order matters — check the most specific names first (e.g. "dining room"
-// before "room") so "dining room" doesn't get swallowed by a generic match.
-function mapPromptToProplabsRoom(prompt) {
-    const text = (prompt || '').toLowerCase();
-    if (/\bdining\b/.test(text)) return 'Dining Room';
-    if (/\bbedroom\b|\bbed room\b/.test(text)) return 'Bedroom';
-    if (/\bkitchen\b/.test(text)) return 'Kitchen';
-    if (/\bbathroom\b|\bbath room\b/.test(text)) return 'Bathroom';
-    if (/\boffice\b|\bstudy\b|\bworkspace\b/.test(text)) return 'Office';
-    if (/\bbalcony\b/.test(text)) return 'Balcony';
-    if (/\bgarden\b|\bbackyard\b|\bpatio\b/.test(text)) return 'Garden';
-    if (/\bpool\b/.test(text)) return 'Swimming Pool';
-    return 'Living Room';
-}
-
 // mapPromptToProplabsStyle and proplabsCanExpressStyle: src/styleCatalog.js.
-
-/**
- * Decide whether a free (non-premium) run can use proplabs/virtual-staging.
- *
- * proplabs has no free-form prompt — its schema is a `room` enum and a
- * `furniture_style` enum (see the inputData branch in
- * generateImageWithControlNet). Everything else the user told us is dropped on
- * the floor: selected items have no field at all, refinement text has nowhere
- * to go, a color palette has no field either, and most styles have no
- * faithful enum value.
- *
- * Returns the reason to route elsewhere, or null to keep proplabs.
- */
-function freeRouteAwayFromProplabs({ styleObj, itemCount, refinementText, addToFurnished = false, palette = false, reference = false }) {
-    if (refinementText) return 'refinement';
-    // A second image to read: only the instruction models take one.
-    if (reference) return 'reference';
-    if (itemCount > 0) return 'items';
-    if (palette) return 'palette';
-    // "Add to it" on a furnished room is an instruction (keep what's there,
-    // add a little). The staging model can't be told that — it would restage.
-    if (addToFurnished) return 'add-to-furnished';
-    if (!proplabsCanExpressStyle(styleObj)) return 'style';
-    return null;
-}
 
 /** Furnished photo, "Add to it" chosen: the run that keeps what is there. */
 function isAddToFurnishedRun() {
@@ -7848,11 +7589,6 @@ const DEFAULT_MODEL_FAILED_USER_MESSAGE =
 // (e.g. 'img2img' for the SD 3.5 free backup), and `options.forceFallback`
 // to mark the run as free (server skips quota tracking).
 async function generateImageWithControlNet(imageBase64, prompt, negativePrompt, options = {}) {
-    // Check if this is a "start fresh" scenario (empty room generation)
-    const isStartFresh = prompt.includes("completely empty space") || prompt.includes("Remove all furniture") || prompt.includes("empty room") || prompt.includes("COMPLETELY EMPTY ROOM") || prompt.includes("REMOVE ALL EXISTING FURNITURE") || prompt.includes("EMPTY ROOM ONLY");
-    // Empty room + add furniture only: add specified items while preserving room structure
-    const isEmptyRoomAddFurniture = (/keep the room exactly|add .+ to this room|a room with .+ visible|empty room/i.test(prompt)) && (/add .+(to this room|these items|the following)/i.test(prompt));
-
     // Catalog of models we can run. Default behavior runs only the first
     // entry (proplabs); the user's choice after a failure determines
     // whether we run the SD 3.5 backup or the OpenAI premium upgrade.
@@ -7890,39 +7626,10 @@ async function generateImageWithControlNet(imageBase64, prompt, negativePrompt, 
 
         try {
 
-            let inputData;
-            if (model.type === 'proplabs-staging') {
-                // proplabs/virtual-staging has no free-form prompt — it
-                // takes a room enum and a furniture-style enum. Map the
-                // prompt text to the closest enum value; fall back to the
-                // model's own "Default (AI decides)" if nothing matches.
-                // The `replicate_api_key` field is injected server-side
-                // from env so it never touches the browser.
-                inputData = {
-                    image: imageBase64,
-                    room: mapPromptToProplabsRoom(prompt),
-                    furniture_style: mapPromptToProplabsStyle(prompt),
-                };
-            } else {
-                inputData = {
-                    image: imageBase64,
-                    prompt: prompt,
-                };
-                if (negativePrompt && negativePrompt.trim()) {
-                    inputData.negative_prompt = negativePrompt;
-                }
-            }
-
-            if (model.type === 'img2img') {
-                // stability-ai/stable-diffusion-3.5-large schema uses `cfg`
-                // and `prompt_strength` — NOT the SDXL-style param names.
-                // Anything else is rejected with 422 "additional property
-                // not allowed".
-                inputData.cfg = 5;
-                inputData.prompt_strength = isStartFresh ? 0.95 : 0.75;
-                inputData.output_format = 'png';
-                inputData.seed = Math.floor(Math.random() * 1000000);
-            }
+            // What each model takes: stagingInput in src/prompts.js. proplabs'
+            // `replicate_api_key` field is injected server-side from env so it
+            // never touches the browser.
+            const inputData = stagingInput(model.type, { image: imageBase64, prompt, negativePrompt });
 
             const response = await fetchWithRetry(REPLICATE_API_URL, {
                 method: 'POST',
@@ -8034,16 +7741,7 @@ async function generateImageWithControlNet(imageBase64, prompt, negativePrompt, 
 window.__decoraitGenerateRoomRender = async function (guideBase64, opts = {}) {
     const stylePrompt = (opts && opts.stylePrompt) ? opts.stylePrompt.trim() : '';
     const roomBrief = (opts && opts.roomBrief) ? opts.roomBrief.trim() : '';
-    const prompt = [
-        'This image is a plain 3D blockout of one room in a home, seen at eye level: a wood-colored floor, blank walls and ceiling, openings for doors and windows, and colored boxes that mark where furniture goes.',
-        'Turn it into a photorealistic interior photograph of the same room from the same camera position, with the same wide-angle lens and framing.',
-        'Keep everything that is in the blockout in the frame: do not crop, zoom in or move the camera closer.',
-        roomBrief ? `The room: ${roomBrief}` : '',
-        "Keep the room's shape, every wall, door and window opening, and the position, footprint and orientation of every furniture block — replace each colored box with a realistic, well-designed piece of the matching type standing in that exact spot.",
-        'Bright panes in the walls are windows with natural daylight. Doorways can show glimpses of the neighboring rooms; keep them consistent with the same home but quieter than the main room.',
-        `Style: ${stylePrompt || 'tasteful contemporary interior'}.`,
-        'Realistic materials and textures, soft natural daylight, subtle shadows. Architectural interior photography, high detail, no people, no text or labels.'
-    ].filter(Boolean).join(' ');
+    const prompt = roomRenderPrompt({ stylePrompt, roomBrief });
     const result = await callPremiumImageEdit(guideBase64, prompt, {
         sourceType: 'room3d',
         metadata: { stylePrompt: stylePrompt || null, roomName: (opts && opts.roomName) || null },
@@ -8135,6 +7833,10 @@ async function generateDesigns(options = {}) {
     // A paint is on its way (its own run starts once the wait is over): one version at a time.
     if (paintWait) {
         showToastMessage('Your paint is still being made. Wait for it, or cancel it first.', 'info');
+        return;
+    }
+    if (rearrange) {
+        showToastMessage('Finish rearranging first: Apply or Cancel.', 'info');
         return;
     }
     const fengShuiApply = options.fengShuiResult && options.imageSource;
@@ -8299,6 +8001,10 @@ async function generateDesigns(options = {}) {
         fullPrompt = buildFengShuiGenerationPrompt(options.fengShuiResult);
         negativePrompt = getFengShuiNegativePrompt();
         prompts = { shouldGenerate: true };
+        // The suggestions are instructions ("Turn the sofa to face the door").
+        // The staging model has no field for them and would just restyle.
+        nanoEditPrompt = fullPrompt;
+        nanoRouteReason = 'feng-shui';
     } else if (quickEditApply) {
         // Prompt is fully specified by the user's swatch picks; no wizard
         // context or base prompt needed.
@@ -8374,7 +8080,7 @@ async function generateDesigns(options = {}) {
                 fullPrompt = refinementText;
                 nanoEditPrompt = fullPrompt;
                 nanoRouteReason = 'refinement';
-            } else if (priorDesign.route === 'refinement' || priorDesign.route === 'quick-edit') {
+            } else if (['refinement', 'quick-edit', 'feng-shui'].includes(priorDesign.route)) {
                 // Regenerate with no new text after an instruction edit: another
                 // take of that same instruction, on the same model — not a
                 // re-stage by a model that can't read it.
@@ -8538,7 +8244,7 @@ async function generateDesigns(options = {}) {
         let usedFallback = false;
         let modelUsed = null;
         let savedDesignId = null;
-        const designSourceType = fengShuiApply
+        const designSourceType = nanoRouteReason === 'feng-shui'
             ? 'feng-shui'
             // Only genuine instruction edits are stored as 'quick-edit'. A full
             // wizard run is still a room design even when it routes to Nano
@@ -9025,7 +8731,7 @@ async function retryImageGeneration() {
             await onGenerationSuccess(imageUrl, {
                 prompt: retryPrompt,
                 model: modelUsed,
-                sourceType: retryIsInstructionEdit ? 'quick-edit' : 'room-design',
+                sourceType: retryIsInstructionEdit ? 'quick-edit' : design.route === 'feng-shui' ? 'feng-shui' : 'room-design',
                 metadata: { roomType: currentRoomType, ...shopMetadata() },
                 savedDesignId,
             });
@@ -9279,7 +8985,7 @@ async function callPremiumImageEdit(sourceImage, prompt, saveOptions = {}) {
     const apiPrompt = saveOptions.regionPrompt
         ? saveOptions.regionPrompt(prompt)
         : sourceType === 'room3d'
-        ? `${prompt} Keep the exact same camera framing, field of view, zoom level, and composition as the input image — do not crop, zoom in, or recompose. The output must show the entire original scene with no parts of the room cut off.`
+        ? keepFraming(prompt)
         : withRoomKept(prompt, saveOptions.keepChanges || []);
 
     // gpt-image-1 high-quality edits take 30–90s — never retry, each
@@ -9604,6 +9310,7 @@ function createFallbackDesigns() {
 }
 
 function displayDesigns(designs) {
+    closeRearrange();
     designCarousel.innerHTML = '';
 
     designs.forEach((design, index) => {
@@ -11617,6 +11324,7 @@ function setupRevealCheckbox(card, index) {
 
 function goBackToPreview() {
     endPaintWait();
+    closeRearrange();
     resultsSection.classList.add('hidden');
     const uploadSection = document.getElementById('upload-section');
     if (uploadSection) uploadSection.classList.remove('hidden');
@@ -11653,6 +11361,13 @@ function regenerateDesigns() {
     if (entry) {
         track('variation_started', { version: entry.label });
         generateDesigns({ variationOf: entry });
+        return;
+    }
+    // A rearranged version has no prompt to run again: doing the room over from
+    // it isn't what an empty box asks for.
+    if (getSelectedHistoryEntry()?.meta?.model === 'rearrange' && !refinementInput?.value.trim()) {
+        showToastMessage('Say what to change first, or use Rearrange to move the furniture again.', 'info');
+        refinementInput?.focus();
         return;
     }
     generateDesigns();
@@ -11855,29 +11570,6 @@ function ensureRoomTypeFromWizard() {
     } else {
         currentRoomType = isRoomActuallyEmpty ? 'empty' : 'furnished';
     }
-}
-
-function getFengShuiNegativePrompt() {
-    return 'blurry, distorted, out of frame, unrealistic shadows, text, watermark, signature, low quality, pixelated, artifacts, change walls, change windows, change floor, change ceiling, change doors, architectural changes, structural modifications, zoomed in, cropped, close-up, tighter framing, recomposed, cut off, parts of room missing, narrower field of view, different camera distance';
-}
-
-/** Apply all: the suggestions a picture can show, most important first. */
-function fengShuiShowable(result) {
-    const priorityOrder = { high: 0, medium: 1, low: 2 };
-    return (result?.suggestions || [])
-        .filter((s) => s.change !== 'advice' && (s.instruction || s.why))
-        .slice()
-        .sort((a, b) => (priorityOrder[a.priority] ?? 2) - (priorityOrder[b.priority] ?? 2));
-}
-
-function buildFengShuiGenerationPrompt(result) {
-    const suggestions = fengShuiShowable(result)
-        .slice(0, 5)
-        .map((s) => (s.instruction ? `${s.instruction}.` : s.why))
-        .filter(Boolean);
-
-    if (suggestions.length > 0) return suggestions.join(' ');
-    return result?.summary || 'Improve overall feng shui balance and energy flow in the room.';
 }
 
 /** User-facing copy for the results card after a feng shui apply generation completes. */
@@ -12388,17 +12080,8 @@ async function generateQuickEditWithNanoBanana(sourceImage, prompt, { skipSave =
         },
         body: JSON.stringify({
             version: NANO_BANANA_MODEL,
-            input: {
-                prompt: sentPrompt,
-                // The room, then "Your photo" when the prompt asks for its look.
-                image_input: runImages(imageInput, referenceImage, prompt),
-                // The photo's shape, rounded to the model's nearest fixed
-                // ratio (its default, stated so it stays). finishResult
-                // trims the rest; an area edit is sent in one of its shapes
-                // already, and stretched back below.
-                aspect_ratio: 'match_input_image',
-                output_format: 'png',
-            },
+            // The room, then "Your photo" when the prompt asks for its look.
+            input: nanoInput(runImages(imageInput, referenceImage, prompt), sentPrompt),
         }),
     }, 3, 3000);
 
@@ -12595,6 +12278,327 @@ function runLighting(key) {
 }
 
 let lightMenu = null;
+
+// ── Rearrange (src/rearrange.js, lib/rearrange.js) ──────────────────────────
+// Drag the furniture on the version on screen. The place a piece leaves is
+// cleared in the background; Apply spends one premium token and adds two
+// versions with everything else in the room as it was.
+
+const REARRANGE_CLEAR_URL = `${PROXY_SERVER_URL}/api/rearrange/clear`;
+const REARRANGE_MODEL_URL = `${PROXY_SERVER_URL}/api/rearrange/model`;
+const REARRANGE_APPLY_URL = `${PROXY_SERVER_URL}/api/rearrange/apply`;
+/** While the server has it in preview, only a browser that has opened ?rearrange=1 shows it (?rearrange=0 undoes that). */
+const REARRANGE_PREVIEW_KEY = 'decorait:rearrange';
+const REARRANGE_PREVIEW = (() => {
+    try {
+        const asked = new URLSearchParams(window.location.search).get('rearrange');
+        if (asked === '1') localStorage.setItem(REARRANGE_PREVIEW_KEY, '1');
+        else if (asked === '0') localStorage.removeItem(REARRANGE_PREVIEW_KEY);
+        return localStorage.getItem(REARRANGE_PREVIEW_KEY) === '1';
+    } catch {
+        return false;
+    }
+})();
+/** What was cleared and copied on a version, so closing and reopening doesn't do (and pay for) it again. */
+const rearrangeCleared = new Map();
+const REARRANGE_CLEARED_MAX = 6;
+
+function syncRearrangeAvailable() {
+    const btn = document.getElementById('results-rearrange-btn');
+    const mode = appConfig?.rearrange;
+    if (btn) btn.hidden = !(mode === 'on' || (mode === 'preview' && REARRANGE_PREVIEW));
+}
+
+function initRearrange() {
+    document.getElementById('results-rearrange-btn')?.addEventListener('click', () => {
+        if (rearrange) closeRearrange({ restoreFocus: true });
+        else startRearrange();
+    });
+}
+
+async function rearrangeRequest(url, payload) {
+    const resp = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${currentSession?.access_token || ''}` },
+        body: JSON.stringify(payload),
+        // The 3D copy is two models, one after the other.
+        signal: AbortSignal.timeout(url === REARRANGE_MODEL_URL ? 340_000 : 200_000),
+    });
+    const body = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw Object.assign(new Error(body.error || `HTTP ${resp.status}`), { status: resp.status, said: body.error, quota: body });
+    return body;
+}
+
+async function startRearrange() {
+    if (isEditBusy() || wholeRoomHeld('results')) return;
+    // Clearing the room costs us before Apply costs the user: only for someone who can go on to Apply.
+    setPendingGatedAction(() => startRearrange());
+    if (!hasTokensAvailable()) return;
+    setPendingGatedAction(null);
+    if (!requireEmailConfirmedForFeature('rearranging furniture')) return;
+    const source = getSelectedHistoryEntry()?.imageUrl;
+    const { container, img } = MASK_TARGETS.results();
+    if (!source || !container || !img?.getAttribute('src')) return;
+    if (maskScope === 'results') destroyMaskEditor();
+    closeLightMenu({ restoreFocus: false });
+    track('rearrange_open', {});
+
+    const token = {};
+    rearrange = { token, container, source, arranger: null, applying: false };
+    container.classList.add('masking', 'rearranging');
+    resultsSection?.classList.add('is-rearranging');
+    document.getElementById('results-rearrange-btn')?.setAttribute('aria-pressed', 'true');
+    buildRearrangeBar(container);
+    setRearrangeStatus('Finding the furniture…', { busy: true });
+    syncEditLocks();
+    syncRearrangeBar();
+    try {
+        const sets = await Promise.all([
+            // Without the walls and floor it still works, a little less exactly.
+            segmentsFor(source, 'surfaces').catch(() => []),
+            segmentsFor(source, 'things'),
+            segmentsFor(source, 'arrange').catch(() => []),
+        ]);
+        // Ids are per request: two sets can both have a "sofa-0".
+        const segs = cleanSegments(sets.flatMap((list, k) => list.map((s) => ({ ...s, id: `${k}:${s.id}` }))));
+        if (rearrange?.token !== token) return;
+        if (!hasPieces(segs)) {
+            closeRearrange();
+            showToastMessage("Couldn't find furniture to move in this photo.", 'info');
+            return;
+        }
+        const [photo, ...masks] = await Promise.all([loadImage(durableImageCache.get(source) || source), ...segs.map((s) => loadImage(s.png))]);
+        if (rearrange?.token !== token) return;
+        const arranger = new RoomRearranger({
+            container,
+            shown: img,
+            photo,
+            segs: segs.map((s, i) => ({ ...s, img: masks[i] })),
+            clear: async (payload) => (await rearrangeRequest(REARRANGE_CLEAR_URL, payload)).image,
+            copy: (payload) => rearrangeRequest(REARRANGE_MODEL_URL, payload),
+            saved: rearrangeCleared.get(source),
+        });
+        rearrange.arranger = arranger;
+        if (!arranger.pieces.length) {
+            closeRearrange();
+            showToastMessage("Couldn't find furniture to move in this photo.", 'info');
+            return;
+        }
+        arranger.onChange = () => {
+            if (rearrange) rearrange.failed = '';
+            syncRearrangeBar();
+        };
+        arranger.onTurn = (turn) => { rearrange?.bar?.querySelector('.rearrange-angle')?.replaceChildren(`${Math.round(turn)}°`); };
+        arranger.onAnnounce = (text) => setRearrangeStatus(text);
+        // The toolbar stays above the photo.
+        container.append(rearrange.status, rearrange.bar);
+        syncRearrangeBar();
+        arranger.canvas.focus({ preventScroll: true });
+    } catch (err) {
+        if (rearrange?.token !== token) return;
+        console.warn('[rearrange] could not start:', err?.message || err);
+        closeRearrange();
+        showToastMessage("Couldn't find the furniture in this photo. Try again.", 'error');
+    }
+}
+
+function buildRearrangeBar(container) {
+    const bar = document.createElement('div');
+    bar.className = 'rearrange-tools';
+    bar.innerHTML = `
+        <div class="photo-tools rearrange-turn" role="group" aria-label="Rotate" hidden>
+            <button type="button" class="photo-tool" data-act="left" aria-label="Rotate 15 degrees left" title="15° left"><i data-feather="rotate-ccw" aria-hidden="true"></i></button>
+            <span class="rearrange-angle" aria-live="polite">0°</span>
+            <button type="button" class="photo-tool" data-act="right" aria-label="Rotate 15 degrees right" title="15° right"><i data-feather="rotate-cw" aria-hidden="true"></i></button>
+            <button type="button" class="photo-tool photo-tool-text" data-act="straight">As it was</button>
+        </div>
+        <div class="photo-tools rearrange-bar" role="toolbar" aria-label="Rearrange">
+            <button type="button" class="photo-tool photo-tool-text" data-act="turn" aria-expanded="false" title="Rotate the piece you picked"><i data-feather="rotate-cw" aria-hidden="true"></i><span>Rotate</span></button>
+            <button type="button" class="photo-tool" data-act="undo" aria-label="Undo" title="Undo"><i data-feather="corner-up-left" aria-hidden="true"></i></button>
+            <span class="photo-tools-sep" aria-hidden="true"></span>
+            <button type="button" class="photo-tool photo-tool-text" data-act="cancel">Cancel</button>
+            <button type="button" class="photo-tool photo-tool-text photo-tool-primary" data-act="apply" title="Makes two versions. Uses one premium token.">Apply<span class="rearrange-cost"> · 1 token</span></button>
+        </div>`;
+    bar.addEventListener('pointerdown', (e) => e.stopPropagation());
+    bar.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const btn = e.target.closest('button');
+        const a = rearrange?.arranger;
+        if (!btn || btn.disabled) return;
+        const { act } = btn.dataset;
+        if (act === 'cancel') closeRearrange({ restoreFocus: true });
+        else if (act === 'undo') a?.undo();
+        else if (act === 'turn') toggleRotate();
+        else if (act === 'left') a?.turnTo(a.selectedPiece.turn - 15);
+        else if (act === 'right') a?.turnTo(a.selectedPiece.turn + 15);
+        else if (act === 'straight') a?.turnTo(0);
+        else if (act === 'apply') applyRearrange();
+    });
+    const status = document.createElement('div');
+    status.className = 'rearrange-status';
+    status.setAttribute('role', 'status');
+    container.append(status, bar);
+    rearrange.bar = bar;
+    rearrange.status = status;
+    feather.replace({ 'aria-hidden': 'true' });
+}
+
+/** Rotate, on the piece that's picked. The first time, its 3D copy has to be made. */
+function toggleRotate() {
+    const a = rearrange?.arranger;
+    const p = a?.selectedPiece;
+    if (!p) return;
+    // Pressed again puts the ring away; or, if the copy failed, tries again.
+    rearrange.turning = rearrange.turning === p && p.copy?.state === 'ready' ? null : p;
+    if (rearrange.turning && p.copy?.state !== 'ready') {
+        track('rearrange_rotate', {});
+        a.makeCopy(p);
+    }
+    syncRearrangeBar();
+}
+
+function setRearrangeStatus(text, { busy = false } = {}) {
+    if (!rearrange?.status) return;
+    rearrange.status.textContent = text;
+    rearrange.status.classList.toggle('is-busy', busy);
+}
+
+function syncRearrangeBar() {
+    if (!rearrange?.bar) return;
+    const { arranger: a, bar, applying } = rearrange;
+    const q = (act) => bar.querySelector(`[data-act="${act}"]`);
+    const picked = a?.selectedPiece;
+    // Rotate belongs to the piece it was pressed for.
+    if (rearrange.turning !== picked) rearrange.turning = null;
+    const rotating = !!rearrange.turning && picked.copy?.state === 'ready' && !applying;
+    q('turn').disabled = !picked || applying;
+    q('turn').setAttribute('aria-expanded', String(rotating));
+    q('undo').disabled = !a?.canUndo() || applying;
+    q('cancel').disabled = applying;
+    q('apply').disabled = !a?.hasMoves() || applying;
+    bar.querySelector('.rearrange-turn').hidden = !rotating;
+    if (rotating) bar.querySelector('.rearrange-angle').textContent = `${Math.round(picked.turn)}°`;
+    q('straight').disabled = !picked?.turn;
+    a?.setRotating(rotating, bar.offsetHeight + 12);
+    if (!a || applying) return;
+    const waiting = a.clearingPieces().map((p) => p.name.toLowerCase());
+    if (rearrange.failed) setRearrangeStatus(rearrange.failed);
+    else if (a.clearFailed && waiting.length) setRearrangeStatus("Couldn't clear the old spot yet. Apply tries again.");
+    else if (picked?.copy?.state === 'making') setRearrangeStatus(`Making a 3D copy of ${/\d$/.test(picked.name) ? picked.name.toLowerCase() : `the ${picked.name.toLowerCase()}`}, about a minute. You can keep moving things.`, { busy: true });
+    else if (picked?.copy?.state === 'failed') setRearrangeStatus(picked.copy.status === 429 ? "You've rotated a lot of furniture today. Rotate is back tomorrow." : "Couldn't make a 3D copy of this one. You can still move it, or press Rotate to try again.");
+    else if (rotating && !picked.turn) setRearrangeStatus('Drag the ring to rotate.');
+    else if (waiting.length) setRearrangeStatus('Clearing the old spot. Keep going.', { busy: true });
+    else if (a.hasMoves()) setRearrangeStatus('Apply makes two versions for 1 premium token.');
+    else if (picked) setRearrangeStatus(`${picked.name}: drag it, or press Rotate.`);
+    else setRearrangeStatus('Drag any piece of furniture.');
+}
+
+/** Two versions of the new layout, for one premium token. */
+async function applyRearrange() {
+    const session = rearrange;
+    const a = session?.arranger;
+    if (!a?.hasMoves() || session.applying || !hasTokensAvailable()) return;
+    const original = designHistory[0]?.id;
+    const photoNow = currentUploadedImage;
+    session.applying = true;
+    a.setLocked(true);
+    syncEditLocks();
+    syncRearrangeBar();
+    let spent = false;
+    trackGenerationStarted('rearrange', 'premium');
+    try {
+        if (a.clearingPieces().length) setRearrangeStatus('Clearing the old spot first…', { busy: true });
+        await a.whenCleared();
+        // Closed while that ran: nothing has been spent, so stop here.
+        if (rearrange !== session) return;
+        const job = a.job();
+        setRearrangeStatus('Making two versions. About 40 seconds.', { busy: true });
+        const { images } = await rearrangeRequest(REARRANGE_APPLY_URL, job.payload);
+        spent = true;
+        const made = [];
+        for (const image of images) made.push(await job.finish(image));
+        // Another photo was started meanwhile: these don't belong to it.
+        if (currentUploadedImage !== photoNow || designHistory[0]?.id !== original) return;
+        // The fuller one last: that's the one shown.
+        made.sort((x, y) => x.share - y.share);
+        // The pieces are the same ones: no paying again to rotate them there.
+        for (const { url } of made) rearrangeCleared.set(url, { layers: [], copies: job.copies });
+        showRearranged(made, job.names, rearrange === session);
+        track('rearrange_done', { pieces: job.names.length, versions: made.length });
+    } catch (err) {
+        console.warn('[rearrange] apply failed:', err?.message || err);
+        trackGenerationFailed('rearrange', err);
+        const text = err?.status === 429 ? quotaErrorMessage(err)
+            : err?.status === 402 ? "You're out of premium tokens."
+                : spent ? "The new versions couldn't be put together. Please try again."
+                    : "That didn't work, and no token was used. Your layout is still here: try Apply again.";
+        if (rearrange !== session) showToastMessage(text, 'error');
+        else {
+            // On the photo, not a toast: that would cover the Apply it says to press.
+            session.failed = text;
+            session.applying = false;
+            a.setLocked(false);
+            syncEditLocks();
+            syncRearrangeBar();
+        }
+        if (err?.status === 402) openUpgrade(premiumGate());
+    } finally {
+        if (spent) useTokenAfterSuccess();
+    }
+}
+
+/** Add the takes as versions and show the last one. */
+function showRearranged(made, names, onScreen) {
+    // "the sofa", but "chair 2".
+    const the = names.map((n) => (/\d$/.test(n) ? n : `the ${n}`));
+    const what = the.length < 2 ? the[0] : `${the.slice(0, -1).join(', ')} and ${the[the.length - 1]}`;
+    const base = getSelectedHistoryEntry();
+    const from = base?.meta;
+    const prompt = `Rearranged: ${what}`;
+    if (onScreen) closeRearrange();
+    for (const { url } of made) {
+        onGenerationSuccess(url, {
+            prompt,
+            model: 'rearrange',
+            sourceType: 'quick-edit',
+            // The same room, style and pieces, in other places.
+            metadata: from?.metadata || { roomType: currentRoomType },
+        });
+    }
+    const { url } = made[made.length - 1];
+    lastGeneratedImageUrl = url;
+    generatedDesigns = [{
+        id: 'design-0', title: 'Rearranged', description: `Moved ${what}.`, imageUrl: url,
+        originalImageUrl: generatedDesigns?.[0]?.originalImageUrl || currentUploadedImage,
+        prompt, negativePrompt: '', isFallback: false, loading: false, needsRetry: false, errorMessage: '', modelUsed: 'rearrange', sourceImage: base?.imageUrl,
+    }];
+    if (onScreen) displayDesigns(generatedDesigns);
+    updateResultsFengShuiButtonState();
+    const latest = designHistory[designHistory.length - 1]?.label;
+    const other = designHistory[designHistory.length - 2]?.label;
+    if (made[made.length - 1].share < 0.25) showToastMessage('A piece may be missing from these. Check them, and try again from the version before if so.', 'info');
+    else if (made.length > 1) showToastMessage(`Two versions made: this is ${latest}. ${other} is the other one.`, 'success');
+}
+
+function closeRearrange({ restoreFocus = false } = {}) {
+    if (!rearrange) return;
+    const { arranger, container, bar, status, source } = rearrange;
+    rearrange = null;
+    if (arranger) {
+        rearrangeCleared.delete(source);
+        rearrangeCleared.set(source, arranger.kept());
+        if (rearrangeCleared.size > REARRANGE_CLEARED_MAX) rearrangeCleared.delete(rearrangeCleared.keys().next().value);
+        arranger.destroy();
+    }
+    bar?.remove();
+    status?.remove();
+    container?.classList.remove('rearranging', 'masking');
+    resultsSection?.classList.remove('is-rearranging');
+    const btn = document.getElementById('results-rearrange-btn');
+    btn?.setAttribute('aria-pressed', 'false');
+    syncEditLocks();
+    if (restoreFocus) btn?.focus();
+}
 
 function initLighting() {
     const btn = document.getElementById('results-light-btn');

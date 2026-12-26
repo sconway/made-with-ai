@@ -152,7 +152,28 @@ export function createQuota({ supabase, monthlyLimit, getActiveSubscription, cur
     };
   }
 
+  /**
+   * Whether the user could pay for a premium generation now, without
+   * reserving one. For work done ahead of one (clearing the room for
+   * Rearrange), which only someone who can go on to Apply should start.
+   * false on a database error: this guards spending.
+   */
+  async function canReserveSlot(userId) {
+    const sub = await getActiveSubscription(userId);
+    if (sub) {
+      const used = sub.monthly_period_start === currentMonthStart() ? (sub.monthly_count || 0) : 0;
+      if (used < monthlyLimit) return true;
+    }
+    const { data, error } = await supabase.from('user_credits').select('credits').eq('user_id', userId).single();
+    if (error) {
+      if (error.code !== 'PGRST116') console.error('canReserveSlot error:', error);
+      return false;
+    }
+    return (data?.credits || 0) > 0;
+  }
+
   return {
+    canReserveSlot,
     reserveSubscriptionMonthlyGeneration,
     refundSubscriptionMonthlyGeneration,
     reserveFreeCredit,

@@ -1,0 +1,754 @@
+package app.decorait.core
+
+import app.decorait.core.image.ImageTools
+import app.decorait.core.net.Api
+import app.decorait.core.net.ApiException
+import app.decorait.core.net.fromDataUrl
+import app.decorait.core.net.json
+import app.decorait.core.plan.Item
+import app.decorait.core.plan.Measure
+import app.decorait.core.plan.Pick
+import app.decorait.core.plan.Placed
+import app.decorait.core.plan.Plan
+import app.decorait.core.plan.PlanAdvice
+import app.decorait.core.plan.PlanCatalog
+import app.decorait.core.plan.PlanDrawer
+import app.decorait.core.plan.PlanDrawing
+import app.decorait.core.plan.PlanEditor
+import app.decorait.core.plan.PlanFengShui
+import app.decorait.core.plan.PlanFurniture
+import app.decorait.core.plan.PlanShape
+import app.decorait.core.plan.PlanTool
+import app.decorait.core.plan.PlanUnit
+import app.decorait.core.plan.Pt
+import app.decorait.core.plan.Room
+import app.decorait.core.plan.RefImage
+import app.decorait.core.plan.SCALE
+import app.decorait.core.plan.Snaps
+import app.decorait.core.plan.around
+import app.decorait.core.plan.bounds
+import app.decorait.core.plan.distance
+import app.decorait.core.plan.enclosed
+import app.decorait.core.plan.inside
+import app.decorait.core.plan.read.Drawing
+import app.decorait.core.plan.read.Dxf
+import app.decorait.core.plan.read.Pdf
+import app.decorait.core.plan.read.Reading
+import app.decorait.core.plan.read.Underlay
+import app.decorait.core.plan.read.UnreadablePlan
+import app.decorait.core.plan.read.plain
+import app.decorait.core.plan.rooms
+import app.decorait.core.plan.svg
+import app.decorait.core.store.JsonFile
+import app.decorait.core.store.writeWhole
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
+import okio.ByteString.Companion.encodeUtf8
+import okio.FileSystem
+import okio.IOException
+import okio.Path
+import kotlin.io.encoding.Base64
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+
+/** The plan on this phone, so closing the app loses nothing. */
+@Serializable
+internal data class StoredPlan(val user: String, val id: String? = null, val name: String = "", val unsaved: Boolean = false, val state: JsonObject)
+
+/** @param preview a file */
+data class SavedPlan(val id: String, val name: String, val line: String?, val preview: String?)
+
+/** Something to ask before going on: a yes or no, or some words when there's a [field]. Then [PlanModel.answer] or [PlanModel.dismiss]. */
+class PlanAsk internal constructor(val title: String, val text: String?, val yes: String, /** What's in the text field; null: there isn't one. */ val field: String? = null, val hint: String = "", val limit: Int = 80, val destructive: Boolean = false, /** There's nothing to decide: only [yes]. */ val tells: Boolean = false, internal val then: (String) -> Unit)
+
+/** What's picked, and what can be done with it. Sizes are in the plan's units of measure, as they'd be typed. */
+data class PickedPart(
+    val title: String,
+    val width: String? = null, val depth: String? = null, val rotation: String? = null,
+    val turns: Boolean = false, val isDoor: Boolean = false, val stairsDown: Boolean? = null, val isLabel: Boolean = false,
+    val copies: Boolean = false, val detaches: Boolean = false,
+    /** A picture to trace, from 0 to 1. */
+    val opacity: Double? = null, val snapLabel: String? = null,
+    /** This phone can't show the picture. */
+    val unseen: Boolean = false,
+)
+
+class PlanTip internal constructor(val name: String, val principle: String, val text: String, /** high, medium or low */ val priority: String)
+
+/** How the furniture stands by feng shui, and a better way when there is one. */
+class PlanFeng internal constructor(val score: Int, val summary: String, val tips: List<PlanTip>, val now: PlanDrawing, val better: PlanDrawing?, val betterScore: Int?) {
+    /** Said when there's nothing to suggest. */
+    val nothing get() = if (tips.isNotEmpty()) null else if (score >= 8) "Your floor plan has good feng shui! No major changes suggested." else summary
+}
+
+data class PlanState(
+    val signedIn: Boolean = false,
+    /** Has a subscription: everything works. Without one, only walls. */
+    val full: Boolean = false,
+
+    // ── The list ──
+    /** null until it's been read. */
+    val saved: List<SavedPlan>? = null,
+    val loading: Boolean = false,
+    val failed: Boolean = false,
+    val openingId: String? = null,
+    /** The plan being worked on, to go back to. */
+    val working: String? = null,
+
+    // ── The editor ──
+    val editing: Boolean = false,
+    val name: String = "",
+    val empty: Boolean = true,
+    val unsaved: Boolean = false,
+    val tool: PlanTool = PlanTool.SELECT,
+    val hint: String = "",
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val canPaste: Boolean = false,
+    /** A wall or an opening is begun: "Done" ends it. */
+    val drawing: Boolean = false,
+    val picked: PickedPart? = null,
+    /** The room last tapped: its name, or "Unnamed room". */
+    val room: String? = null,
+    val grid: Boolean = true,
+    val snaps: Boolean = true,
+    val snapReach: Int = 20,
+    val dimensions: Boolean = true,
+    val wall: Int = 8,
+    val unit: PlanUnit = PlanUnit.FEET,
+
+    // ── What to draw: [back], then [base], then [over], all moved by [panX], [panY] and scaled by [zoom] ──
+    val back: List<PlanShape> = emptyList(),
+    val base: List<PlanShape> = emptyList(),
+    val over: List<PlanShape> = emptyList(),
+    val zoom: Double = 1.0,
+    val panX: Double = 0.0,
+    val panY: Double = 0.0,
+    /** For a screen reader. */
+    val described: String = "",
+
+    /** Saving, opening or working something out. */
+    val busy: String? = null,
+    val ask: PlanAsk? = null,
+    /** Said once; then [PlanModel.heard]. */
+    val said: String? = null,
+    /** A file to share or save; then [PlanModel.shared]. */
+    val file: String? = null,
+    val feng: PlanFeng? = null,
+    val withDimensions: Boolean = true,
+) {
+    val title get() = name.ifEmpty { "Untitled layout" }
+    val zoomLabel get() = "${(zoom * 100).roundToInt()}%"
+    val listTitle get() = if (!signedIn) "Sign in to draw floor plans" else if (failed) "Your floor plans didn’t load" else "No saved layouts yet"
+    val listText get() = if (!signedIn) "Draw rooms, place furniture and see them in 3D. Your plans are kept on your account." else if (failed) "Check your connection and try again." else "Draw one here, and use Save to keep it on your account."
+    fun locked(tool: PlanTool) = !full && tool != PlanTool.WALL && tool != PlanTool.SELECT
+}
+
+/** Drawing floor plans, and keeping them. Drawn by both apps. */
+class PlanModel internal constructor(
+    private val scope: CoroutineScope,
+    private val worker: CoroutineDispatcher,
+    private val account: StateFlow<AccountState>,
+    private val api: Api,
+    private val images: ImageTools,
+    private val words: Words,
+    private val fs: FileSystem,
+    private val draft: JsonFile<StoredPlan>,
+    private val dir: Path,
+) {
+    private val _state = MutableStateFlow(PlanState())
+    val state: StateFlow<PlanState> = _state.asStateFlow()
+    private val editor = PlanEditor()
+    private var drawer = PlanDrawer(editor.plan, editor.usualWall, PlanUnit.FEET)
+    private var drawn: Any? = null
+    private var id: String? = null
+    private var tapped: Room? = null
+    private var began = false
+    private var listing: Job? = null
+    private var keeping: Job? = null
+    private var working: Job? = null
+    /** Traced pictures already on this phone, by plan picture. "" can't be shown. */
+    private val traced = mutableMapOf<String, String>()
+    /** The ones that are lines from a DXF or PDF file. */
+    private val lines = mutableMapOf<String, Underlay.Kept?>()
+    /** Brings in DXF and PDF files, from [openFile]. */
+    val importer: ImportModel = ImportModel(scope, worker, api, images, ::imported)
+
+    init {
+        editor.use(PlanTool.WALL)
+        scope.launch {
+            var user: String? = null
+            account.collect { a ->
+                if (a.email != user) {
+                    if (user != null) clear()
+                    user = a.email
+                    if (a.signedIn) reopen(a.email.orEmpty())
+                }
+                _state.update { it.copy(signedIn = a.signedIn, full = a.subscribed) }
+            }
+        }
+        show()
+    }
+
+    // ── The list ────────────────────────────────────────────────────────────
+
+    /** The list came on screen. */
+    fun refresh() {
+        if (!account.value.signedIn) return
+        listing?.cancel()
+        _state.update { it.copy(loading = true, failed = false) }
+        listing = scope.launch {
+            try {
+                val cards = api.plans()
+                val list = withContext(worker) { cards.map { c -> SavedPlan(c.id, c.name.ifBlank { UNTITLED }, words.day(c.updatedAt), c.previewUrl?.let { fromDataUrl(it) }?.let { keep("preview-${c.previewUrl.encodeUtf8().sha256().hex().take(24)}.jpg", it) }) } }
+                _state.update { it.copy(saved = list, loading = false) }
+            } catch (_: ApiException) {
+                _state.update { it.copy(loading = false, failed = it.saved == null) }
+            }
+        }
+    }
+
+    /** An empty plan. */
+    fun new(): Unit = leaving { put(null, null, "") ; _state.update { it.copy(editing = true) } }
+
+    /** Back to the plan that was being drawn. */
+    fun carryOn() = _state.update { it.copy(editing = true) }
+
+    fun open(planId: String): Unit = leaving {
+        working?.cancel()
+        _state.update { it.copy(openingId = planId) }
+        working = scope.launch {
+            try {
+                val plan = api.plan(planId)
+                if (plan.state == null || !put(plan.state, plan.id, plan.name)) throw ApiException(null, "BAD_PLAN", "")
+                _state.update { it.copy(editing = true, said = "Layout loaded.") }
+            } catch (_: ApiException) {
+                say("Couldn’t open that layout. Check your connection and try again.")
+            } finally {
+                _state.update { it.copy(openingId = null) }
+            }
+        }
+    }
+
+    fun delete(planId: String) = ask(PlanAsk("Delete layout", "Delete this saved layout? This cannot be undone.", "Delete", destructive = true) {
+        scope.launch {
+            try {
+                try { api.deletePlan(planId) } catch (e: ApiException) { if (e.status != 404) throw e }
+                if (id == planId) { id = null; editor.unsaved = !editor.plan.empty; show(); store() }
+                _state.update { s -> s.copy(saved = s.saved?.filter { it.id != planId }, said = "Layout deleted.") }
+            } catch (_: ApiException) {
+                say("Couldn’t delete that layout. Try again in a moment.")
+            }
+        }
+    })
+
+    /** Out of the editor. The plan stays on this phone. */
+    fun close() {
+        editor.stopDrawing()
+        show()
+        _state.update { it.copy(editing = false, feng = null, ask = null) }
+        store()
+        refresh()
+    }
+
+    private fun leaving(then: () -> Unit) {
+        if (editor.unsaved && !editor.plan.empty) ask(PlanAsk("Unsaved changes", "“${_state.value.title}” has changes you haven’t saved. Leave without saving?", "Leave", destructive = true) { then() }) else then()
+    }
+
+    private fun put(state: JsonObject?, planId: String?, name: String): Boolean {
+        if (!editor.open(state)) return false
+        id = planId
+        tapped = null
+        editor.use(if (editor.plan.empty) PlanTool.WALL else PlanTool.SELECT)
+        _state.update { it.copy(name = name, feng = null) }
+        show()
+        store()
+        return true
+    }
+
+    // ── Saving ──────────────────────────────────────────────────────────────
+
+    fun save() {
+        if (!unlocked("Saving")) return
+        ask(PlanAsk("Save layout", null, "Save", _state.value.title, "Name") { name -> saveAs(name.trim().ifEmpty { UNTITLED }) })
+    }
+
+    private fun saveAs(name: String): Unit = work("Saving…", {
+        val same = api.planNamed(name)
+        if (same != null && same != id) ask(PlanAsk("Overwrite layout", "A layout named “$name” already exists. Overwrite it? The current saved version will be replaced.", "Overwrite", destructive = true) { work("Saving…", { write(same, name) }) { notSaved(name) } })
+        else write(same, name)
+    }) { notSaved(name) }
+
+    private fun notSaved(name: String): Unit = ask(PlanAsk("Couldn’t save your layout", "Check your connection. It’s still here on this phone.", "Try again") { saveAs(name) })
+
+    private suspend fun write(over: String?, name: String) {
+        val state = editor.plan.save()
+        val at = editor.revision
+        val saved = api.savePlan(over, name, state, picture(state, false, PREVIEW, 75))
+        id = saved
+        // Changes made while it was sent are still to be saved.
+        if (editor.revision == at) editor.unsaved = false
+        _state.update { it.copy(name = name, said = "Layout saved.") }
+        show()
+        store()
+    }
+
+    /** On this phone, a moment after the last change. */
+    private fun store() {
+        keeping?.cancel()
+        val user = account.value.email ?: return
+        val now = StoredPlan(user, id, _state.value.name, editor.unsaved, editor.plan.save())
+        val empty = editor.plan.empty && id == null
+        keeping = scope.launch { delay(SETTLE); withContext(worker) { if (empty) draft.delete() else draft.write(now) } }
+    }
+
+    private suspend fun reopen(user: String) {
+        val last = withContext(worker) { draft.read() }?.takeIf { it.user == user } ?: return
+        if (!editor.plan.empty || !editor.open(last.state)) return
+        id = last.id
+        editor.unsaved = last.unsaved
+        editor.use(PlanTool.SELECT)
+        _state.update { it.copy(name = last.name) }
+        show()
+    }
+
+    // ── Touches, in the view's points ───────────────────────────────────────
+
+    private var view = 0.0 to 0.0
+    /** Picking something makes the panel below grow. The plan mustn't jump under the finger, so it waits. */
+    fun size(width: Double, height: Double) { view = width to height; if (!began) { editor.setView(width, height); show() } }
+    private fun settle() { began = false; editor.setView(view.first, view.second) }
+    fun press(x: Double, y: Double) { began = true; editor.press(x, y); show() }
+    fun moveTo(x: Double, y: Double) { if (began) { editor.moveTo(x, y); show() } }
+
+    fun lift(x: Double, y: Double) {
+        if (!began) return
+        val again = tapped
+        tapped = null
+        when (val wants = editor.lift(x, y)) {
+            is PlanEditor.Wants.LabelAt -> ask(PlanAsk("Add a label", "Enter room label:", "Add", "", "Label") { edit { addLabel(it, wants.at) } })
+            is PlanEditor.Wants.TappedRoom -> { tapped = wants.room; if (again?.key == wants.room.key) nameRoom() }
+            null -> Unit
+        }
+        settle()
+        changed()
+    }
+
+    /** A second finger came down, or the touch was taken away. */
+    fun takeBack() { editor.takeBack(); settle(); show() }
+    fun pinch(by: Double, x: Double, y: Double, dx: Double, dy: Double) { editor.pan(dx, dy); editor.zoom(by, x, y); show() }
+    fun zoomIn() { editor.zoom(1.25); show() }
+    fun zoomOut() { editor.zoom(0.8); show() }
+    fun fit() { editor.fit(); show() }
+
+    // ── Tools ───────────────────────────────────────────────────────────────
+
+    fun use(tool: PlanTool) {
+        if (_state.value.locked(tool)) return locked("${tool.label} is part of full access.")
+        tapped = null
+        editor.use(tool)
+        show()
+    }
+
+    fun stopDrawing() { editor.stopDrawing(); changed() }
+    fun undo() { editor.undo(); changed() }
+    fun redo() { editor.redo(); changed() }
+    fun showGrid(on: Boolean) { _state.update { it.copy(grid = on) }; show() }
+    fun showDimensions(on: Boolean) { _state.update { it.copy(dimensions = on) }; show() }
+    fun snap(on: Boolean) { editor.snap.on = on; show() }
+    /** From 8 to 50. */
+    fun snapReach(units: Int) { editor.snap.threshold = units.coerceIn(8, 50).toDouble(); show() }
+    /** From 4 to 16. */
+    fun wallThickness(units: Int) { editor.usualWall = units.coerceIn(4, 16).toDouble(); show() }
+    fun measure(unit: PlanUnit) { _state.update { it.copy(unit = unit) }; show() }
+
+    fun clearAll() = ask(PlanAsk("Clear floor plan", "Clear the entire floor plan?", "Clear", destructive = true) { put(null, null, "") })
+
+    // ── What's picked ───────────────────────────────────────────────────────
+
+    fun selectAll() { editor.selectAll(); show() }
+    fun letGo() { tapped = null; editor.letGo(); show() }
+    fun deletePicked() = edit { delete() }
+    fun copy() { editor.copy(); show() }
+    fun paste() = edit { paste() }
+    fun duplicate() = edit { duplicate() }
+    fun mirror() = edit { mirror() }
+    fun detach() = edit { detach() }
+    fun turn(degrees: Double) = edit { turnBy(degrees) }
+    fun reverseDoor() = edit { reverseDoor() }
+    fun invertDoor() = edit { invertDoor() }
+    fun flipStairs() = edit { flipStairs() }
+
+    /** As typed; what isn't a number stays as it was. */
+    fun resize(width: String?, depth: String?, rotation: String?) {
+        val now = _state.value.picked ?: return
+        fun new(typed: String?, was: String?) = typed?.takeIf { it.trim() != was }?.trim()?.replace(',', '.')?.toDoubleOrNull()
+        val w = new(width, now.width)?.takeIf { it > 0 }
+        val d = new(depth, now.depth)?.takeIf { it > 0 }
+        val r = new(rotation, now.rotation)
+        if (w != null || d != null || r != null) edit { resize(w, d, r) } else show()
+    }
+
+    fun renameLabel() {
+        val label = (editor.only as? Pick.OfLabel)?.label ?: return
+        ask(PlanAsk("Edit label", null, "Save", label.text, "Label") { edit { rename(it) } })
+    }
+
+    /** The room last tapped. */
+    fun nameRoom() {
+        val room = tapped ?: return
+        ask(PlanAsk("Name this room", null, "Save", editor.plan.roomNames[room.key].orEmpty(), "Room name") { edit { nameRoom(room, it) } })
+    }
+
+    fun add(piece: PlanFurniture) {
+        if (!unlocked("Furniture")) return
+        edit { addFurniture(piece.id, piece.name, piece.width, piece.height, mapOf("color" to JsonPrimitive(piece.color))) }
+    }
+
+    // ── A picture to trace ──────────────────────────────────────────────────
+
+    fun addPicture(bytes: ByteArray) {
+        if (!unlocked("Tracing a picture")) return
+        work("Opening the picture…", {
+            val (jpeg, size) = withContext(worker) { images.toRoomPhoto(bytes, TRACED)?.let { it to images.size(it) } ?: (null to null) }
+            if (jpeg == null || size == null) return@work say("That picture didn’t open. Try another one.")
+            val url = withContext(worker) { "data:image/jpeg;base64," + Base64.encode(jpeg) }
+            edit { addPicture(url, size.width, size.height, mapOf("originalWidth" to JsonPrimitive(size.width), "originalHeight" to JsonPrimitive(size.height))) }
+        })
+    }
+    fun pictureFailed() = say("That picture didn’t open. Try another one.")
+
+    fun fade(opacity: Double) { editor.fade(opacity); show() }
+    fun centerPicture() = edit { centerPicture() }
+
+    /** Finds the lines on the picture, or turns them on and off. */
+    fun snapToPicture() {
+        val picture = (editor.only as? Pick.OfPicture)?.picture ?: return
+        picture.snaps?.let { snaps -> return edit { snapTo(picture.id, snaps.turned(!snaps.on)) } }
+        work("Detecting lines…", {
+            val snaps = withContext(worker) {
+                val bytes = fromDataUrl(picture.dataUrl)
+                val size = bytes?.let(images::size)
+                if (bytes == null || size == null) null else images.pixels(bytes, Snaps.widthFor(size.width, size.height))?.let { Snaps.find(it, size.width, size.height) }
+            }
+            if (snaps == null || snaps.across.isEmpty() && snaps.down.isEmpty()) say("Could not analyze this image for snap points.") else edit { snapTo(picture.id, snaps) }
+        })
+    }
+
+    // ── Files ───────────────────────────────────────────────────────────────
+
+    fun withDimensions(on: Boolean) = _state.update { it.copy(withDimensions = on) }
+
+    fun exportPng() = export("floor-plan.png") { state ->
+        picture(state, _state.value.withDimensions, null, null)
+    }
+
+    fun exportSvg() = export("floor-plan.svg") { state ->
+        val dimensions = _state.value.withDimensions
+        val unit = _state.value.unit
+        val wall = editor.usualWall
+        withContext(worker) { copy(state).let { plan -> finished(plan, wall, unit, dimensions).svg(plan.pictures.associate { it.id to it.dataUrl }).encodeToByteArray() } }
+    }
+
+    fun exportFile() = export("decorait-layout-${words.fullDay().second}.decorait-layout.json", "Layout saved as file.") { state ->
+        withContext(worker) { pretty.encodeToString(JsonObject.serializer(), buildJsonObject { put("format", FORMAT); put("version", 1); put("state", state) }).encodeToByteArray() }
+    }
+
+    private fun export(name: String, done: String? = null, make: suspend (JsonObject) -> ByteArray?) {
+        if (!unlocked("Exporting")) return
+        if (editor.plan.empty) return say("There’s nothing to export yet. Draw something first.")
+        work("Preparing the file…", {
+            val path = make(editor.plan.save())?.let { withContext(worker) { keep(name, it) } }
+            _state.update { if (path == null) it.copy(said = "The file couldn’t be made. This phone may be out of space.") else it.copy(file = path, said = done) }
+        })
+    }
+
+    /** The app has shown the file. */
+    fun shared() = _state.update { it.copy(file = null) }
+
+    /** A layout file, or a DXF or PDF drawing. @param name with its ending */
+    fun openFile(name: String, bytes: ByteArray) {
+        val start = bytes.copyOf(min(bytes.size, 1024)).decodeToString()
+        val ending = name.substringAfterLast('.', "").lowercase()
+        when {
+            ending == "dwg" || start.startsWith("AC10") -> failed("DWG files can’t be read directly yet. In your CAD app, use “Save As” → DXF and import that file.")
+            ending == "pdf" || "%PDF-" in start -> bringIn(name) { Pdf.read(bytes) }
+            ending == "dxf" -> bringIn(name) { Dxf.read(bytes.decodeToString()) }
+            else -> openLayout(bytes)
+        }
+    }
+
+    private fun failed(why: String) = ask(PlanAsk("Import failed", why, "OK", tells = true) {})
+
+    private var replaces = false
+
+    /** Reads the drawing, for [importer] to go through with them. */
+    private fun bringIn(file: String, read: () -> Drawing) {
+        replaces = _state.value.editing
+        fun go() = work("Reading the drawing…", {
+            val found = withContext(worker) { try { Result.success(Reading.of(file, read())) } catch (e: UnreadablePlan) { Result.failure(e) } catch (e: RuntimeException) { Result.failure(e) } }
+            found.fold({ importer.begin(it) }, { failed((it as? UnreadablePlan)?.message ?: "Could not read this file.") })
+        })
+        if (!replaces) leaving(::go)
+        else if (editor.plan.empty) go()
+        else ask(PlanAsk("Import floor plan", "Replace the current layout with the imported floor plan? You can undo this.", "Replace") { go() })
+    }
+
+    /** One step to undo, when it's in a plan that was open. */
+    private fun imported(from: Reading, built: Reading.Built) {
+        val l = built.layout
+        val plan = Plan().apply {
+            corners = l.corners; walls = l.walls; furniture = l.furniture
+            pictures = listOfNotNull(built.under?.let { u -> RefImage(Plan.newId("ref-image-import"), u.dataUrl, u.x, u.y, u.width, u.height, 1.0, rest = mapOf("originalWidth" to JsonPrimitive(u.width), "originalHeight" to JsonPrimitive(u.height), "name" to JsonPrimitive("Original drawing (${from.file})"))) })
+        }
+        // A name within a room is that room's.
+        val rooms = plan.rooms()
+        val names = LinkedHashMap<String, String>()
+        plan.labels = l.labels.filter { label -> val key = rooms.find { inside(Pt(label.x, label.y), it.points) }?.key; if (key == null || key in names) true else { names[key] = label.text; false } }
+        plan.roomNames = names
+        val state = plan.save()
+        tapped = null
+        if (replaces) { editor.use(PlanTool.SELECT); editor.change { it.restore(state) } } else { put(state, null, ""); editor.unsaved = true }
+        editor.fit()
+        changed()
+        fun some(n: Int, what: String) = if (n > 0) "$n $what" else null
+        val parts = listOfNotNull("${l.walls.size} walls", some(l.report.doors, "doors"), some(l.report.windows, "windows"), some(names.size, "named rooms"), some(l.report.furniture, "furniture"))
+        val size = if (l.report.width > 0) " · ${plain(l.report.width)} × ${plain(l.report.height)} ft" else ""
+        _state.update { it.copy(editing = true, said = ("Imported ${parts.joinToString()}$size. The original drawing is kept underneath. " + (from.warnings + l.report.warnings).distinct().joinToString(" ")).trim()) }
+    }
+
+    private fun openLayout(bytes: ByteArray): Unit = leaving {
+        work("Opening the file…", {
+            val state = withContext(worker) {
+                val file = try { json.parseToJsonElement(bytes.decodeToString().removePrefix("\uFEFF")) as? JsonObject } catch (_: IllegalArgumentException) { null }
+                (file?.get("state") as? JsonObject)?.takeIf { (file["format"] as? JsonPrimitive)?.contentOrNull in FORMATS }
+            }
+            if (state == null || !put(state, null, "")) return@work say("That isn’t a DecorAIt layout, DXF or PDF file.")
+            editor.unsaved = true
+            show()
+            store()
+            _state.update { it.copy(editing = true, said = "Layout loaded from file.") }
+        })
+    }
+    fun fileFailed() = say("Could not read the file.")
+
+    private fun copy(state: JsonObject) = Plan().apply { restore(state) }
+
+    private fun finished(plan: Plan, wall: Double, unit: PlanUnit, dimensions: Boolean): PlanDrawing =
+        PlanDrawer(plan, wall, unit).plan(finished = true, dimensions = dimensions).let { shapes -> (shapes.around(20.0) ?: plan.bounds()).let { PlanDrawing(shapes, it.x, it.y, it.width, it.height) } }
+
+    /** @param longest its longer side; null: twice the plan's size, or as much as a phone can hold */
+    private suspend fun picture(state: JsonObject, dimensions: Boolean, longest: Int?, quality: Int?): ByteArray? {
+        val wall = editor.usualWall
+        val unit = _state.value.unit
+        return withContext(worker) {
+            val plan = copy(state)
+            val drawing = finished(plan, wall, unit, dimensions)
+            val by = if (longest != null) longest / max(drawing.width, drawing.height) else min(2.0, sqrt(MOST_PIXELS / (drawing.width * drawing.height)))
+            images.plan(drawing, max(1, (drawing.width * by).roundToInt()), max(1, (drawing.height * by).roundToInt()), plan.pictures.mapNotNull { p -> fromDataUrl(p.dataUrl)?.let { p.id to it } }.toMap(), quality)
+        }
+    }
+
+    private fun keep(name: String, bytes: ByteArray): String? = (dir / name).takeIf { writeWhole(fs, it) { bytes } }?.toString()
+
+    // ── Feng shui ───────────────────────────────────────────────────────────
+
+    private var better: List<Placed>? = null
+
+    fun fengShui() {
+        if (!unlocked("Feng shui")) return
+        val plan = editor.plan
+        when {
+            plan.enclosed() > 1 -> return say("Feng shui analysis only supports single-room layouts. Your plan has multiple enclosed rooms.")
+            plan.furniture.isEmpty() && plan.walls.isEmpty() -> return say("Draw walls and add furniture in the layout editor before running feng shui analysis.")
+            plan.furniture.isEmpty() -> return say("Add furniture to your floor plan first. Feng shui analysis rearranges furniture — it won’t modify walls, doors, or windows.")
+        }
+        val state = plan.save()
+        val wall = editor.usualWall
+        val unit = _state.value.unit
+        work("Checking the feng shui…", {
+            val (found, best) = withContext(worker) {
+                val copy = copy(state)
+                val rules = PlanFengShui(copy, wall)
+                val report = rules.report()
+                val best = if (report.score >= GOOD) null else (0 until PlanFengShui.ATTEMPTS).mapNotNull { rules.rearranged(it) }
+                    .map { it to PlanFengShui(copy, wall, PlanFengShui.with(copy.furniture, it)).report().score }.maxByOrNull { it.second }?.takeIf { it.second >= GOOD }
+                fun drawn(items: List<Item>) = copy.bounds().let { PlanDrawing(PlanDrawer(copy, wall, unit).plan(items), it.x, it.y, it.width, it.height) }
+                PlanFeng(report.score, report.summary, report.advice.map { it.tip() }, drawn(copy.furniture), best?.let { drawn(PlanFengShui.with(copy.furniture, it.first)) }, best?.second) to best?.first
+            }
+            better = best
+            _state.update { it.copy(feng = found) }
+        })
+    }
+
+    private fun PlanAdvice.tip() = PlanTip(name.ifEmpty { "Furniture" }, principle, text, priority)
+
+    fun applyBetter() {
+        val places = better ?: return
+        edit { change { plan -> plan.furniture = PlanFengShui.with(plan.furniture, places) } }
+        _state.update { it.copy(feng = null, said = "Layout applied.") }
+    }
+
+    fun closeFeng() = _state.update { it.copy(feng = null) }
+
+    // ── For the room renders ────────────────────────────────────────────────
+
+    /** A copy of the plan as it is, with the usual wall's thickness; null, and why is said, when it has no rooms. */
+    internal fun forRooms(): Pair<Plan, Double>? {
+        if (!unlocked("Rendering a room")) return null
+        if (drawer.rooms.isEmpty()) { say("Draw an enclosed room first to render it in 3D."); return null }
+        return copy(editor.plan.save()) to editor.usualWall
+    }
+
+    // ── Asking and saying ───────────────────────────────────────────────────
+
+    fun answer(words: String = "") {
+        val ask = _state.value.ask ?: return
+        _state.update { it.copy(ask = null) }
+        ask.then(words.take(ask.limit))
+    }
+    fun dismiss() = _state.update { it.copy(ask = null) }
+    fun heard() = _state.update { it.copy(said = null) }
+
+    private fun ask(ask: PlanAsk) = _state.update { it.copy(ask = ask) }
+    private fun say(words: String) = _state.update { it.copy(said = words) }
+    private fun locked(what: String) = say("$what It comes with a DecorAIt subscription.")
+    private fun unlocked(what: String): Boolean { if (!_state.value.full) locked("$what is part of full access."); return _state.value.full }
+
+    private fun work(saying: String, block: suspend () -> Unit, failed: ((ApiException) -> Unit)? = null) {
+        if (_state.value.busy != null) return
+        _state.update { it.copy(busy = saying) }
+        working = scope.launch {
+            var problem: ApiException? = null
+            try { block() } catch (e: ApiException) { problem = e } finally { _state.update { it.copy(busy = null) } }
+            problem?.let { if (failed != null) failed(it) else say(it.message) }
+        }
+    }
+
+    // ── What's on the screen ────────────────────────────────────────────────
+
+    private fun edit(how: PlanEditor.() -> Unit) { editor.how(); changed() }
+
+    private fun changed() { show(); store() }
+
+    private fun show() {
+        val s = _state.value
+        val e = editor
+        val plan = e.plan
+        val now = listOf(e.revision, e.picked.map { it.id }, s.unit, e.usualWall)
+        val base = if (now == drawn) s.base else {
+            drawer = PlanDrawer(plan, e.usualWall, s.unit, plan.pictures.mapNotNull { p -> lines.getOrPut(p.id) { Underlay.read(p.dataUrl) }?.let { p.id to it } }.toMap()).apply { files = plan.pictures.mapNotNull { p -> file(p.id, p.dataUrl)?.let { p.id to it } }.toMap() }
+            drawn = now
+            drawer.plan(picked = e.picked.map { it.id }.toSet())
+        }
+        // Undo or a dragged wall can take the room away.
+        tapped = tapped?.let { t -> drawer.rooms.find { it.key == t.key } }
+        val rooms = drawer.rooms.size
+        _state.update {
+            it.copy(
+                working = if (plan.empty && id == null) null else it.title,
+                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = e.tool.hint, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
+                picked = picked(), room = tapped?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" },
+                snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = e.usualWall.roundToInt(),
+                back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions), zoom = e.zoom, panX = e.panX, panY = e.panY,
+                described = "Floor plan with ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture",
+            )
+        }
+    }
+
+    private fun count(n: Int, what: String) = "$n $what${if (n == 1) "" else "s"}"
+
+    private fun picked(): PickedPart? {
+        val e = editor
+        fun size(units: Double) = Measure.fixed(units / SCALE, 1)
+        if (e.picked.isEmpty()) return null
+        val copies = e.canCopy
+        return when (val p = e.only) {
+            null -> PickedPart("${e.picked.size} selected", turns = true, copies = copies, detaches = e.canDetach)
+            is Pick.OfWall -> PickedPart("Wall · ${Measure.length(distance(p.wall.start, p.wall.end) / SCALE, _state.value.unit)}", turns = true, detaches = e.canDetach)
+            is Pick.OfItem -> PickedPart(p.item.name.ifEmpty { "Furniture" }, size(p.item.width), size(p.item.height), Measure.fixed(p.item.rotation, 0), turns = true, stairsDown = if (p.item.typeId == Plan.STAIRS) p.item.direction == "down" else null, copies = copies)
+            is Pick.OfLabel -> PickedPart("Label · ${p.label.text}", isLabel = true, copies = copies)
+            is Pick.OfOpening -> PickedPart(opening(p.opening.type), size(p.opening.width), isDoor = p.opening.type == "door")
+            is Pick.OfFree -> PickedPart(opening(p.opening.type), size(distance(p.opening.start, p.opening.end)), isDoor = p.opening.type == "door")
+            is Pick.OfPicture -> PickedPart(
+                if (lines[p.picture.id] != null) "Original drawing" else "Reference image", opacity = p.picture.opacity, unseen = traced[p.picture.id].isNullOrEmpty() && lines[p.picture.id] == null,
+                snapLabel = if (lines[p.picture.id] != null) null else p.picture.snaps?.let { if (it.on) "Snap: on · ${it.corners.size} pts" else "Snap: off" } ?: "Snap to image",
+            )
+        }
+    }
+
+    private fun opening(type: String) = when (type) { "door" -> "Door"; "garage" -> "Garage door"; else -> "Window" }
+
+    /** Written once, for the app to draw. */
+    private fun file(picture: String, dataUrl: String): String? = traced.getOrPut(picture) {
+        val bytes = if (dataUrl.startsWith("data:image/svg")) null else fromDataUrl(dataUrl)
+        if (bytes == null || images.size(bytes) == null) "" else keep("traced-${dataUrl.encodeUtf8().sha256().hex().take(24)}.img", bytes).orEmpty()
+    }.ifEmpty { null }
+
+    private fun clear() {
+        listing?.cancel()
+        working?.cancel()
+        keeping?.cancel()
+        editor.open(null)
+        editor.use(PlanTool.WALL)
+        id = null
+        tapped = null
+        better = null
+        traced.clear()
+        lines.clear()
+        importer.clear()
+        _state.update { PlanState(signedIn = it.signedIn, full = it.full) }
+        show()
+    }
+
+    /** Signing out: no plan of theirs stays on the phone. */
+    internal suspend fun forget() {
+        listOf(listing, working, keeping).forEach { it?.cancelAndJoin() }
+        clear()
+        withContext(worker) { draft.delete(); try { fs.deleteRecursively(dir) } catch (_: IOException) { } }
+    }
+
+    /** What can be put on a plan, by kind of room. */
+    fun furniture(category: String): List<PlanFurniture> = PlanCatalog.furniture.filter { it.category == category }
+
+    /** How a piece looks from above. */
+    fun drawing(piece: PlanFurniture): PlanDrawing {
+        val item = Item("", piece.id, piece.name, 0.0, 0.0, piece.width * SCALE, piece.height * SCALE)
+        val side = max(item.width, item.height) * 1.08
+        return PlanDrawing(PlanDrawer(Plan(), 8.0, PlanUnit.FEET).plan(listOf(item)), item.width / 2 - side / 2, item.height / 2 - side / 2, side, side)
+    }
+
+    /** "living" → "Living" */
+    fun categoryName(category: String) = category.replaceFirstChar(Char::uppercase)
+
+    private companion object {
+        const val UNTITLED = "Untitled layout"
+        const val FORMAT = "decorait-layout"
+        val FORMATS = setOf(FORMAT, "decorai-layout")
+        const val PREVIEW = 120
+        const val TRACED = 2000
+        const val GOOD = 8
+        const val SETTLE = 600L
+        /** 4000 × 4000, about 64 MB while it's drawn. */
+        const val MOST_PIXELS = 16_000_000.0
+        val pretty = Json { prettyPrint = true; prettyPrintIndent = "  " }
+    }
+}

@@ -9,7 +9,7 @@ import Stripe from 'stripe';
 import nodemailer from 'nodemailer';
 import { createClient } from '@supabase/supabase-js';
 import { classifyPlan, Anthropic as PlanAnthropic } from './planClassifier.js';
-import { createRateLimiter, createSharedRateStore } from './lib/rateLimit.js';
+import { createAccountLimiter, createRateLimiter, createSharedRateStore } from './lib/rateLimit.js';
 import { sanitizeClientError } from './lib/clientErrors.js';
 import {
   createShares,
@@ -22,12 +22,21 @@ import {
   SHARE_CACHE_SECONDS,
 } from './lib/shares.js';
 import { createRooms, createRoomsRouter } from './lib/rooms.js';
+import { createPhotos, resolveImageRefs, PHOTO_MAX_BYTES } from './lib/photos.js';
+import { createImageProviders } from './lib/imageProviders.js';
+import { createJobStore } from './lib/jobStore.js';
+import { createJobs, createJobsRouter } from './lib/jobs.js';
+import { createPush } from './lib/push.js';
+import { createEntitlements } from './lib/entitlements.js';
+import { createAccounts, DeleteAccountError } from './lib/account.js';
 import { createQuota } from './lib/quota.js';
 import { createFreeDailyCap } from './lib/freeDailyCap.js';
 import { UPSCALE_MODEL, isUpscale, upscaleInput } from './lib/upscale.js';
 import { editImageParts } from './lib/editImages.js';
 import { paintOutlinePrompt, readOutlineRequest } from './lib/paintOutline.js';
 import { openaiImageModel, paintOutlineQuality, readEditSize } from './lib/openaiImage.js';
+import { REARRANGE_TAKES, readApplyRequest, readClearRequest, readWholeRequest, rearrangeMode } from './lib/rearrange.js';
+import { PIECE_MODEL, makePieceModel } from './lib/pieceModel.js';
 import { createGenerationEvents, parseModelCosts, modelLabel } from './lib/generationEvents.js';
 import { isReturnPath } from './src/upgrade.js';
 import { parseShopConfig } from './src/shop.js';
@@ -461,7 +470,9 @@ async function persistGeneratedDesign(userId, { imageSource, prompt, model, sour
 
 // Premium generation accounting (monthly quota + tokens) lives in lib/quota.js
 // so every branch can be unit-tested against a fake database.
-const { reserveSlotForUser } = createQuota({
+const {
+  reserveSlotForUser, canReserveSlot, refundSubscriptionMonthlyGeneration, refundFreeCredit,
+} = createQuota({
   supabase,
   monthlyLimit: SUBSCRIPTION_MONTHLY_LIMIT,
   getActiveSubscription,
@@ -602,6 +613,109 @@ refreshRoomsReady().then((ready) => {
   }
 });
 
+// ── For the native apps: photos by reference, jobs, push, accounts ──────────
+// The web app uses none of this. Tables: sql/generation_jobs.sql and
+// sql/subscription_entitlements.sql.
+const entitlements = createEntitlements({ supabase });
+const push = createPush({ supabase, fetchImpl: fetch });
+const photos = createPhotos({ supabase, bucket: DESIGNS_STORAGE_BUCKET });
+
+/** An image one of this account's requests refers to: a photo it sent, or what one of its jobs made. */
+async function readImageRef(userId, ref) {
+  if (ref.kind === 'photo') return photos.read(userId, ref.id);
+  if (!(await refreshJobsReady())) return null;
+  const storagePath = await jobs.resultPath(userId, ref.id);
+  if (!storagePath) return null;
+  const { data, error } = await supabase.storage.from(DESIGNS_STORAGE_BUCKET).download(storagePath);
+  if (error || !data) return null;
+  return { buffer: Buffer.from(await data.arrayBuffer()), mime: data.type || 'image/jpeg' };
+}
+/** Middleware: these body fields may be "photo:<id>" or "job:<id>" instead of a data URL. */
+const imageRefs = (...fields) => resolveImageRefs(fields, {
+  getUser: (req, res) => getAuthUser(req, res, { requireConfirmed: true }),
+  readRef: readImageRef,
+});
+
+const jobs = createJobs({
+  store: createJobStore({ supabase }),
+  providers: createImageProviders({
+    fetchImpl: fetch,
+    openaiModel: openaiImageModel(),
+    longTimeoutMs: PROVIDER_LONG_TIMEOUT_MS,
+    keys: () => ({ openai: process.env.OPENAI_API_KEY, replicate: process.env.REPLICATE_API_KEY }),
+  }),
+  readRef: readImageRef,
+  async reserve(userId, cost) {
+    if (cost === 'premium') return reserveSlotForUser(userId);
+    const slot = await reserveFreeDailyGeneration(userId);
+    if (slot.ok) return { ...slot, kind: 'free', day: new Date().toISOString().slice(0, 10) };
+    return {
+      ok: false,
+      status: 429,
+      body: {
+        error: `You've used today's ${slot.limit} free designs. They reset at midnight UTC — premium generations still work in the meantime.`,
+        code: 'DAILY_FREE_LIMIT',
+        dailyLimit: slot.limit,
+      },
+    };
+  },
+  // For a job whose own server is gone: what the row says was reserved.
+  async refundRow(row) {
+    if (row.slot_kind === 'subscription') return refundSubscriptionMonthlyGeneration(row.user_id);
+    if (row.slot_kind === 'credits') return refundFreeCredit(row.user_id);
+    if (row.slot_kind === 'free') {
+      const { error } = await supabase.rpc('refund_free_generation', { p_user_id: row.user_id, p_day: row.slot_day });
+      if (error) throw new Error(error.message);
+    }
+  },
+  async fetchImage(url) {
+    const image = await resolveImageBuffer(url);
+    return { buffer: image.buffer, mime: image.contentType };
+  },
+  async saveFile(storagePath, image) {
+    const { error } = await supabase.storage.from(DESIGNS_STORAGE_BUCKET)
+      .upload(storagePath, image.buffer, { contentType: image.mime, upsert: true });
+    if (error) throw new Error(error.message || 'upload failed');
+  },
+  async removeFiles(paths) {
+    const { error } = await supabase.storage.from(DESIGNS_STORAGE_BUCKET).remove(paths);
+    if (error) throw new Error(error.message || 'remove failed');
+  },
+  signUrl: (storagePath) => createSignedDesignUrl(storagePath),
+  notify: (userId, message) => push.notify(userId, message),
+  events: { recordGenerationStarted, recordGenerationOutcome, recordGenerationComplete },
+  openaiLabel: `openai/${openaiImageModel()}`,
+  countPremium: incrementLifetimeGenerations,
+  isModelAllowed: (model) => REPLICATE_ALLOWED_MODELS.has(model),
+});
+
+// Off until the table exists; re-checked like rooms, so running the SQL turns it on.
+let jobsReady = false;
+let jobsCheckedAt = 0;
+async function refreshJobsReady() {
+  if (jobsReady || !supabase) return jobsReady;
+  if (Date.now() - jobsCheckedAt < 60_000) return false;
+  jobsCheckedAt = Date.now();
+  jobsReady = await createJobStore({ supabase }).probe().catch(() => false);
+  if (jobsReady) console.log('[jobs] Generation jobs enabled');
+  return jobsReady;
+}
+refreshJobsReady().then((ready) => {
+  if (!ready && supabase) console.warn('[jobs] generation_jobs table not found — the native apps cannot generate. Run sql/generation_jobs.sql in Supabase.');
+});
+setInterval(() => {
+  refreshJobsReady().then((ready) => (ready ? jobs.sweep() : null))
+    .catch((err) => console.warn('[jobs] clean-up failed:', err?.message || err));
+}, 30_000).unref();
+
+const accounts = createAccounts({
+  supabase,
+  bucket: DESIGNS_STORAGE_BUCKET,
+  entitlements,
+  cancelStripe: (id) => stripe.subscriptions.cancel(id),
+  forget: (userId) => photos.forgetUser(userId),
+});
+
 /** The site's public origin, for links that leave the app. No trailing slash. */
 function publicBaseUrl(req) {
   return (process.env.APP_URL || `${req.protocol}://${req.get('host')}`).replace(/\/+$/, '');
@@ -637,20 +751,24 @@ function userKey(req) {
 
 const ONE_MIN = 60 * 1000;
 // General limiter: all API/proxy traffic per IP (covers frequent polling).
-const generalLimiter = createRateLimiter({
+// Signed in, the account carries the limit and its IP gets SHARED_IP_FACTOR
+// times it: phones on one mobile carrier can share an address.
+const SHARED_IP_FACTOR = Math.max(1, parseInt(process.env.RATE_LIMIT_SHARED_IP_FACTOR) || 5);
+const byAccount = { ipKey, userKey, ipFactor: SHARED_IP_FACTOR };
+const generalLimiter = createAccountLimiter({
+  ...byAccount,
   windowMs: parseInt(process.env.RATE_LIMIT_GENERAL_WINDOW_MS) || ONE_MIN,
   max: parseInt(process.env.RATE_LIMIT_GENERAL_MAX) || 300,
-  keyFn: ipKey,
   message: 'Too many requests — please slow down and try again shortly.',
 });
 // Generation limiters (stricter): only on endpoints that create paid AI work.
 const GEN_WINDOW_MS = parseInt(process.env.RATE_LIMIT_GEN_WINDOW_MS) || 10 * ONE_MIN;
-const genIpLimiter = createRateLimiter({
+const genIpLimiter = createAccountLimiter({
+  ...byAccount,
   name: 'gen-ip',
   store: rateStore,
   windowMs: GEN_WINDOW_MS,
   max: parseInt(process.env.RATE_LIMIT_GEN_MAX_PER_IP) || 100,
-  keyFn: ipKey,
   message: 'Generation rate limit reached for your network. Please try again later.',
 });
 const genUserLimiter = createRateLimiter({
@@ -790,14 +908,15 @@ app.post('/webhook/stripe', express.raw({ type: 'application/json' }), async (re
         return res.status(400).send('No user_id in subscription metadata');
       }
       const isActive = subscription.status === 'active' || subscription.status === 'trialing';
-      await supabase.from('user_subscriptions').upsert({
-        user_id: userId,
-        stripe_subscription_id: subscription.id,
-        stripe_customer_id: subscription.customer,
+      await entitlements.apply({
+        userId,
+        provider: 'stripe',
+        externalId: subscription.id,
+        customerId: subscription.customer,
         status: subscription.status,
-        current_period_end: new Date(subscription.current_period_end * 1000).toISOString(),
-        is_active: isActive
-      }, { onConflict: 'user_id' });
+        periodEnd: new Date(subscription.current_period_end * 1000).toISOString(),
+        isActive,
+      });
       console.log(`Subscription ${subscription.status} for user ${userId}`);
     } catch (error) {
       console.error('Error processing subscription webhook:', error);
@@ -811,14 +930,15 @@ app.post('/webhook/stripe', express.raw({ type: 'application/json' }), async (re
     try {
       const userId = subscription.metadata.user_id;
       if (!userId) return res.status(400).send('No user_id in subscription metadata');
-      await supabase.from('user_subscriptions').upsert({
-        user_id: userId,
-        stripe_subscription_id: subscription.id,
-        stripe_customer_id: subscription.customer,
+      await entitlements.apply({
+        userId,
+        provider: 'stripe',
+        externalId: subscription.id,
+        customerId: subscription.customer,
         status: 'canceled',
-        current_period_end: new Date(subscription.current_period_end * 1000).toISOString(),
-        is_active: false
-      }, { onConflict: 'user_id' });
+        periodEnd: new Date(subscription.current_period_end * 1000).toISOString(),
+        isActive: false,
+      });
       console.log(`Subscription canceled for user ${userId}`);
     } catch (error) {
       console.error('Error processing subscription deletion:', error);
@@ -1769,7 +1889,7 @@ async function fengShuiReportFromClaude(client, image) {
 }
 
 // Feng Shui Analysis endpoint — floor-plan layout (layout editor) or room photo (design flow)
-app.post('/api/feng-shui', genIpLimiter, genUserLimiter, async (req, res) => {
+app.post('/api/feng-shui', genIpLimiter, genUserLimiter, imageRefs('imageBase64'), async (req, res) => {
   try {
     const user = await getAuthUser(req, res, { requireConfirmed: true });
     if (!user) return;
@@ -1962,12 +2082,12 @@ Return this exact JSON structure:
 // to clean off the marker and keep the object; told what to remove by name,
 // they do it. A cheap vision call that runs before the region removal,
 // so it has its own limiter and doesn't count as a generation.
-const identifyRegionLimiter = createRateLimiter({
+const identifyRegionLimiter = createAccountLimiter({
+  ...byAccount,
   name: 'identify-region',
   store: rateStore,
   windowMs: GEN_WINDOW_MS,
   max: parseInt(process.env.RATE_LIMIT_IDENTIFY_MAX_PER_IP) || 60,
-  keyFn: ipKey,
   message: 'Too many requests — please try again shortly.',
 });
 
@@ -2048,19 +2168,19 @@ app.post('/api/identify-region', identifyRegionLimiter, async (req, res) => {
 // thing. A fraction of a cent of GPU per photo; its own limiter, not a
 // generation. The same photo asked for again (a reopen, a retry) is answered
 // from memory.
-const segmentLimiter = createRateLimiter({
+const segmentLimiter = createAccountLimiter({
+  ...byAccount,
   name: 'segment',
   store: rateStore,
   windowMs: GEN_WINDOW_MS,
-  // Two requests per photo (surfaces, then things).
+  // Two requests per photo (surfaces, then things), and a third for Rearrange.
   max: parseInt(process.env.RATE_LIMIT_SEGMENT_MAX_PER_IP) || 120,
-  keyFn: ipKey,
   message: 'Too many requests — please try again shortly.',
 });
 const SEGMENT_CACHE_MAX = 40;
 const segmentCache = new Map(); // sha1 of the image:set → response body
 
-app.post('/api/segment', segmentLimiter, async (req, res) => {
+app.post('/api/segment', segmentLimiter, imageRefs('image'), async (req, res) => {
   try {
     const auth = await getAuthUserQuiet(req, { requireConfirmed: true });
     if (auth.reject) return res.status(auth.reject.status).json({ error: auth.reject.error });
@@ -2076,7 +2196,7 @@ app.post('/api/segment', segmentLimiter, async (req, res) => {
     }
     // 'surfaces' (wall, floor, ceiling) first, then 'things'; or all at once.
     const prompts = promptsFor(set);
-    const setName = ['surfaces', 'things'].includes(set) ? set : 'all';
+    const setName = ['surfaces', 'things', 'arrange'].includes(set) ? set : 'all';
     // The client sends a ~1024px JPEG; anything this large isn't from the app.
     if (image.length > 3 * 1024 * 1024) return res.status(413).json({ error: 'Image too large' });
 
@@ -2192,6 +2312,140 @@ app.post('/api/paint-outline', genIpLimiter, genUserLimiter, async (req, res) =>
   }
 });
 
+// ── Rearrange (lib/rearrange.js, src/rearrange.js) ─────────────────────────
+// Clearing where a piece stood runs while the user is still arranging, and
+// costs about as much as a premium picture, but no token. So: only for an
+// account that could pay for the Apply, and REARRANGE_CLEARS_PER_DAY each.
+const REARRANGE_MODE = rearrangeMode();
+const rearrangeClearLimiter = createRateLimiter({
+  name: 'rearrange-clear',
+  store: rateStore,
+  windowMs: 24 * 60 * ONE_MIN,
+  max: parseEnvInt('REARRANGE_CLEARS_PER_DAY', 30),
+  // By account, not by session: signing in again isn't a new allowance.
+  keyFn: (req) => req.rearrangeUser?.id || null,
+  message: "You've moved a lot of furniture today. Rearrange is back tomorrow.",
+});
+
+// Rotate's 3D copies: also ours to pay for, and dearer than a clear.
+const rearrangeModelLimiter = createRateLimiter({
+  name: 'rearrange-model',
+  store: rateStore,
+  windowMs: 24 * 60 * ONE_MIN,
+  max: parseEnvInt('REARRANGE_MODELS_PER_DAY', 20),
+  keyFn: (req) => req.rearrangeUser?.id || null,
+  message: "You've rotated a lot of furniture today. Rotate is back tomorrow; you can still move things.",
+});
+
+/** Signed in, confirmed, and Rearrange is on: req.rearrangeUser. */
+async function requireRearrangeUser(req, res, next) {
+  try {
+    if (REARRANGE_MODE === 'off') return res.status(404).json({ error: 'Not available' });
+    if (!process.env.OPENAI_API_KEY) return res.status(503).json({ error: 'Not available' });
+    const user = await getAuthUser(req, res, { requireConfirmed: true });
+    if (!user) return;
+    req.rearrangeUser = user;
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+
+/** One picture from the premium model, recorded. Resolves to its base64; throws when there is none. */
+async function rearrangePicture({ images, prompt, size }, userId) {
+  const form = new FormData();
+  form.append('model', OPENAI_IMAGE_MODEL);
+  form.append('prompt', prompt);
+  form.append('n', '1');
+  form.append('size', size);
+  form.append('quality', 'high');
+  for (const img of images) form.append('image[]', new Blob([img.buf], { type: img.mime }), img.filename);
+  const sentAt = Date.now();
+  const record = (outcome, error = null) => recordGenerationComplete({
+    provider: 'openai', model: `openai/${OPENAI_IMAGE_MODEL}`, userId, outcome, durationMs: Date.now() - sentAt, error,
+  });
+  try {
+    const response = await fetch('https://api.openai.com/v1/images/edits', {
+      method: 'POST',
+      timeoutMs: PROVIDER_LONG_TIMEOUT_MS,
+      headers: { Authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
+      body: form,
+    });
+    const data = await response.json().catch(() => ({}));
+    const b64 = response.ok ? data?.data?.[0]?.b64_json : null;
+    if (!b64) throw new Error(data?.error?.message || `HTTP ${response.status}`);
+    record('succeeded');
+    return `data:image/png;base64,${b64}`;
+  } catch (error) {
+    record(isTimeoutError(error) ? 'timeout' : 'failed', error?.message);
+    throw error;
+  }
+}
+
+app.post('/api/rearrange/clear', genIpLimiter, requireRearrangeUser, rearrangeClearLimiter, async (req, res) => {
+  try {
+    const r = readClearRequest(req.body);
+    if (!r.ok) return res.status(400).json({ error: r.error });
+    if (!(await canReserveSlot(req.rearrangeUser.id))) return res.status(402).json({ error: 'No tokens remaining', credits: 0 });
+    res.json({ image: await rearrangePicture(r, req.rearrangeUser.id) });
+  } catch (error) {
+    console.error('Error in /api/rearrange/clear:', error?.message || error);
+    if (isTimeoutError(error)) return res.status(504).json({ error: PROVIDER_TIMEOUT_MESSAGE });
+    res.status(502).json({ error: 'Could not clear the room' });
+  }
+});
+
+/** Rotate: the whole of a piece, then a 3D copy of it. A minute or so. */
+app.post('/api/rearrange/model', genIpLimiter, requireRearrangeUser, rearrangeModelLimiter, async (req, res) => {
+  try {
+    const r = readWholeRequest(req.body);
+    if (!r.ok) return res.status(400).json({ error: r.error });
+    if (!process.env.REPLICATE_API_KEY) return res.status(503).json({ error: 'Not available' });
+    const userId = req.rearrangeUser.id;
+    if (!(await canReserveSlot(userId))) return res.status(402).json({ error: 'No tokens remaining', credits: 0 });
+    const picture = await rearrangePicture(r, userId);
+    const sentAt = Date.now();
+    const record = (outcome, error = null) => recordGenerationComplete({ provider: 'replicate', model: PIECE_MODEL, userId, outcome, durationMs: Date.now() - sentAt, error });
+    try {
+      const model = await makePieceModel({ picture, apiKey: process.env.REPLICATE_API_KEY, fetchImpl: fetch });
+      record('succeeded');
+      res.json({ picture, model });
+    } catch (error) {
+      record(isTimeoutError(error) ? 'timeout' : 'failed', error?.message);
+      throw error;
+    }
+  } catch (error) {
+    console.error('Error in /api/rearrange/model:', error?.message || error);
+    if (isTimeoutError(error)) return res.status(504).json({ error: PROVIDER_TIMEOUT_MESSAGE });
+    res.status(502).json({ error: 'Could not make a 3D copy' });
+  }
+});
+
+app.post('/api/rearrange/apply', genIpLimiter, genUserLimiter, requireRearrangeUser, async (req, res) => {
+  // Read before a token is taken, so a bad request never costs one.
+  const r = readApplyRequest(req.body);
+  if (!r.ok) return res.status(400).json({ error: r.error });
+  let slot = null;
+  try {
+    const reserved = await reserveSlotForUser(req.rearrangeUser.id);
+    if (!reserved.ok) return res.status(reserved.status).json(reserved.body);
+    slot = reserved;
+    const takes = await Promise.allSettled(Array.from({ length: REARRANGE_TAKES }, () => rearrangePicture(r, slot.userId)));
+    const images = takes.filter((t) => t.status === 'fulfilled').map((t) => t.value);
+    // One of the two is still what was paid for; none isn't.
+    if (!images.length) throw takes[0].reason;
+    const { userId } = slot;
+    slot = null;
+    await incrementLifetimeGenerations(userId).catch((err) => console.error('[rearrange] lifetime count:', err?.message));
+    res.json({ images });
+  } catch (error) {
+    console.error('Error in /api/rearrange/apply:', error?.message || error);
+    if (slot) await slot.refund().catch((err) => console.error('[rearrange] refund failed:', err?.message));
+    if (isTimeoutError(error)) return res.status(504).json({ error: PROVIDER_TIMEOUT_MESSAGE });
+    res.status(502).json({ error: 'Could not draw the new layout' });
+  }
+});
+
 // ── Shop what's in the picture (src/shopPieces.js) ─────────────────────────
 // Names the pieces in a version and where each one is, so Shop this look can
 // search for them and a marker can sit on each. One vision call per version
@@ -2219,16 +2473,16 @@ function getShopPiecesClient() {
   return shopPiecesClient;
 }
 
-const shopPiecesLimiter = createRateLimiter({
+const shopPiecesLimiter = createAccountLimiter({
+  ...byAccount,
   name: 'shop-pieces',
   store: rateStore,
   windowMs: GEN_WINDOW_MS,
   max: parseInt(process.env.RATE_LIMIT_SHOP_PIECES_MAX_PER_IP) || 30,
-  keyFn: ipKey,
   message: 'Too many requests — please try again shortly.',
 });
 
-app.post('/api/shop/pieces', shopPiecesLimiter, async (req, res) => {
+app.post('/api/shop/pieces', shopPiecesLimiter, imageRefs('image'), async (req, res) => {
   try {
     const auth = await getAuthUserQuiet(req, { requireConfirmed: true });
     if (auth.reject) return res.status(auth.reject.status).json({ error: auth.reject.error });
@@ -2294,12 +2548,12 @@ app.post('/api/shop/pieces', shopPiecesLimiter, async (req, res) => {
 // say so and offer Try again. Two ~1024px images to Haiku at low effort cost
 // well under a tenth of a cent per version.
 const STRUCTURE_CHECK_MODEL = 'claude-haiku-5-5';
-const structureCheckLimiter = createRateLimiter({
+const structureCheckLimiter = createAccountLimiter({
+  ...byAccount,
   name: 'structure-check',
   store: rateStore,
   windowMs: GEN_WINDOW_MS,
   max: parseInt(process.env.RATE_LIMIT_STRUCTURE_CHECK_MAX_PER_IP) || 30,
-  keyFn: ipKey,
   message: 'Too many requests — please try again shortly.',
 });
 
@@ -2310,7 +2564,7 @@ function checkImage(value) {
   return { type: 'image', source: { type: 'base64', media_type: match[1] === 'jpg' ? 'image/jpeg' : `image/${match[1]}`, data: match[2] } };
 }
 
-app.post('/api/structure-check', structureCheckLimiter, async (req, res) => {
+app.post('/api/structure-check', structureCheckLimiter, imageRefs('before', 'after'), async (req, res) => {
   try {
     const auth = await getAuthUserQuiet(req, { requireConfirmed: true });
     if (auth.reject) return res.status(auth.reject.status).json({ error: auth.reject.error });
@@ -2553,11 +2807,16 @@ app.get('/api/config', (req, res) => {
     shareLinksEnabled: shareLinksReady,
     // Keep each redesign as a room on the account (needs sql/rooms.sql).
     roomsEnabled: roomsReady,
+    // The native apps' generation jobs (needs sql/generation_jobs.sql).
+    jobsEnabled: jobsReady,
+    // Drag the furniture on a result: 'on', 'preview' (browsers that opened ?rearrange=1) or 'off'.
+    rearrange: process.env.OPENAI_API_KEY ? REARRANGE_MODE : 'off',
   });
   // Not awaited: this request reports the current state, and the re-check
   // (if one is due) is ready for the next.
   refreshShareLinksReady().catch(() => {});
   refreshRoomsReady().catch(() => {});
+  refreshJobsReady().catch(() => {});
 });
 
 // How many pre-signup generations this visitor has left. Issues the device
@@ -3479,7 +3738,7 @@ app.get('/api/designs/:id', async (req, res) => {
 });
 
 // Save a generated design (used for Replicate / client-side generation paths)
-app.post('/api/designs', designSaveLimiter, async (req, res) => {
+app.post('/api/designs', designSaveLimiter, imageRefs('imageUrl'), async (req, res) => {
   try {
     const user = await getAuthUser(req, res);
     if (!user) return;
@@ -3511,7 +3770,114 @@ app.post('/api/designs', designSaveLimiter, async (req, res) => {
   }
 });
 
+// ── Native apps (lib/photos.js, lib/jobs.js, lib/push.js, lib/account.js) ───
+const photoLimiter = createRateLimiter({
+  name: 'photo-upload',
+  store: rateStore,
+  windowMs: 10 * ONE_MIN,
+  max: parseInt(process.env.RATE_LIMIT_PHOTO_MAX) || 60,
+  keyFn: (req) => userKey(req) || ipKey(req),
+  message: 'Too many photos at once. Please try again in a few minutes.',
+});
+const photoBody = express.raw({ type: 'image/*', limit: PHOTO_MAX_BYTES });
+
+// The photo's bytes, once. The id is their SHA-256, so the app can ask first.
+app.head('/api/photos/:id', async (req, res) => {
+  try {
+    const user = await getAuthUser(req, res);
+    if (!user) return;
+    res.status((await photos.read(user.id, req.params.id)) ? 200 : 404).end();
+  } catch (err) {
+    console.error('Error in HEAD /api/photos/:id:', err);
+    res.status(500).end();
+  }
+});
+app.put('/api/photos/:id', photoLimiter, async (req, res) => {
+  try {
+    // Signed in before megabytes are read.
+    const user = await getAuthUser(req, res, { requireConfirmed: true });
+    if (!user) return;
+    const readError = await new Promise((resolve) => { photoBody(req, res, (err) => resolve(err || null)); });
+    if (readError) {
+      return res.status(readError.status || 400).json({
+        error: readError.type === 'entity.too.large' ? 'That photo is too large. Send it at 2048 pixels or less.' : 'The photo did not arrive whole. Send it again.',
+      });
+    }
+    const saved = await photos.save(user.id, req.params.id, req.body);
+    if (!saved.ok) return res.status(saved.status).json({ error: saved.error });
+    res.status(201).json({ id: saved.id, image: `photo:${saved.id}`, width: saved.width, height: saved.height });
+  } catch (err) {
+    console.error('Error in PUT /api/photos/:id:', err);
+    if (!res.headersSent) res.status(500).json({ error: 'Server error' });
+  }
+});
+
+app.use('/api/jobs', createJobsRouter({
+  express,
+  jobs,
+  getAuthUser,
+  isReady: refreshJobsReady,
+  limiters: [genIpLimiter, genUserLimiter],
+}));
+
+// Which phones hear "Your design is ready".
+app.put('/api/devices', designSaveLimiter, async (req, res) => {
+  try {
+    const user = await getAuthUser(req, res);
+    if (!user) return;
+    if (!(await refreshJobsReady())) return res.status(503).json({ error: 'Not available', code: 'JOBS_OFF' });
+    const result = await push.register(user.id, req.body || {});
+    if (!result.ok) return res.status(result.status).json({ error: result.error });
+    res.status(204).end();
+  } catch (err) {
+    console.error('Error in PUT /api/devices:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+app.delete('/api/devices/:token', async (req, res) => {
+  try {
+    const user = await getAuthUser(req, res);
+    if (!user) return;
+    if (await refreshJobsReady()) await push.unregister(user.id, req.params.token);
+    res.status(204).end();
+  } catch (err) {
+    console.error('Error in DELETE /api/devices/:token:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// Delete the account and everything in it. { "confirm": "DELETE" } so that no
+// stray request can.
+const accountDeleteLimiter = createRateLimiter({
+  name: 'account-delete',
+  store: rateStore,
+  windowMs: 10 * ONE_MIN,
+  max: 5,
+  keyFn: (req) => userKey(req) || ipKey(req),
+  message: 'Too many tries. Please wait a few minutes.',
+});
+app.delete('/api/account', accountDeleteLimiter, async (req, res) => {
+  try {
+    const user = await getAuthUser(req, res);
+    if (!user) return;
+    if (req.body?.confirm !== 'DELETE') return res.status(400).json({ error: 'Send { "confirm": "DELETE" } to delete the account' });
+    const { storeSubscriptions } = await accounts.deleteAccount(user.id);
+    console.log('[account] deleted an account');
+    res.json({ deleted: true, storeSubscriptions });
+  } catch (err) {
+    const step = err instanceof DeleteAccountError ? err.step : null;
+    console.error('[account] delete failed:', err?.message || err);
+    res.status(500).json({
+      error: step === 'subscription'
+        ? 'We couldn’t cancel your subscription, so nothing was deleted. Please try again.'
+        : 'Your account couldn’t be fully deleted. Please try again to finish.',
+      step,
+    });
+  }
+});
+
 // Rooms: list, open, create, rename / add versions, delete (lib/rooms.js).
+app.post('/api/rooms', imageRefs('original'));
 app.use('/api/rooms', createRoomsRouter({
   express,
   rooms,

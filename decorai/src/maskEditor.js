@@ -855,6 +855,9 @@ export class MaskEditor {
     /** True while a tap is being worked on: waiting for the outlines, or its selection being made. */
     busy() { return this._markers.length > 0; }
 
+    /** Is a stroke (or a tap, until it's let go) being made right now? */
+    stroking() { return !!this._current; }
+
     /** A small pulsing marker where a tap landed, until it's done (busy()). */
     _addMarker(point, waiting) {
         const el = document.createElement('div');
