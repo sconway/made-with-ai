@@ -13,6 +13,7 @@ import { planDrafts } from './drafts.js';
 import { findTilt, offLevel } from './straighten.js';
 import { canFlatten, flattenPixels, roomAround, trueRatio } from './flatten.js';
 import { findCorners } from './findCorners.js';
+import { findWalls } from './findWalls.js';
 
 // ==========================================
 // FLOOR PLAN EDITOR
@@ -67,6 +68,8 @@ const FloorPlanEditor = (() => {
     let measuring = null;
     /** Dragging four corners to flatten a photo: { image, corners, drag }. */
     let flattening = null;
+    /** Checking the walls found in an image: { image, walls, press }. */
+    let suggesting = null;
     /** Which way the wall being drawn runs, as a unit vector, and where it ends now. */
     let wallAim = null;
     let wallEnd = null;
@@ -1148,6 +1151,11 @@ const FloorPlanEditor = (() => {
             return;
         }
         
+        if (suggesting) {
+            if (!e.button) pressSuggestions(e);
+            e.preventDefault?.();
+            return;
+        }
         if (flattening) {
             if (!e.button) pressFrame(e);
             e.preventDefault?.();
@@ -1513,6 +1521,7 @@ const FloorPlanEditor = (() => {
             return;
         }
 
+        if (suggesting) return;
         if (flattening) {
             moveFrame(e);
             return;
@@ -1737,6 +1746,11 @@ const FloorPlanEditor = (() => {
     }
 
     function finishMouseUp(e) {
+        if (suggesting) {
+            isPanning = false;
+            releaseSuggestions(e);
+            return;
+        }
         // Stop panning
         if (isPanning) {
             isPanning = false;
@@ -1911,7 +1925,7 @@ const FloorPlanEditor = (() => {
         const press = pendingPress;
         pendingPress = null;
         clearTimeout(press.timer);
-        if (currentTool === 'wall' && !measuring && !flattening && !isTypingLength()) {
+        if (currentTool === 'wall' && !measuring && !flattening && !suggesting && !isTypingLength()) {
             wallTouch = { event: press.event, aiming: !!wallStart() };
             if (wallTouch.aiming) { handleMouseMove(press.event); return; }
         }
@@ -1941,6 +1955,9 @@ const FloorPlanEditor = (() => {
                 // The first finger hadn't done anything yet: nothing to undo.
                 clearTimeout(pendingPress.timer);
                 pendingPress = null;
+            } else if (!pinch && suggesting) {
+                isPanning = false;
+                suggesting.press = null;
             } else if (!pinch && flattening) {
                 isPanning = false;
                 releaseFrame();
@@ -1995,7 +2012,7 @@ const FloorPlanEditor = (() => {
         const touch = e.touches[0];
         slideWall(touch);
         handleMouseMove({ clientX: touch.clientX, clientY: touch.clientY });
-        if ((measuring && !measuring.to) || (currentTool === 'wall' && referenceImages.length && !flattening)) showLoupe(touch);
+        if ((measuring && !measuring.to) || (currentTool === 'wall' && referenceImages.length && !flattening && !suggesting)) showLoupe(touch);
     }
     
     /** What's under the finger, enlarged beside it, while tracing or marking an image. */
@@ -2407,8 +2424,9 @@ const FloorPlanEditor = (() => {
                     <ol class="ref-image-tips-list">
                         <li><strong>Straighten it.</strong> Click <em>Straighten</em>, or mark a wall it should go by. If the photo was taken at an angle, click <em>Flatten a photo</em> instead and check the dots.</li>
                         <li><strong>Set the scale.</strong> Click <em>Set scale</em> below, mark a length you know, such as a wall with its size written on it, and type how long it is.</li>
-                        <li><strong>Turn on snapping.</strong> Click <em>Snap to image</em> below — it detects the dark lines in your image so the wall tool magnetically locks onto them.</li>
-                        <li><strong>Trace with the wall tool.</strong> Switch to the wall tool and click along the image's walls. Snapped corners and lines stay pixel-accurate to the underlying drawing.</li>
+                        <li><strong>Find the walls.</strong> Click <em>Find walls</em>, check them, and add them all at once.</li>
+                        <li><strong>Trace what’s missing.</strong> Click <em>Snap to image</em> below — it detects the dark lines in your image so the wall tool magnetically locks onto them.</li>
+                        <li>Switch to the wall tool and click along the image's walls. Snapped corners and lines stay pixel-accurate to the underlying drawing.</li>
                     </ol>
                 </div>
                 <div class="control-row">
@@ -2435,6 +2453,9 @@ const FloorPlanEditor = (() => {
                         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
                         Drag corners to resize • Zoom to see more area
                     </small>
+                </div>
+                <div class="control-row">
+                    <button type="button" id="ref-walls-btn" class="secondary-btn" aria-pressed="false">Find walls</button>
                 </div>
                 <div class="control-row">
                     <button id="ref-trace-btn" class="secondary-btn" data-snap-enabled="${refImage.snapData?.enabled ? 'true' : 'false'}">
@@ -2485,6 +2506,10 @@ const FloorPlanEditor = (() => {
         document.getElementById('ref-flatten-btn').addEventListener('click', () => {
             if (flattening) cancelDrawing();
             else startFlattening(refImage);
+        });
+        document.getElementById('ref-walls-btn').addEventListener('click', () => {
+            if (suggesting) cancelDrawing();
+            else suggestWalls(refImage);
         });
         document.getElementById('ref-straighten-btn').addEventListener('click', () => straightenImage(refImage));
         document.getElementById('ref-turn-btn').addEventListener('click', () => turnImage(refImage, 90));
@@ -2844,7 +2869,7 @@ const FloorPlanEditor = (() => {
         stopMeasuring();
         placeImage(image);
         fitToContent();
-        showToast(`Scale set. The image is ${size}.`, 'success');
+        dismissImageOffer = showToast(`Scale set. The image is ${size}.`, 'success', thenFindWalls(image));
     }
 
     function initImageScale() {
@@ -2860,6 +2885,8 @@ const FloorPlanEditor = (() => {
         document.getElementById('measure-bar-cancel').addEventListener('click', cancelDrawing);
         document.getElementById('flatten-cancel').addEventListener('click', cancelDrawing);
         document.getElementById('flatten-apply').addEventListener('click', flattenImage);
+        document.getElementById('walls-bar-cancel').addEventListener('click', cancelDrawing);
+        document.getElementById('walls-bar-add').addEventListener('click', addSuggested);
     }
 
     // ── Straightening ─────────────────────────────────────────────────────
@@ -2927,7 +2954,7 @@ const FloorPlanEditor = (() => {
     async function offerToStraighten(refImage) {
         try {
             const [tilt, spots] = await Promise.all([tiltOf(refImage), cornersOf(refImage)]);
-            if (!referenceImages.includes(refImage) || measuring || flattening) return;
+            if (!referenceImages.includes(refImage) || measuring || flattening || suggesting) return;
             if (spots && isAngled(spots)) {
                 dismissImageOffer = showToast('This photo was taken at an angle.', 'info', { actionLabel: 'Flatten', duration: 10000, onAction: () => { if (referenceImages.includes(refImage)) startFlattening(refImage); } });
                 return;
@@ -2949,7 +2976,7 @@ const FloorPlanEditor = (() => {
         if (!photo && dataUrl.length > 2e6) dataUrl = sheet.toDataURL('image/jpeg', 0.92);
 
         const snapping = refImage.snapData?.enabled, selected = isElementSelected(refImage, 'referenceImage');
-        if (measuring || flattening) cancelDrawing();
+        if (measuring || flattening || suggesting) cancelDrawing();
         addToHistory();
         const old = imageLayer.querySelector(`[data-ref-image-id="${refImage.id}"]`);
         Object.assign(refImage, {
@@ -2988,7 +3015,7 @@ const FloorPlanEditor = (() => {
             ctx.rotate(degrees * Math.PI / 180);
             ctx.drawImage(img, -refImage.width * sharp / 2, -refImage.height * sharp / 2, refImage.width * sharp, refImage.height * sharp);
             await replacePicture(refImage, sheet, turned);
-            if (Math.abs(degrees) < 45) showToast(`Straightened by ${Math.abs(degrees).toFixed(1)}°.${walls.length ? ' Walls you’ve drawn stay as they are.' : ''}`, 'success', panelsAreAway() ? { duration: 10000, ...thenSetScale(refImage) } : {});
+            if (Math.abs(degrees) < 45) dismissImageOffer = showToast(`Straightened by ${Math.abs(degrees).toFixed(1)}°.${walls.length ? ' Walls you’ve drawn stay as they are.' : ''}`, 'success', panelsAreAway() ? { duration: 10000, ...thenSetScale(refImage) } : {});
         } catch (err) {
             console.error('The image was not turned:', err);
             showToast('The image couldn’t be turned. Please try again.', 'error');
@@ -3009,18 +3036,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('layout-canvas-wrapper').classList.add('is-flattening');
         document.getElementById('flatten-bar').hidden = false;
         document.getElementById('ref-flatten-btn')?.setAttribute('aria-pressed', 'true');
-        // All of the photo in view, above the bar
-        const { clientWidth, clientHeight } = document.getElementById('layout-canvas-wrapper');
-        const high = clientHeight - document.getElementById('flatten-bar').offsetHeight - 16;
-        const left = x * zoom + panOffset.x, top = y * zoom + panOffset.y;
-        if (left < 0 || top < 0 || left + width * zoom > clientWidth || top + height * zoom > high) {
-            const limits = getZoomLimits();
-            zoom = Math.max(limits.min, Math.min(limits.max, Math.min(clientWidth / width, high / height) * 0.92));
-            panOffset = { x: (clientWidth - width * zoom) / 2 - x * zoom, y: (high - height * zoom) / 2 - y * zoom };
-            const level = document.getElementById('zoom-level');
-            if (level) level.textContent = Math.round(zoom * 100) + '%';
-            applyTransform();
-        }
+        fitAboveBar(refImage, 'flatten-bar');
         drawFrame();
         cornersOf(refImage).then((spots) => {
             // Not once they've begun placing the dots themselves
@@ -3029,6 +3045,20 @@ const FloorPlanEditor = (() => {
             mine.found = true;
             drawFrame();
         }).catch(() => { /* they place the dots */ });
+    }
+
+    /** All of an image in view, above the bar over the bottom of the plan. */
+    function fitAboveBar({ x, y, width, height }, bar) {
+        const { clientWidth, clientHeight } = document.getElementById('layout-canvas-wrapper');
+        const high = clientHeight - document.getElementById(bar).offsetHeight - 16;
+        const left = x * zoom + panOffset.x, top = y * zoom + panOffset.y;
+        if (left >= 0 && top >= 0 && left + width * zoom <= clientWidth && top + height * zoom <= high) return;
+        const limits = getZoomLimits();
+        zoom = Math.max(limits.min, Math.min(limits.max, Math.min(clientWidth / width, high / height) * 0.92));
+        panOffset = { x: (clientWidth - width * zoom) / 2 - x * zoom, y: (high - height * zoom) / 2 - y * zoom };
+        const level = document.getElementById('zoom-level');
+        if (level) level.textContent = Math.round(zoom * 100) + '%';
+        applyTransform();
     }
 
     function stopFlattening() {
@@ -3154,13 +3184,153 @@ const FloorPlanEditor = (() => {
             // About as big on the plan as it was; how big it really is takes a known length
             const size = Math.min(image.width / whole.width, image.height / whole.height);
             await replacePicture(image, sheet, { width: whole.width * size, height: whole.height * size });
-            showToast('Photo flattened. Set its scale next, or again if you had.', 'success', { duration: 10000, ...thenSetScale(image) });
+            dismissImageOffer = showToast('Photo flattened. Set its scale next, or again if you had.', 'success', { duration: 10000, ...thenSetScale(image) });
         } catch (err) {
             console.error('The photo was not flattened:', err);
             showToast('The photo couldn’t be flattened. Please try again.', 'error');
         } finally {
             button.disabled = false;
         }
+    }
+
+    // ── Walls from an image ───────────────────────────────────────────────
+    const thenFindWalls = (refImage) => ({ actionLabel: 'Find walls', duration: 10000, onAction: () => { if (referenceImages.includes(refImage)) suggestWalls(refImage); } });
+
+    /** Find the walls in an image and show them over it, to check before they're added. */
+    async function suggestWalls(refImage) {
+        cancelDrawing();
+        deselectAll();
+        dismissImageOffer();
+        const button = document.getElementById('ref-walls-btn');
+        if (button) button.disabled = true;
+        try {
+            const pixels = await pixelsOf(refImage, 1200);
+            if (!referenceImages.includes(refImage) || measuring || flattening || suggesting) return;
+            const tilt = findTilt(pixels);
+            if (tilt !== null && Math.abs(tilt) >= 0.4) {
+                dismissImageOffer = showToast(`Walls can be found once the image is straight. It’s ${Math.abs(tilt).toFixed(1)}° off.`, 'info', { actionLabel: 'Straighten', duration: 10000, onAction: () => { if (referenceImages.includes(refImage)) turnImage(refImage, -tilt); } });
+                return;
+            }
+            const by = refImage.width / pixels.width, down = refImage.height / pixels.height;
+            const found = findWalls(pixels).map((w) => ({
+                start: { x: refImage.x + w.x1 * by, y: refImage.y + w.y1 * down }, end: { x: refImage.x + w.x2 * by, y: refImage.y + w.y2 * down },
+                // To the inch, and no thinner or thicker than walls are
+                thickness: w.thickness && Math.max(3, Math.min(14, Math.round(w.thickness * (by + down) / 2 / scale * 12))) / 12 * scale,
+                keep: true,
+            }));
+            const fresh = found.filter(w => !isDrawnAlready(w));
+            if (!fresh.length) {
+                showToast(found.length ? 'The walls in this image are drawn already.' : 'No walls could be made out in this image. You can trace them with the wall tool.', 'info');
+                return;
+            }
+            suggesting = { image: refImage, walls: fresh, press: null };
+            document.getElementById('layout-canvas-wrapper').classList.add('is-suggesting');
+            document.getElementById('walls-bar').hidden = false;
+            document.querySelector('.walls-bar-how').textContent = matchMedia('(pointer: coarse)').matches ? 'Tap any that’s wrong' : 'Click any that’s wrong';
+            document.getElementById('ref-walls-btn')?.setAttribute('aria-pressed', 'true');
+            drawSuggestions();
+            fitAboveBar(refImage, 'walls-bar');
+        } catch (err) {
+            console.error('Walls were not found:', err);
+            showToast('The image couldn’t be read. Please try again.', 'error');
+        } finally {
+            const now = document.getElementById('ref-walls-btn');
+            if (now) now.disabled = false;
+        }
+    }
+
+    function stopSuggesting() {
+        if (!suggesting) return;
+        suggesting = null;
+        document.getElementById('wall-suggestions')?.remove();
+        document.getElementById('walls-bar').hidden = true;
+        document.getElementById('layout-canvas-wrapper').classList.remove('is-suggesting');
+        document.getElementById('ref-walls-btn')?.setAttribute('aria-pressed', 'false');
+    }
+
+    /** Whether most of a wall lies along ones on the plan. */
+    function isDrawnAlready({ start, end }) {
+        const spots = Array.from({ length: 11 }, (_, i) => ({ x: start.x + (end.x - start.x) * i / 10, y: start.y + (end.y - start.y) * i / 10 }));
+        const level = Math.abs(end.x - start.x) > Math.abs(end.y - start.y);
+        return spots.filter(p => walls.some((w) => {
+            if (w.control || (Math.abs(w.end.x - w.start.x) > Math.abs(w.end.y - w.start.y)) !== level) return false;
+            return awayFrom(p, w) < 0.5 * scale;
+        })).length >= 9;
+    }
+
+    /** How far a spot is from the nearest place on a straight wall. */
+    function awayFrom(p, { start, end }) {
+        const dx = end.x - start.x, dy = end.y - start.y, t = Math.max(0, Math.min(1, ((p.x - start.x) * dx + (p.y - start.y) * dy) / (dx * dx + dy * dy || 1)));
+        return Math.hypot(p.x - start.x - t * dx, p.y - start.y - t * dy);
+    }
+
+    function drawSuggestions() {
+        const ns = 'http://www.w3.org/2000/svg', layer = document.createElementNS(ns, 'g');
+        layer.id = 'wall-suggestions';
+        layer.setAttribute('role', 'group');
+        layer.setAttribute('aria-label', 'Walls found in the image');
+        for (const wall of suggesting.walls) {
+            const line = layer.appendChild(document.createElementNS(ns, 'line'));
+            for (const [key, value] of [['x1', wall.start.x], ['y1', wall.start.y], ['x2', wall.end.x], ['y2', wall.end.y]]) line.setAttribute(key, value);
+            line.setAttribute('stroke-width', wall.thickness || wallThickness);
+            line.setAttribute('tabindex', '0');
+            line.setAttribute('role', 'checkbox');
+            line.setAttribute('aria-label', `Wall, ${formatDimension(Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y) / scale)}`);
+            line.addEventListener('keydown', (e) => {
+                if (e.key !== ' ' && e.key !== 'Enter') return;
+                e.preventDefault();
+                e.stopPropagation();
+                toggleSuggestion(wall);
+            });
+            wall.line = line;
+        }
+        document.getElementById('floor-plan-group').appendChild(layer);
+        showSuggestions();
+    }
+
+    function toggleSuggestion(wall) {
+        wall.keep = !wall.keep;
+        showSuggestions();
+    }
+
+    function showSuggestions() {
+        for (const { line, keep } of suggesting.walls) line.setAttribute('aria-checked', String(keep));
+        const kept = suggesting.walls.filter(w => w.keep), count = `${kept.length} wall${kept.length === 1 ? '' : 's'}`;
+        const across = (axis) => { const at = kept.flatMap(w => [w.start[axis], w.end[axis]]); return formatDimension((Math.max(...at) - Math.min(...at)) / scale); };
+        document.getElementById('walls-bar-count').textContent = kept.length ? `${count}, ${across('x')} × ${across('y')}` : 'No walls';
+        document.getElementById('walls-bar-add').disabled = !kept.length;
+    }
+
+    /** A click on a wall leaves it out or puts it back; a drag moves the view. */
+    function pressSuggestions(e) {
+        suggesting.press = { x: e.clientX, y: e.clientY };
+        isPanning = true;
+        panStart = { x: e.clientX, y: e.clientY };
+    }
+
+    function releaseSuggestions(e) {
+        const { press } = suggesting;
+        suggesting.press = null;
+        if (!press || e.type === 'mouseleave' || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6) return;
+        const pos = getMousePos(e, true);
+        const [near] = suggesting.walls.map(wall => ({ wall, away: awayFrom(pos, wall) })).sort((a, b) => a.away - b.away);
+        if (near.away <= Math.max((near.wall.thickness || wallThickness) / 2, 16 / zoom)) toggleSuggestion(near.wall);
+    }
+
+    function addSuggested() {
+        if (!suggesting || !referenceImages.includes(suggesting.image)) return;
+        const kept = suggesting.walls.filter(w => w.keep);
+        if (!kept.length) return;
+        stopSuggesting();
+        addToHistory(); // one step, however many
+        const made = kept.map(({ start, end, thickness }) => {
+            const wall = createWall(createCorner(start, { skipHistory: true }), createCorner(end, { skipHistory: true }));
+            if (thickness) wall.thickness = thickness;
+            return wall;
+        });
+        addWalls(made);
+        markChanged();
+        showToast(`${kept.length} wall${kept.length === 1 ? '' : 's'} added. Next, click on them with the Door and Window tools.`, 'success');
     }
 
     /** Put an image in the middle of what's on screen. */
@@ -3183,6 +3353,7 @@ const FloorPlanEditor = (() => {
     function removeReferenceImage(id) {
         if (measuring?.image.id === id) stopMeasuring();
         if (flattening?.image.id === id) stopFlattening();
+        if (suggesting?.image.id === id) stopSuggesting();
         referenceImages = referenceImages.filter(img => img.id !== id);
         
         const imgEl = imageLayer.querySelector(`[data-ref-image-id="${id}"]`);
@@ -4736,6 +4907,7 @@ const FloorPlanEditor = (() => {
         
         stopMeasuring();
         stopFlattening();
+        stopSuggesting();
 
         // Also cancel door/window placement
         openingStartPoint = null;
@@ -5849,7 +6021,7 @@ const FloorPlanEditor = (() => {
             return document.querySelector('.ref-image-controls');
         });
         document.getElementById('layout-toolbar')?.addEventListener('click', (e) => {
-            if (e.target.closest('#ref-scale-btn, #ref-level-btn, #ref-straighten-btn, #ref-turn-btn, #ref-flatten-btn, #ref-center-btn, #ref-delete-btn')) closeImageTools();
+            if (e.target.closest('#ref-scale-btn, #ref-level-btn, #ref-straighten-btn, #ref-turn-btn, #ref-flatten-btn, #ref-walls-btn, #ref-center-btn, #ref-delete-btn')) closeImageTools();
         });
     }
 

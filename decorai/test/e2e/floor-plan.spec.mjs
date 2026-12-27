@@ -2976,3 +2976,140 @@ test('with no corners to find, the dots wait to be placed', async ({ page }) => 
   await expect(page.locator('#flatten-bar')).toContainText('Put the dots on the plan’s corners');
   await expect(page.locator('#flatten-apply')).toBeEnabled();
 });
+
+// ── Walls from an image ──────────────────────────────────────────────────
+
+const suggested = (page) => page.locator('#wall-suggestions line');
+const plainWalls = async (page) => {
+  const { walls, corners } = await state(page), at = (id) => corners.find((c) => c.id === id);
+  return walls.map((w) => ({ from: at(w.startId), to: at(w.endId), thickness: w.thickness }));
+};
+
+test('walls are found in an image, one is left out, and the rest are added in one step', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addPicture(page);
+  await page.locator('#ref-walls-btn').click();
+  await expect(suggested(page)).toHaveCount(5);
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 12\' × 6\'');
+  await expect(page.locator('#ref-walls-btn')).toHaveAttribute('aria-pressed', 'true');
+  await shot(page, 'walls-found');
+  expect((await state(page)).walls).toHaveLength(0);
+  // A drag moves the view and changes nothing; a click leaves a wall out, another puts it back
+  const before = await page.locator('.reference-image').boundingBox();
+  await pull(page, ...await inPicture(page, 400, 250), 30, 20);
+  expect((await page.locator('.reference-image').boundingBox()).x - before.x).toBeCloseTo(30, 0);
+  await expect(page.locator('#walls-bar-count')).toContainText('5 walls');
+  const middle = await inPicture(page, 400, 250);
+  await page.mouse.click(...middle);
+  await expect(page.locator('#walls-bar-count')).toContainText('4 walls');
+  await page.mouse.click(...middle);
+  await expect(page.locator('#walls-bar-count')).toContainText('5 walls');
+  await page.mouse.click(...middle);
+  await shot(page, 'walls-one-out');
+  await page.locator('#walls-bar-add').click();
+  await expect(page.locator('.toast')).toContainText('4 walls added.');
+  await expect(page.locator('#walls-bar')).toBeHidden();
+  await expect(suggested(page)).toHaveCount(0);
+  await shot(page, 'walls-added');
+  const image = await picture(page), added = await plainWalls(page);
+  expect(added).toHaveLength(4);
+  expect((await state(page)).corners).toHaveLength(4);
+  const xs = added.flatMap((w) => [w.from.x, w.to.x]).map((x) => (x - image.x) / image.width * 800);
+  expect(Math.min(...xs)).toBeCloseTo(100, -0.5);
+  expect(Math.max(...xs)).toBeCloseTo(700, -0.5);
+  // Found again, only what's missing is offered
+  await page.locator('#ref-walls-btn').click();
+  await expect(suggested(page)).toHaveCount(1);
+  await page.locator('#walls-bar-add').click();
+  await expect(page.locator('.toast')).toContainText('1 wall added.');
+  const whole = await state(page);
+  expect(whole.walls).toHaveLength(7); // the outline splits where the middle one meets it
+  await page.locator('#ref-walls-btn').click();
+  await expect(page.locator('.toast')).toContainText('drawn already');
+  await undo(page);
+  await undo(page);
+  expect((await state(page)).walls).toHaveLength(0);
+  expect(seen.errors).toEqual([]);
+});
+
+test('finding walls is offered once the scale is set, works from the keyboard, and Escape adds nothing', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addPicture(page);
+  await page.locator('#ref-scale-btn').click();
+  await markWall(page);
+  await realLength(page).fill('24');
+  await page.keyboard.press('Enter');
+  await page.locator('.toast').getByRole('button', { name: 'Find walls' }).click();
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 24\' × 12\'');
+  const line = suggested(page).first();
+  await line.focus();
+  await page.keyboard.press('Space');
+  await expect(line).toHaveAttribute('aria-checked', 'false');
+  await expect(line).toHaveAttribute('aria-label', /^Wall, 24'/);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#walls-bar')).toBeHidden();
+  expect((await state(page)).walls).toHaveLength(0);
+  await page.locator('#ref-walls-btn').click();
+  await page.locator('#walls-bar-add').click();
+  const added = await plainWalls(page);
+  // About 3 7/8 inches in the drawing, to the inch
+  for (const w of added) expect(w.thickness / 50 * 12).toBeCloseTo(4, 5);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a crooked image is straightened before its walls are found, and one without walls says so', async ({ page }) => {
+  await openEditor(page);
+  const crooked = TRACED.replace('viewBox="0 0 800 600">', 'viewBox="0 0 800 600"><g transform="rotate(4 400 300)">').replace('</svg>', '</g></svg>');
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(crooked) });
+  await expect(page.locator('.reference-image')).toBeVisible();
+  await page.locator('#ref-walls-btn').click();
+  await expect(page.locator('.toast')).toContainText('once the image is straight');
+  await page.locator('.toast').getByRole('button', { name: 'Straighten' }).click();
+  await expect(page.locator('.toast')).toContainText('Straightened by');
+  await page.locator('#ref-walls-btn').click();
+  await expect(suggested(page)).toHaveCount(5);
+  await page.locator('#walls-bar-cancel').click();
+  await page.locator('#ref-delete-btn').click();
+  const blank = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="white"/><circle cx="400" cy="300" r="200" fill="none" stroke="black" stroke-width="8"/></svg>';
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'round.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(blank) });
+  await expect(page.locator('.reference-image')).toBeVisible();
+  await page.locator('#ref-walls-btn').click();
+  await expect(page.locator('.toast')).toContainText('No walls could be made out');
+});
+
+for (const [how, width, height] of [['', 375, 740], [' this small', 320, 568], [' held sideways', 844, 390]]) {
+  test(`on a phone${how}, an angled photo becomes walls`, async ({ browser }) => {
+    const { context, page, seen } = await phone(browser, width, height);
+    await addAngled(page);
+    await page.locator('.toast').getByRole('button', { name: 'Flatten' }).tap();
+    await expect(page.locator('#flatten-bar')).toContainText('Check the dots');
+    await page.locator('#flatten-apply').tap();
+    await expect(page.locator('.toast')).toContainText('Photo flattened');
+    if (width > 768) await page.locator('#layout-toolbar-toggle').tap();
+    else await page.locator('#image-tools-toggle').tap();
+    await page.locator('#ref-walls-btn').tap();
+    await expect(suggested(page)).toHaveCount(5);
+    await expect(page.locator('.toast')).toHaveCount(0);
+    if (width > 768) await page.locator('#layout-toolbar-toggle').tap();
+    const bar = await page.locator('#walls-bar').boundingBox(), room = await page.locator('#layout-canvas-wrapper').boundingBox();
+    expect(bar.x).toBeGreaterThanOrEqual(room.x);
+    expect(bar.x + bar.width).toBeLessThanOrEqual(room.x + room.width);
+    expect(bar.height).toBeLessThan(80);
+    await expect(page.locator('#walls-bar')).toContainText('Tap any that’s wrong');
+    const [x, y] = await centre(suggested(page).last());
+    await fingers(page, 'touchstart', [[x, y]]);
+    await fingers(page, 'touchend', [[x, y]]);
+    await expect(page.locator('#walls-bar-count')).toContainText('4 walls');
+    // A pinch changes nothing
+    await fingers(page, 'touchstart', [[x, y]]);
+    await fingers(page, 'touchstart', [[x, y], [x + 50, y]]);
+    await fingers(page, 'touchmove', [[x, y], [x + 56, y]]);
+    await fingers(page, 'touchend', [[x, y], [x + 56, y]]);
+    await expect(page.locator('#walls-bar-count')).toContainText('4 walls');
+    await shot(page, `walls-phone-${width}`);
+    await page.locator('#walls-bar-add').tap();
+    await expect(page.locator('.toast')).toContainText('4 walls added.');
+    expect(seen.errors).toEqual([]);
+    await context.close();
+  });
+}
