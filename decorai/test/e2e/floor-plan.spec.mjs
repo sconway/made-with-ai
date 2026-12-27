@@ -301,6 +301,54 @@ test('opening another plan asks about unsaved work first, and Undo does not brin
   expect((await state(page)).walls).toHaveLength(3);
 });
 
+test('the plan just saved is still there after leaving the editor, not an older one from the account', async ({ page }) => {
+  const layouts = { old: { name: 'Cabin', state: square() } };
+  const seen = await openEditor(page, { layouts });
+  // The account's latest plan, as the server knows it when asked.
+  let asked = 0;
+  await page.route('**/api/layout', async (route) => {
+    const id = Object.keys(layouts).pop();
+    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id, ...layouts[id] }) });
+    asked++;
+  });
+  // Coming back to the tab has the sign-in checked, and that plan read again.
+  const refocus = async () => {
+    const before = asked;
+    await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+    await expect.poll(() => asked).toBeGreaterThan(before);
+  };
+  const leaveAndReturn = async () => {
+    await page.locator('#layout-editor-back-btn').click();
+    await expect(page.locator('#layout-editor-screen')).toBeHidden();
+    await page.locator('#layout-editor-btn').click();
+    await expect(page.locator('#layout-editor-screen')).toBeVisible();
+  };
+  const name = page.locator('#layout-name-display');
+
+  // Nothing drawn yet: the account's plan opens.
+  await refocus();
+  await leaveAndReturn();
+  await expect(name).toHaveText('Cabin');
+  expect((await state(page)).walls).toHaveLength(4);
+
+  // Read while the old one is still the latest, then a new one is saved.
+  await refocus();
+  await room(page, 20, 5, 30, 20);
+  await name.fill('New house');
+  await save(page);
+  const saved = await state(page);
+  expect(saved.walls.length).toBeGreaterThan(4);
+  await leaveAndReturn();
+  await expect(name).toHaveText('New house');
+  expect((await state(page)).walls).toHaveLength(saved.walls.length);
+
+  // And saving again goes on updating that plan.
+  await room(page, 35, 5, 45, 20);
+  await save(page);
+  expect(seen.saves.at(-1)).toMatchObject({ name: 'New house', id: seen.saves[0].id });
+  expect(seen.errors).toEqual([]);
+});
+
 /** Where there's ink in an image, as a share of its width and height. */
 async function inkBounds(page, dataUrl) {
   return page.evaluate(async (src) => {

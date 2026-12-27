@@ -902,7 +902,11 @@ const FloorPlanEditor = (() => {
         layoutEditorScreen.classList.remove('hidden');
         document.body.classList.add('layout-editor-active');
         document.body.style.overflow = 'hidden';
-        const stateToRestore = typeof window.__decoraitGetLayoutStateToRestore === 'function' ? window.__decoraitGetLayoutStateToRestore() : null;
+        // The account's latest plan, as it was when last read: maybe older than
+        // the one here, so it only opens where this account has nothing yet.
+        const latest = typeof window.__decoraitGetLayoutStateToRestore === 'function' ? window.__decoraitGetLayoutStateToRestore() : null;
+        const stateToRestore = isBlank() || shownTo !== draftOwner() ? latest : null;
+        shownTo = draftOwner();
         if (stateToRestore && !hasUnsavedChanges) {
             const state = stateToRestore && (stateToRestore.state !== undefined ? stateToRestore.state : stateToRestore);
             openPlan(state, { id: stateToRestore.layoutId || null, name: stateToRestore.name });
@@ -7684,6 +7688,11 @@ const FloorPlanEditor = (() => {
     const UNSAVED = { id: null, name: '' };
     /** The plan in the account that this one is: saving updates it. UNSAVED until it's saved. */
     let plan = { ...UNSAVED };
+
+    /** Whose plan is in the editor: the account it was last opened for. */
+    let shownTo = null;
+    /** Nothing drawn, and not a plan from the account. */
+    const isBlank = () => !plan.id && [corners, walls, furniture, labels, freeformOpenings, referenceImages, importedElements].every((items) => !items.length);
 
     /** Show a plan as just opened: nothing to undo, nothing unsaved. `saved`: its { id, name } in the account. */
     function openPlan(state, saved) {
