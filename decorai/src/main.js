@@ -2403,7 +2403,7 @@ async function initializeApp() {
                 currentSession = session ?? null;
                 // A refreshed token changes nothing the header shows.
                 if (event === 'TOKEN_REFRESHED' && sameUser) return;
-                if (!sameUser) endPlanSession();
+                if (!sameUser) endEditorSessions();
                 if (session) {
                     anonGenerationsRemaining = 0;
                     if (!sameUser) {
@@ -3211,12 +3211,13 @@ function initFeedbackWidget() {
     });
 }
 
-/** Another account, or none: nothing of the last one's floor plans stays on the page. */
-function endPlanSession() {
+/** Another account, or none: nothing of the last one's plans and projects stays in the editors. */
+function endEditorSessions() {
     savedLayoutState = null;
     savedLayoutId = null;
     savedLayoutName = null;
     FloorPlanEditor?.endSession();
+    WoodworkingEditor?.endSession();
     const panel = document.getElementById('my-layouts-panel');
     panel?.classList.remove('show');
     panel?.classList.add('hidden');

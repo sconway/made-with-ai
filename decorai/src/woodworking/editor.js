@@ -136,6 +136,9 @@ const WoodworkingEditor = (() => {
     let animationId = null;
     let resizeObserver = null;
     let hasLoadedFromServer = false;
+    let shownTo = null;               // the account it was opened for, until that one signs out
+    let turn = 0;                     // goes up when it does, so what was still on its way is dropped
+    const setAside = new Map();       // account id -> what it hadn't saved when it was signed out
     let supabaseClient = null; // resolved lazily from window.supabase (set by main app)
     let currentProjectId = null;          // server id of the loaded project, or null for an unsaved one
     let currentProjectName = 'Untitled project';
@@ -229,6 +232,7 @@ const WoodworkingEditor = (() => {
             && !window.__decoraitRequireEmailConfirmed('the woodworking editor')) {
             return;
         }
+        shownTo = window.__decoraitGetUserId?.() || null;
         screenEl.classList.remove('hidden');
         document.body.classList.add('woodworking-active');
         if (!scene) buildScene();
@@ -241,7 +245,7 @@ const WoodworkingEditor = (() => {
         // First time the editor opens for a logged-in user, try loading their saved project.
         if (!hasLoadedFromServer) {
             hasLoadedFromServer = true;
-            loadFromServer().catch(err => console.warn('[Woodworking] load failed:', err));
+            if (!bringBack()) loadFromServer().catch(err => console.warn('[Woodworking] load failed:', err));
         }
     }
 
@@ -255,6 +259,10 @@ const WoodworkingEditor = (() => {
             );
             if (!proceed) return;
         }
+        close();
+    }
+
+    function close() {
         screenEl.classList.add('hidden');
         document.body.classList.remove('woodworking-active');
         stopRenderLoop();
@@ -263,6 +271,45 @@ const WoodworkingEditor = (() => {
             keydownListener = null;
         }
         window.dispatchEvent(new CustomEvent('decorait:editor-closed'));
+    }
+
+    /**
+     * The account that had the editor has signed out, here or in another tab, or
+     * another has signed in: leave nothing of theirs for the next person. What
+     * they hadn't saved is set aside, on this page only, until they're back.
+     */
+    function endSession() {
+        if (!shownTo) return;
+        const unsaved = hasUnsavedChanges;
+        if (unsaved) setAside.set(shownTo, { state: getState(), id: currentProjectId, name: currentProjectName });
+        shownTo = null;
+        turn++;
+        hasLoadedFromServer = false;
+        screenEl.querySelector('[data-ww-project-name]')?.blur(); // its text is left alone while it's being typed in
+        startAfresh();
+        clipboard = [];
+        projectsLastCount = 0;
+        closeProjects();
+        screenEl.querySelector('#ww-projects-list')?.replaceChildren();
+        closeCutOpt();
+        for (const id of ['ww-cutopt-summary', 'ww-cutopt-results']) document.getElementById(id)?.replaceChildren();
+        setSaveStatus('');
+        if (!screenEl.classList.contains('hidden')) close();
+        if (unsaved) notify('Your unsaved project is kept until you close or refresh this page. Sign in again to carry on.', 'info');
+    }
+
+    /** What this account hadn't saved when it was signed out. False if there's nothing. */
+    function bringBack() {
+        const kept = setAside.get(shownTo);
+        if (!kept) return false;
+        setAside.delete(shownTo);
+        loadState(kept.state);
+        currentProjectId = kept.id;
+        currentProjectName = kept.name;
+        hasUnsavedChanges = true;
+        updateProjectTitleUI();
+        notify('Your unsaved changes are back.', 'info');
+        return true;
     }
 
     function buildScene() {
@@ -1115,6 +1162,7 @@ const WoodworkingEditor = (() => {
             notify('Sign in to save your project.', 'info', { actionLabel: 'Sign in', onAction: () => window.__decoraitShowAuth?.('login') });
             return;
         }
+        const mine = turn, owner = shownTo;
         setSaveStatus('Saving…');
         try {
             // Create on first save, update thereafter — mirrors the layout editor.
@@ -1134,6 +1182,11 @@ const WoodworkingEditor = (() => {
                 return;
             }
             const data = await resp.json().catch(() => ({}));
+            if (turn !== mine) { // signed out meanwhile: saving again must update this one
+                const kept = setAside.get(owner);
+                if (kept && data.id) kept.id = data.id;
+                return;
+            }
             if (data.id) currentProjectId = data.id;
             if (data.name) currentProjectName = data.name;
             markClean();
@@ -1146,6 +1199,7 @@ const WoodworkingEditor = (() => {
 
     // On first open, resume the user's most-recently-updated project.
     async function loadFromServer() {
+        const mine = turn;
         const token = await getAccessToken();
         if (!token) return; // not logged in — nothing to load
         const resp = await fetch('/api/woodworking-project', {
@@ -1153,7 +1207,7 @@ const WoodworkingEditor = (() => {
         });
         if (!resp.ok) return;
         const data = await resp.json();
-        if (data && data.state) {
+        if (data && data.state && turn === mine) {
             loadState(data.state);
             currentProjectId = data.id || null;
             currentProjectName = data.name || 'Untitled project';
@@ -1209,6 +1263,7 @@ const WoodworkingEditor = (() => {
     async function refreshProjectsList() {
         const listEl = screenEl.querySelector('#ww-projects-list');
         if (!listEl) return;
+        const mine = turn;
         const token = await getAccessToken();
         if (!token) {
             listEl.innerHTML = '<p class="ww-projects-empty">Sign in to save and load projects.</p>';
@@ -1219,6 +1274,7 @@ const WoodworkingEditor = (() => {
             const resp = await fetch('/api/woodworking-projects', { headers: { 'Authorization': `Bearer ${token}` } });
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const data = await resp.json();
+            if (turn !== mine) return; // signed out meanwhile
             projectsLastCount = (data.projects || []).length;
             renderProjectsList(data.projects || []);
         } catch (err) {
@@ -1286,12 +1342,14 @@ const WoodworkingEditor = (() => {
 
     async function loadProject(id) {
         if (!(await confirmDiscardIfDirty())) return;
+        const mine = turn;
         const token = await getAccessToken();
         if (!token) { notify('Sign in to open your projects.', 'info'); return; }
         try {
             const resp = await fetch(`/api/woodworking-projects/${id}`, { headers: { 'Authorization': `Bearer ${token}` } });
             if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
             const data = await resp.json();
+            if (turn !== mine) return; // signed out meanwhile
             if (data && data.state) loadState(data.state);
             else applySnapshot({ boards: [], selectedIds: [] });
             currentProjectId = data.id || id;
@@ -1308,14 +1366,18 @@ const WoodworkingEditor = (() => {
 
     async function newProject() {
         if (!(await confirmDiscardIfDirty())) return;
+        startAfresh();
+        closeProjects();
+    }
+
+    /** An empty project, with nothing to undo or save. */
+    function startAfresh() {
         applySnapshot({ boards: [], selectedIds: [] });
         historyPast = [];
         historyFuture = [];
         currentProjectId = null;
         currentProjectName = 'Untitled project';
-        updateProjectTitleUI();
         markClean();
-        closeProjects();
     }
 
     async function deleteProject(id, name) {
@@ -1813,7 +1875,7 @@ const WoodworkingEditor = (() => {
         markDirty();
     }
 
-    return { init, show, hide, getState, loadState, openProject: loadProject, projectDeleted };
+    return { init, show, hide, getState, loadState, openProject: loadProject, projectDeleted, endSession };
 })();
 
 // Self-initialize on DOM ready (mirrors floorPlanEditor.js pattern). Safe no-op if markup is missing.

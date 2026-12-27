@@ -356,7 +356,7 @@ async function mockSignIn(page) {
     if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 200, headers: cors });
     if (route.request().url().includes('/logout')) return route.fulfill({ status: 204, headers: cors });
     const { email } = route.request().postDataJSON();
-    const user = email === USER.email ? USER : { ...USER, id: '22222222-2222-2222-2222-222222222222', email };
+    const user = email === USER.email ? USER : { ...USER, id: `${email.startsWith('other') ? 2 : 3}2222222-2222-2222-2222-222222222222`, email };
     return route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ access_token: email, refresh_token: 'r', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user }) });
   });
   return {
@@ -461,6 +461,132 @@ test('a plan still on its way when its owner signs out never opens', async ({ pa
   await page.waitForTimeout(500);
   if (await page.locator('#layout-editor-screen').isHidden()) await reopen();
   expect((await state(page)).walls).toHaveLength(0);
+  expect(seen.errors).toEqual([]);
+});
+
+/** Woodworking, open for the same subscriber, with their projects kept by account. */
+async function openWoodworking(page, projects) {
+  const seen = await openEditor(page);
+  const account = await mockSignIn(page);
+  await page.route(/\/api\/woodworking-projects?(\/|$)/, async (route) => {
+    const request = route.request(), json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    const mine = projects[request.headers().authorization?.includes('other@') ? 'other' : 'first'];
+    if (request.method() !== 'GET') {
+      const id = request.method() === 'PUT' ? request.url().split('/').pop() : `p${mine.length + 1}`;
+      seen.saves.push({ ...request.postDataJSON(), method: request.method() });
+      await projects.saving;
+      return json({ id, name: request.postDataJSON().name }, 201);
+    }
+    if (request.url().endsWith('-projects')) return json({ projects: mine });
+    await projects.loading;
+    return json(mine[0] || { state: null });
+  });
+  await page.locator('#layout-editor-back-btn').click();
+  const screen = page.locator('#woodworking-editor-screen');
+  const open = async () => {
+    await page.locator('#woodworking-editor-btn').click();
+    await expect(screen).toBeVisible();
+    await page.waitForTimeout(300); // their last project, if there is one
+  };
+  const signOut = async () => {
+    await page.locator('#user-menu-btn').click();
+    await page.locator('#logout-btn').click();
+    await expect(page.locator('#user-menu')).toBeHidden();
+  };
+  const boards = () => page.evaluate(async () => (await import('/src/woodworking/editor.js')).default.getState().boards.length);
+  return { seen, ...account, screen, open, signOut, boards, name: page.locator('[data-ww-project-name]'), act: (action) => screen.locator(`[data-action="${action}"]`).first() };
+}
+const shelf = (n) => ({ boards: Array.from({ length: n }, (_, i) => ({ id: i + 1, length: 48, width: 5.5, thickness: 0.75, x: i * 10, y: 0.375, z: 0 })), selectedIds: [1] });
+
+test('signing out leaves nothing of a woodworking project for the next account', async ({ page }) => {
+  const { seen, open, signOut, signIn, screen, boards, name, act } = await openWoodworking(page, { first: [{ id: 'p1', name: 'Bookcase', state: shelf(3) }], other: [] });
+  await open();
+  await expect(name).toHaveText('Bookcase');
+  expect(await boards()).toBe(3);
+  await page.keyboard.press('ControlOrMeta+c'); // the board that's selected
+  await act('projects').click();
+  await expect(page.locator('#ww-projects-modal')).toContainText('Bookcase');
+  await page.locator('#ww-projects-modal [data-action="projects-close"]').first().click({ position: { x: 3, y: 3 } });
+  await act('back').click();
+  await signOut();
+  await expect(page.locator('#ww-projects-modal')).not.toContainText('Bookcase');
+
+  await signIn('other@example.com');
+  await open();
+  expect(await boards()).toBe(0);
+  await expect(name).toHaveText('Untitled project');
+  await page.keyboard.press('ControlOrMeta+z');
+  await page.keyboard.press('ControlOrMeta+v');
+  expect(await boards()).toBe(0);
+  // Theirs is a new project, not an update of the first person's.
+  await screen.locator('.ww-cutlist-body').getByRole('button', { name: 'Add a board' }).click();
+  await act('save').click();
+  await expect.poll(() => seen.saves.length).toBe(1);
+  expect(seen.saves[0]).toMatchObject({ method: 'POST', name: 'Untitled project' });
+
+  // And the first person gets theirs back from the account.
+  await expect(page.locator('.toast').last()).toContainText('Project saved.');
+  await act('back').click();
+  await signOut();
+  await signIn(USER.email);
+  await open();
+  await expect(name).toHaveText('Bookcase');
+  expect(await boards()).toBe(3);
+  expect(seen.errors).toEqual([]);
+});
+
+test('unsaved woodworking is set aside through a sign-out, for the same account only', async ({ page }) => {
+  const { seen, open, signOut, signedOutElsewhere, signIn, screen, boards, name, act } = await openWoodworking(page, { first: [{ id: 'p1', name: 'Bookcase', state: shelf(3) }], other: [] });
+  await open();
+  await screen.locator('[data-ww-project-name]').fill('Tall bookcase');
+  await signedOutElsewhere();
+  await expect(screen).toBeHidden(); // without asking
+  await expect(page).toHaveURL('/');
+  await expect(page.locator('.toast')).toContainText('Your unsaved project is kept until you close or refresh this page');
+  await signIn('other@example.com');
+  await open();
+  expect(await boards()).toBe(0);
+  await expect(name).toHaveText('Untitled project');
+
+  await act('back').click();
+  await signOut();
+  await signIn(USER.email);
+  await open();
+  await expect(name).toHaveText('Tall bookcase');
+  expect(await boards()).toBe(3);
+  await act('save').click();
+  await expect.poll(() => seen.saves.length).toBe(1);
+  expect(seen.saves[0]).toMatchObject({ method: 'PUT', name: 'Tall bookcase' });
+  expect(seen.errors).toEqual([]);
+});
+
+test('a woodworking project still loading or saving when its owner signs out stays theirs', async ({ page }) => {
+  const projects = { first: [{ id: 'p1', name: 'Bookcase', state: shelf(3) }], other: [] };
+  let release;
+  projects.loading = new Promise((resolve) => { release = resolve; });
+  const { seen, open, signedOutElsewhere, signIn, screen, boards, name, act } = await openWoodworking(page, projects);
+  await open();
+  await signedOutElsewhere();
+  release();
+  await signIn('other@example.com');
+  await open();
+  expect(await boards()).toBe(0);
+
+  projects.saving = new Promise((resolve) => { release = resolve; });
+  await screen.locator('.ww-cutlist-body').getByRole('button', { name: 'Add a board' }).click();
+  await act('save').click();
+  await expect.poll(() => seen.saves.length).toBe(1);
+  await signedOutElsewhere();
+  await signIn('third@example.com');
+  release();
+  await page.waitForTimeout(300);
+  projects.first = [];
+  await open();
+  await expect(name).toHaveText('Untitled project');
+  await screen.locator('.ww-cutlist-body').getByRole('button', { name: 'Add a board' }).click();
+  await act('save').click();
+  await expect.poll(() => seen.saves.length).toBe(2);
+  expect(seen.saves[1].method, 'a new project, not the last account\'s').toBe('POST');
   expect(seen.errors).toEqual([]);
 });
 
