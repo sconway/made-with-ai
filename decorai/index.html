@@ -938,6 +938,9 @@
                 
                 <!-- Phones only: the strip has no room for Options, so this opens
                      them as a panel over the plan (floorPlanEditor.js, initOptionsPanel). -->
+                <button type="button" id="image-tools-toggle" class="layout-options-toggle image-tools-toggle" aria-expanded="false" aria-label="Image: scale, straighten, snapping and opacity">
+                    <i data-feather="image" aria-hidden="true"></i>
+                </button>
                 <button type="button" id="layout-options-toggle" class="layout-options-toggle" aria-expanded="false" aria-controls="layout-options-panel" aria-label="Options: grid, snapping, dimensions and wall thickness">
                     <i data-feather="sliders" aria-hidden="true"></i>
                 </button>
@@ -1025,6 +1028,15 @@
                             <button type="submit" class="primary-btn">Set scale</button>
                         </div>
                     </form>
+                    <!-- Phones: what to mark, and a way out (there's no Escape key) -->
+                    <div class="measure-bar" id="measure-bar" role="status" hidden>
+                        <span id="measure-bar-text"></span>
+                        <button type="button" class="secondary-btn" id="measure-bar-cancel">Cancel</button>
+                    </div>
+                    <svg class="touch-loupe" id="touch-loupe" aria-hidden="true" hidden>
+                        <use href="#floor-plan-group"/>
+                        <path id="touch-loupe-mark" d="M -6 0 H -1.5 M 1.5 0 H 6 M 0 -6 V -1.5 M 0 1.5 V 6"/>
+                    </svg>
                     <div class="layout-empty-hint" id="layout-empty-hint" role="note">
                         <i data-feather="upload" class="layout-empty-hint-icon" aria-hidden="true"></i>
                         <p class="layout-empty-hint-title">Start drawing, or bring in a floor plan</p>

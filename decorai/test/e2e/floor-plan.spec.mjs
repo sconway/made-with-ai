@@ -2068,7 +2068,7 @@ test('an image\'s corner follows the mouse at any zoom, wherever it is grabbed, 
   await page.mouse.click(...await inPicture(page, 250, 250));
   for (const zoomed of [false, true]) {
     if (zoomed) {
-      for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Zoom in' }).click();
+      for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Zoom out' }).click();
       await page.locator('#ref-center-btn').click();
     }
     const handle = await page.locator('.scale-handle[data-scale-corner="se"]').boundingBox();
@@ -2112,6 +2112,8 @@ test('an image shrunk as far as it goes keeps its shape', async ({ page }) => {
 test('centering, fading and removing an image can each be undone in one step', async ({ page }) => {
   await openEditor(page);
   await addPicture(page);
+  await tool(page, 'select');
+  await pull(page, ...await inPicture(page, 250, 250), 90, 60);
   const start = await picture(page);
   await page.locator('#ref-center-btn').click();
   const plan = await page.locator('#layout-canvas-wrapper').boundingBox(), b = await sides(page);
@@ -2534,6 +2536,208 @@ test('on a phone, a crooked photo can be straightened as it’s added', async ({
   await offer.tap();
   await expect(page.locator('.toast')).toContainText('Straightened by 3.0°.');
   expect(Math.abs(await tiltNow(page, (await picture(page)).dataUrl))).toBeLessThan(0.1);
+  expect(seen.errors).toEqual([]);
+  await context.close();
+});
+
+// ── Tracing an image on a phone ──────────────────────────────────────────
+
+async function phone(browser, width = 375, height = 740) {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  const seen = await openEditor(page);
+  await page.setViewportSize({ width, height });
+  await page.reload();
+  await ready(page);
+  return { context, page, seen };
+}
+/** Fingers on the plan: 'touchstart' | 'touchmove' | 'touchend', and where each one is. */
+const fingers = (page, type, points) => page.evaluate(([kind, spots]) => {
+  const svg = document.getElementById('layout-svg');
+  const list = spots.map(([x, y], identifier) => new Touch({ identifier, target: svg, clientX: x, clientY: y }));
+  svg.dispatchEvent(new TouchEvent(kind, { bubbles: true, cancelable: true, touches: kind === 'touchend' ? [] : list, changedTouches: list }));
+}, [type, points]);
+const slide = async (page, from, to, hold) => {
+  await fingers(page, 'touchstart', [from]);
+  for (let i = 1; i <= 5; i++) await fingers(page, 'touchmove', [from.map((v, j) => v + (to[j] - v) * i / 5)]);
+  await hold?.();
+  await fingers(page, 'touchend', [to]);
+};
+/** One slim row over the plan, with its Cancel inside. */
+const slimBar = async (page) => {
+  const bar = await page.locator('#measure-bar').boundingBox(), cancel = await page.locator('#measure-bar-cancel').boundingBox();
+  expect(bar.height).toBeLessThan(66);
+  expect(cancel.x + cancel.width).toBeLessThanOrEqual(bar.x + bar.width);
+  expect(cancel.width).toBeLessThan(120);
+  await page.locator('#measure-bar-cancel').click({ trial: true, position: { x: cancel.width - 4, y: cancel.height / 2 } }); // nothing lies over it
+};
+const shot = (page, name) => process.env.SHOTS && page.screenshot({ path: `${process.env.SHOTS}/${name}.png` });
+
+test('on a phone an image lands in view, and its scale is set with a finger', async ({ browser }) => {
+  const { context, page, seen } = await phone(browser);
+  await expect(page.locator('#image-tools-toggle')).toBeHidden();
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(TRACED) });
+  const toast = page.locator('.toast');
+  await expect(toast).toContainText('Image added');
+  const view = await page.locator('#layout-canvas-wrapper').boundingBox(), shown = await page.locator('.reference-image').boundingBox();
+  for (const [at, size] of [['x', 'width'], ['y', 'height']]) {
+    expect(shown[at]).toBeGreaterThanOrEqual(view[at]);
+    expect(shown[at] + shown[size]).toBeLessThanOrEqual(view[at] + view[size]);
+  }
+  expect(shown.width).toBeGreaterThan(view.width * 0.7);
+
+  await toast.getByRole('button', { name: 'Set scale' }).tap();
+  await expect(page.locator('#measure-bar')).toContainText('Drag along a length you know');
+  await slimBar(page);
+  await shot(page, 'phone-measure');
+  const [from, to] = [await inPicture(page, 100, 100), await inPicture(page, 700, 100)];
+  await slide(page, from, to, async () => {
+    const loupe = await page.locator('#touch-loupe').boundingBox();
+    expect(loupe.x).toBeGreaterThanOrEqual(view.x);
+    expect(loupe.x + loupe.width).toBeLessThanOrEqual(view.x + view.width);
+    expect(to[0] > loupe.x && to[0] < loupe.x + loupe.width && to[1] > loupe.y && to[1] < loupe.y + loupe.height, 'the finger covers it').toBe(false);
+    await shot(page, 'phone-loupe');
+  });
+  await expect(page.locator('#touch-loupe')).toBeHidden();
+  await expect(realLength(page)).toBeFocused();
+  await expect(page.locator('#measure-bar')).toBeHidden();
+  await shot(page, 'phone-length');
+  const form = await page.locator('#image-scale').boundingBox();
+  expect(form.y + form.height, 'above the keyboard').toBeLessThan(400);
+  await page.keyboard.type("24'");
+  await page.locator('#image-scale').getByRole('button', { name: 'Set scale' }).tap();
+  expect(Math.abs((await picture(page)).width / 50 - 32)).toBeLessThan(0.3);
+  expect(seen.errors).toEqual([]);
+  await context.close();
+});
+
+for (const width of [375, 320]) {
+  test(`the image's tools open from the strip on a phone ${width} wide`, async ({ browser }) => {
+    const { context, page, seen } = await phone(browser, width, width === 320 ? 568 : 740);
+    await load(page, { ...square(), referenceImages: [{ id: 'r1', dataUrl: `data:image/svg+xml;base64,${Buffer.from(TRACED).toString('base64')}`, x: 0, y: 0, width: 800, height: 600, originalWidth: 800, originalHeight: 600, opacity: 0.5 }] });
+    const toggle = page.locator('#image-tools-toggle'), panel = page.locator('.ref-image-controls');
+    // A plan opened with an image in it: the button brings up its tools
+    await toggle.tap();
+    await expect(panel).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await shot(page, `phone-image-tools-${width}`);
+    const box = await panel.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    expect(box.y + box.height).toBeLessThanOrEqual(page.viewportSize().height);
+    for (const button of await panel.locator('button').all()) {
+      await button.scrollIntoViewIfNeeded();
+      const b = await button.boundingBox();
+      expect(Math.min(b.width, b.height), await button.innerText()).toBeGreaterThanOrEqual(44);
+      expect(await button.evaluate((el) => el.scrollWidth <= el.clientWidth), `${await button.innerText()} fits`).toBe(true);
+    }
+    // Tools that need the plan get out of its way, and Cancel is the way back
+    await page.locator('#ref-level-btn').tap();
+    await expect(panel).toBeHidden();
+    await expect(page.locator('#measure-bar')).toContainText('a wall to level the image by');
+    await slimBar(page);
+    await page.locator('#measure-bar-cancel').tap();
+    await expect(page.locator('#measure-bar')).toBeHidden();
+    // Options and the image's tools aren't open at once, and a tap on the plan only closes
+    await toggle.tap();
+    await page.locator('#layout-options-toggle').tap();
+    await expect(panel).toBeHidden();
+    await expect(page.locator('#layout-options-panel')).toBeVisible();
+    await toggle.tap();
+    await expect(page.locator('#layout-options-panel')).toBeHidden();
+    await expect(panel).toBeVisible();
+    await page.locator('#ref-delete-btn').tap();
+    await expect(toggle).toBeHidden();
+    await expect(page.locator('.reference-image')).toHaveCount(0);
+    expect(seen.errors).toEqual([]);
+    await context.close();
+  });
+}
+
+test('pinching for a closer look keeps the marking going', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(TRACED) });
+  await page.locator('.toast').getByRole('button', { name: 'Set scale' }).tap();
+  const pinch = async () => {
+    const [x, y] = await inPicture(page, 400, 300);
+    await fingers(page, 'touchmove', [[x - 20, y]]); // the first finger had already begun
+    await fingers(page, 'touchstart', [[x - 20, y], [x + 20, y]]);
+    await fingers(page, 'touchmove', [[x - 30, y], [x + 30, y]]);
+    await fingers(page, 'touchend', [[x - 30, y], [x + 30, y]]);
+  };
+  await fingers(page, 'touchstart', [await inPicture(page, 380, 300)]);
+  await pinch();
+  await expect(page.locator('#measure-bar')).toBeVisible();
+  await expect(page.locator('#measure-line')).toHaveCount(0);
+  await expect(page.locator('#touch-loupe')).toBeHidden();
+  const tap = async (x, y) => { const at = await inPicture(page, x, y); await fingers(page, 'touchstart', [at]); await fingers(page, 'touchend', [at]); };
+  // One end, a closer look, then the other
+  await tap(400, 100);
+  await expect(page.locator('#measure-line')).toHaveCount(1);
+  await fingers(page, 'touchstart', [await inPicture(page, 380, 300)]);
+  await pinch();
+  await expect(page.locator('#measure-line')).toHaveCount(1);
+  await tap(400, 400);
+  await page.keyboard.type('12');
+  await page.keyboard.press('Enter');
+  expect(Math.abs((await picture(page)).width / 50 - 32)).toBeLessThan(0.4);
+  await context.close();
+});
+
+test('on a phone, walls are traced over an image with a closer look at the finger', async ({ browser }) => {
+  const { context, page, seen } = await phone(browser);
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(TRACED) });
+  await expect(page.locator('.toast')).toContainText('Image added');
+  await page.locator('.toast-close').tap();
+  await page.locator('#image-tools-toggle').tap();
+  await page.locator('#ref-trace-btn').tap();
+  await expect(page.locator('#ref-trace-btn')).toHaveAttribute('data-snap-enabled', 'true');
+  await expect(page.locator('.ref-image-controls'), 'snapping leaves the tools open').toBeVisible();
+  await page.locator('.floor-tool[data-tool="wall"]').tap();
+  await expect(page.locator('.ref-image-controls')).toBeHidden();
+  await slide(page, await inPicture(page, 103, 103), await inPicture(page, 697, 98), async () => {
+    await expect(page.locator('#touch-loupe')).toBeVisible();
+    await shot(page, 'phone-trace');
+  });
+  await expect(page.locator('#touch-loupe')).toBeHidden();
+  const { walls, corners } = await state(page), image = await picture(page);
+  expect(walls).toHaveLength(1);
+  const across = corners.map((c) => (c.x - image.x) / image.width * 800).sort((a, b) => a - b);
+  expect(Math.abs(across[0] - 100)).toBeLessThan(6);
+  expect(Math.abs(across[1] - 700)).toBeLessThan(6);
+  // On from there: a tap, or a slide from the corner. A closer look in between loses nothing.
+  await slide(page, await inPicture(page, 700, 105), await inPicture(page, 700, 398));
+  expect((await state(page)).walls).toHaveLength(2);
+  const [x, y] = await inPicture(page, 400, 250);
+  await fingers(page, 'touchstart', [[x, y]]);
+  await fingers(page, 'touchmove', [[x + 5, y]]);
+  await fingers(page, 'touchstart', [[x, y], [x + 60, y]]);
+  await fingers(page, 'touchmove', [[x, y], [x + 65, y]]);
+  await fingers(page, 'touchend', [[x, y], [x + 65, y]]);
+  const end = await inPicture(page, 101, 401);
+  await fingers(page, 'touchstart', [end]);
+  await fingers(page, 'touchend', [end]);
+  expect((await state(page)).walls).toHaveLength(3);
+  expect((await state(page)).corners).toHaveLength(4);
+  // A slide that starts somewhere else is a wall of its own: the middle one.
+  await slide(page, await inPicture(page, 400, 101), await inPicture(page, 400, 399));
+  const drawn = await state(page);
+  const middle = drawn.walls.filter((w) => [w.startId, w.endId].every((id) => Math.abs((drawn.corners.find((c) => c.id === id).x - image.x) / image.width * 800 - 400) < 8));
+  expect(middle).toHaveLength(1);
+  expect(seen.errors).toEqual([]);
+  await context.close();
+});
+
+test('on a phone held sideways an image can be added and set to scale', async ({ browser }) => {
+  const { context, page, seen } = await phone(browser, 844, 390);
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(TRACED) });
+  await page.locator('.toast').getByRole('button', { name: 'Set scale' }).tap();
+  await slimBar(page);
+  await slide(page, await inPicture(page, 100, 400), await inPicture(page, 700, 400), () => shot(page, 'phone-sideways-measure'));
+  await expect(page.locator('#image-scale')).toBeInViewport({ ratio: 1 });
+  await page.keyboard.type('24');
+  await page.keyboard.press('Enter');
+  expect(Math.abs((await picture(page)).width / 50 - 32)).toBeLessThan(0.4);
   expect(seen.errors).toEqual([]);
   await context.close();
 });

@@ -810,6 +810,7 @@ const FloorPlanEditor = (() => {
     function touchHint(text) {
         return text
             .replace(/ · Shift\+click to multi-select/, '')
+            .replace('Click two points to draw a wall, or click one and type a length', 'Slide a finger to draw a wall, or tap both ends')
             .replace(/double-click/g, 'double-tap')
             .replace(/Click and drag/g, 'Drag')
             .replace(/Click/g, 'Tap')
@@ -1893,7 +1894,27 @@ const FloorPlanEditor = (() => {
         const press = pendingPress;
         pendingPress = null;
         clearTimeout(press.timer);
+        if (currentTool === 'wall' && !measuring && !isTypingLength()) {
+            wallTouch = { event: press.event, aiming: !!wallStart() };
+            if (wallTouch.aiming) { handleMouseMove(press.event); return; }
+        }
         handleMouseDown(press.event);
+    }
+
+    /**
+     * A finger drawing a wall: it ends where the finger lifts, so it can slide to the spot. `aiming` while it's
+     * choosing the end of a wall that has its start. A long slide from somewhere else is a wall of its own.
+     */
+    let wallTouch = null;
+    function slideWall(touch) {
+        if (!wallTouch?.aiming) return;
+        const { event } = wallTouch, from = wallStart(), rect = svg.getBoundingClientRect();
+        if (!from || Math.hypot(touch.clientX - event.clientX, touch.clientY - event.clientY) < 40) return;
+        const start = { x: from.x * zoom + panOffset.x + rect.left, y: from.y * zoom + panOffset.y + rect.top };
+        wallTouch.aiming = false;
+        if (Math.hypot(event.clientX - start.x, event.clientY - start.y) <= 30) return;
+        cancelDrawing();
+        handleMouseDown(event);
     }
 
     function handleTouchStart(e) {
@@ -1903,13 +1924,24 @@ const FloorPlanEditor = (() => {
                 // The first finger hadn't done anything yet: nothing to undo.
                 clearTimeout(pendingPress.timer);
                 pendingPress = null;
+            } else if (!pinch && measuring) {
+                // Zooming in for a closer look: only what this finger was marking is dropped
+                if (measuring.press && !measuring.press.second) measuring.from = null;
+                measuring.press = null;
+                measuring.at = measuring.to || measuring.from;
+                if (measuring.from) drawMeasure();
+                else document.getElementById('measure-line')?.remove();
+            } else if (!pinch && wallTouch?.aiming) {
+                wallTouch = null; // a closer look: the wall still starts where it did
             } else if (!pinch) {
+                wallTouch = null;
                 // It had: finish it where it is, and drop any half-drawn wall.
                 const first = e.touches[0];
                 openingPress = null; // two fingers move the plan; they don't place a door
                 handleMouseUp({ clientX: first.clientX, clientY: first.clientY });
                 cancelDrawing();
             }
+            hideLoupe();
             const m = touchPair(e.touches);
             pinch = { ...m, zoom, pan: { ...panOffset } };
             return;
@@ -1941,10 +1973,28 @@ const FloorPlanEditor = (() => {
         }
         startPendingPress();
         const touch = e.touches[0];
+        slideWall(touch);
         handleMouseMove({ clientX: touch.clientX, clientY: touch.clientY });
+        if ((measuring && !measuring.to) || (currentTool === 'wall' && referenceImages.length)) showLoupe(touch);
     }
     
+    /** What's under the finger, enlarged beside it, while tracing or marking an image. */
+    function showLoupe({ clientX, clientY }) {
+        const loupe = document.getElementById('touch-loupe'), room = loupe.parentElement.getBoundingClientRect();
+        const size = 112, by = 2.5, half = size / by / 2;
+        const x = clientX - room.left, y = clientY - room.top;
+        loupe.setAttribute('viewBox', `${x - half} ${y - half} ${half * 2} ${half * 2}`);
+        document.getElementById('touch-loupe-mark').setAttribute('transform', `translate(${x} ${y})`);
+        // Above the finger; beside it at the top of the plan
+        const above = y - size - 36 >= 4;
+        const left = above ? x - size / 2 : x > room.width / 2 ? x - size - 44 : x + 44;
+        loupe.style.transform = `translate(${Math.max(4, Math.min(left, room.width - size - 4))}px, ${above ? y - size - 36 : 4}px)`;
+        loupe.removeAttribute('hidden');
+    }
+    function hideLoupe() { document.getElementById('touch-loupe').setAttribute('hidden', ''); }
+
     function handleTouchEnd(e) {
+        hideLoupe();
         if (pinch) {
             // Wait for every finger to lift, so the last one doesn't draw.
             if (e.touches.length === 0) pinch = null;
@@ -1953,6 +2003,11 @@ const FloorPlanEditor = (() => {
         // A quick tap: press and release together.
         startPendingPress();
         const { clientX, clientY } = e.changedTouches[0]; // a touch event has no position of its own
+        const drawn = wallTouch;
+        wallTouch = null;
+        if (drawn && (drawn.aiming || Math.hypot(clientX - drawn.event.clientX, clientY - drawn.event.clientY) >= 12)) {
+            handleMouseDown({ clientX, clientY, target: document.elementFromPoint(clientX, clientY) || svg });
+        }
         handleMouseUp({ clientX, clientY });
     }
     
@@ -2250,8 +2305,10 @@ const FloorPlanEditor = (() => {
                     height *= up;
                 }
                 
-                const x = (canvasWidth - width) / 2;
-                const y = (canvasHeight - height) / 2;
+                // In the middle of what's on screen
+                const blank = isBlank();
+                const x = (canvasWidth / 2 - panOffset.x) / zoom - width / 2;
+                const y = (canvasHeight / 2 - panOffset.y) / zoom - height / 2;
                 
                 const refImage = {
                     id: 'ref-image-' + Date.now(),
@@ -2268,6 +2325,9 @@ const FloorPlanEditor = (() => {
                 addToHistory();
                 referenceImages.push(refImage);
                 renderReferenceImage(refImage);
+                
+                // Alone, it fills the view; over a plan, the view only changes if the image wouldn't fit
+                if (blank || width * zoom > canvasWidth || height * zoom > canvasHeight) fitToContent();
                 
                 showReferenceImageControls(refImage);
                 offerToStraighten(refImage);
@@ -2309,7 +2369,7 @@ const FloorPlanEditor = (() => {
         controls.className = 'ref-image-controls';
         controls.dataset.imageId = refImage.id;
         const tipsDismissed = (() => {
-            try { return localStorage.getItem('decorait-ref-image-tips-dismissed') === '1'; }
+            try { return (localStorage.getItem('decorait-ref-image-tips-dismissed') ?? (panelsAreAway() ? '1' : '0')) === '1'; }
             catch { return false; }
         })();
 
@@ -2619,6 +2679,8 @@ const FloorPlanEditor = (() => {
         document.getElementById('layout-canvas-wrapper').classList.add('is-measuring');
         document.getElementById(level ? 'ref-level-btn' : 'ref-scale-btn')?.setAttribute('aria-pressed', 'true');
         document.getElementById('selection-info').textContent = level ? 'Mark a wall that should be level or upright' : 'Mark a length you know';
+        document.getElementById('measure-bar-text').textContent = level ? 'Drag along a wall to level the image by' : 'Drag along a length you know';
+        document.getElementById('measure-bar').hidden = false;
         showImageSize(refImage);
     }
 
@@ -2627,6 +2689,7 @@ const FloorPlanEditor = (() => {
         const { image } = measuring;
         measuring = null;
         document.getElementById('image-scale').hidden = true;
+        document.getElementById('measure-bar').hidden = true;
         document.getElementById('measure-line')?.remove();
         document.getElementById('layout-canvas-wrapper').classList.remove('is-measuring');
         for (const id of ['ref-scale-btn', 'ref-level-btn']) document.getElementById(id)?.setAttribute('aria-pressed', 'false');
@@ -2656,7 +2719,9 @@ const FloorPlanEditor = (() => {
             document.getElementById('image-scale').hidden = true;
         }
         if (measuring.from) {
-            endMeasure(e);
+            // It lands where it's let go, so a finger can slide to the spot
+            measuring.press = { x: e.clientX, y: e.clientY, second: true };
+            moveMeasure(e);
         } else {
             measuring.from = measuring.at = measurePoint(e);
             measuring.press = { x: e.clientX, y: e.clientY };
@@ -2673,7 +2738,7 @@ const FloorPlanEditor = (() => {
     function releaseMeasure(e) {
         const press = measuring.press;
         measuring.press = null;
-        if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) >= 6) endMeasure(e);
+        if (press && (press.second || Math.hypot(e.clientX - press.x, e.clientY - press.y) >= 6)) endMeasure(e);
     }
 
     function endMeasure(e) {
@@ -2726,7 +2791,8 @@ const FloorPlanEditor = (() => {
         const room = box.parentElement;
         const within = (v, size, most) => Math.max(8, Math.min(v, most - size - 8));
         const x = within((from.x + at.x) / 2 * zoom + panOffset.x + 20, box.offsetWidth, room.clientWidth);
-        const y = within((from.y + at.y) / 2 * zoom + panOffset.y + 20, box.offsetHeight, room.clientHeight);
+        // On a phone, at the top: the keyboard covers the rest
+        const y = panelsAreAway() ? 8 : within((from.y + at.y) / 2 * zoom + panOffset.y + 20, box.offsetHeight, room.clientHeight);
         box.style.transform = `translate(${x}px, ${y}px)`;
     }
 
@@ -2763,6 +2829,7 @@ const FloorPlanEditor = (() => {
             if (e.key === 'Escape') { e.preventDefault(); cancelDrawing(); }
         });
         document.getElementById('image-scale-cancel').addEventListener('click', cancelDrawing);
+        document.getElementById('measure-bar-cancel').addEventListener('click', cancelDrawing);
     }
 
     // ── Straightening ─────────────────────────────────────────────────────
@@ -2807,10 +2874,18 @@ const FloorPlanEditor = (() => {
     }
 
     /** A crooked image that was just added: say so. It's only turned if they want it. */
+    const panelsAreAway = () => isPhoneLayout() || isShortTouchScreen();
+    const thenSetScale = (refImage) => ({ actionLabel: 'Set scale', onAction: () => { if (referenceImages.includes(refImage)) startMeasuring(refImage); } });
+
     async function offerToStraighten(refImage) {
         try {
             const tilt = await tiltOf(refImage);
-            if (tilt === null || Math.abs(tilt) < 0.3 || !referenceImages.includes(refImage)) return;
+            if (!referenceImages.includes(refImage)) return;
+            if (tilt === null || Math.abs(tilt) < 0.3) {
+                // On a phone the image's tools are behind a button
+                if (panelsAreAway()) showToast('Image added. Set its scale before you trace it.', 'success', { duration: 10000, ...thenSetScale(refImage) });
+                return;
+            }
             showToast(`This image looks ${Math.abs(tilt).toFixed(1)}° crooked.`, 'info', { actionLabel: 'Straighten', duration: 10000, onAction: () => { if (referenceImages.includes(refImage)) turnImage(refImage, -tilt); } });
         } catch { /* it's only an offer */ }
     }
@@ -2857,7 +2932,7 @@ const FloorPlanEditor = (() => {
             if (selected) selectElement(refImage, 'referenceImage');
             else showReferenceImageControls(refImage);
             if (snapping) await toggleReferenceImageSnap(refImage);
-            if (Math.abs(degrees) < 45) showToast(`Straightened by ${Math.abs(degrees).toFixed(1)}°.${walls.length ? ' Walls you’ve drawn stay as they are.' : ''}`, 'success');
+            if (Math.abs(degrees) < 45) showToast(`Straightened by ${Math.abs(degrees).toFixed(1)}°.${walls.length ? ' Walls you’ve drawn stay as they are.' : ''}`, 'success', panelsAreAway() ? { duration: 10000, ...thenSetScale(refImage) } : {});
         } catch (err) {
             console.error('The image was not turned:', err);
             showToast('The image couldn’t be turned. Please try again.', 'error');
@@ -5540,21 +5615,35 @@ const FloorPlanEditor = (() => {
      * closes it.
      */
     function initOptionsPanel() {
+        initStripPanel('is-options-open', 'layout-options-toggle', () => document.getElementById('layout-options-panel'));
+        // An image's tools open the same way. The ones that work on the plan get out of its way.
+        const closeImageTools = initStripPanel('is-image-open', 'image-tools-toggle', () => {
+            const image = selectedElement?.type === 'referenceImage' ? selectedElement.element : referenceImages.at(-1);
+            if (!document.querySelector('.ref-image-controls') && image) showReferenceImageControls(image);
+            return document.querySelector('.ref-image-controls');
+        });
+        document.getElementById('layout-toolbar')?.addEventListener('click', (e) => {
+            if (e.target.closest('#ref-scale-btn, #ref-level-btn, #ref-straighten-btn, #ref-turn-btn, #ref-center-btn, #ref-delete-btn')) closeImageTools();
+        });
+    }
+
+    /** One panel under the tool strip, opened by its button. Returns what closes it. */
+    function initStripPanel(openClass, toggleId, findPanel) {
         const bar = document.getElementById('layout-toolbar');
-        const toggle = document.getElementById('layout-options-toggle');
-        const panel = document.getElementById('layout-options-panel');
-        if (!bar || !toggle || !panel) return;
+        const toggle = document.getElementById(toggleId);
+        if (!bar || !toggle) return () => {};
         const setOpen = (open) => {
-            bar.classList.toggle('is-options-open', open);
+            if (open && !findPanel()) return;
+            bar.classList.toggle(openClass, open);
             toggle.setAttribute('aria-expanded', String(open));
             if (open) setFurnitureSheetOpen(false);
         };
-        toggle.addEventListener('click', () => setOpen(!bar.classList.contains('is-options-open')));
+        toggle.addEventListener('click', () => setOpen(!bar.classList.contains(openClass)));
         // A tap outside closes it. On the plan that tap only closes: it mustn't
         // also start a wall. Captured at the document, before the plan sees it.
         const closeFromOutside = (e) => {
-            if (!bar.classList.contains('is-options-open')) return;
-            if (panel.contains(e.target) || toggle.contains(e.target)) return;
+            if (!bar.classList.contains(openClass)) return;
+            if (findPanel()?.contains(e.target) || toggle.contains(e.target)) return;
             setOpen(false);
             if (e.target instanceof Element && e.target.closest('#layout-canvas-wrapper')) {
                 e.stopPropagation();
@@ -5564,11 +5653,12 @@ const FloorPlanEditor = (() => {
         document.addEventListener('touchstart', closeFromOutside, { capture: true, passive: false });
         document.addEventListener('mousedown', closeFromOutside, true);
         document.addEventListener('keydown', (e) => {
-            if (e.key !== 'Escape' || !bar.classList.contains('is-options-open')) return;
+            if (e.key !== 'Escape' || !bar.classList.contains(openClass)) return;
             setOpen(false);
             toggle.focus();
         });
         bar.querySelectorAll('.floor-tool').forEach((btn) => btn.addEventListener('click', () => setOpen(false)));
+        return () => setOpen(false);
     }
 
     function setFurnitureSheetOpen(open) {
