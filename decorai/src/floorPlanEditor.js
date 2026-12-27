@@ -3,7 +3,7 @@ import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
-    carryRoomFinishes, carryRoomNames, clearSpot, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength,
+    DOOR_KINDS, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength,
     fromFeet, furnitureFootprint, gridStepFeet, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
     standardOpeningFeet, toFeet, wallPoints,
@@ -564,7 +564,7 @@ const FloorPlanEditor = (() => {
         initLengthField();
         initImageScale();
         document.getElementById('door-reverse-swing-btn')?.addEventListener('click', reverseSelectedDoorSwing);
-        document.getElementById('door-double-btn')?.addEventListener('click', toggleDoubleDoor);
+        document.getElementById('prop-door-kind')?.addEventListener('change', (e) => setDoorKind(e.target.value));
         document.getElementById('door-invert-direction-btn')?.addEventListener('click', invertSelectedDoorDirection);
         document.getElementById('rotate-left-btn')?.addEventListener('click', () => rotateSelectedBy(-90));
         document.getElementById('rotate-right-btn')?.addEventListener('click', () => rotateSelectedBy(90));
@@ -3808,7 +3808,7 @@ const FloorPlanEditor = (() => {
                 e.preventDefault();
                 duplicateSelected();
             }
-        } else if (!isTyping) {
+        } else if (!isTyping && e.target.tagName !== 'SELECT') { // there, keys pick from the list
             if (e.code === 'Space') {
                 e.preventDefault();
                 spacePanHeld = true;
@@ -5665,42 +5665,14 @@ const FloorPlanEditor = (() => {
         const halfLength = length / 2;
         
         if (opening.type === 'door') {
-            // Door frame lines
-            const frameLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-            frameLine.setAttribute('x1', -halfLength);
-            frameLine.setAttribute('y1', 0);
-            frameLine.setAttribute('x2', halfLength);
-            frameLine.setAttribute('y2', 0);
-            frameLine.setAttribute('stroke', canvas().door);
-            frameLine.setAttribute('stroke-width', wallThickness);
-            frameLine.setAttribute('stroke-linecap', 'round');
-            group.appendChild(frameLine);
-            
-            // Door swing arc (hinge left or right)
-            const swing = doorSwing(length, !!opening.swingRight, !!opening.double);
-            const arc = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            arc.setAttribute('d', swing.arc);
-            arc.setAttribute('stroke', canvas().door);
-            arc.setAttribute('stroke-width', '1');
-            arc.setAttribute('fill', 'none');
-            arc.setAttribute('stroke-dasharray', '4,2');
-            
-            // Door panel (the actual door)
-            const doorPanels = swing.leaves.map((x) => {
-                const panel = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-                for (const [name, value] of [['x1', x], ['y1', 0], ['x2', x], ['y2', swing.leafEnd], ['stroke', canvas().door], ['stroke-width', '3']]) panel.setAttribute(name, value);
-                return panel;
-            });
-            
-            let swingParentFf = group;
-            if (opening.swingInvert) {
-                const wrap = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-                wrap.setAttribute('transform', 'scale(1,-1)');
-                group.appendChild(wrap);
-                swingParentFf = wrap;
-            }
-            swingParentFf.appendChild(arc);
-            swingParentFf.append(...doorPanels);
+            const kind = doorKind(opening), swings = kind === 'swing' || kind === 'double';
+            const frame = document.createElementNS('http://www.w3.org/2000/svg', swings ? 'line' : 'rect');
+            const spot = swings
+                ? { x1: -halfLength, y1: 0, x2: halfLength, y2: 0, stroke: canvas().door, 'stroke-width': wallThickness, 'stroke-linecap': 'round' }
+                : { x: -halfLength, y: -wallThickness / 2, width: length, height: wallThickness, fill: 'white', stroke: canvas().door, 'stroke-width': 1.5, ...(kind === 'open' ? { 'stroke-dasharray': '6,4' } : {}) };
+            for (const [name, value] of Object.entries(spot)) frame.setAttribute(name, value);
+            group.appendChild(frame);
+            drawDoor(group, opening, length, wallThickness, { arc: { stroke: canvas().door, 'stroke-width': 1, fill: 'none', 'stroke-dasharray': '4,2' }, line: 3 });
         } else if (opening.type === 'garage') {
             const frame = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
             frame.setAttribute('x', -halfLength);
@@ -5796,6 +5768,24 @@ const FloorPlanEditor = (() => {
         redrawWalls();
     }
     
+    /** A door's leaves, and the arc or the pocket that goes with them, on its frame. `from` and `to` are how far the wall goes either way. */
+    function drawDoor(group, opening, width, thickness, { arc, line, from = -width / 2, to = width / 2 }) {
+        const shape = doorShape(opening, width, thickness, scale), within = (x) => Math.max(from, Math.min(to, x));
+        const add = (parent, tag, attributes) => {
+            const el = parent.appendChild(document.createElementNS('http://www.w3.org/2000/svg', tag));
+            for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
+            return el;
+        };
+        if (shape.slot) {
+            const [a, b] = shape.slot.map(within), high = thickness * 0.5;
+            if (b - a > 1) add(group, 'rect', { class: 'door-slot', x: a, y: -high / 2, width: b - a, height: high });
+        }
+        // The other side of the wall
+        const side = opening.swingInvert ? add(group, 'g', { transform: 'scale(1,-1)' }) : group;
+        if (shape.arc) add(side, 'path', { d: shape.arc, ...arc });
+        for (const [[x1, y1], [x2, y2]] of shape.lines) add(side, 'line', { x1: within(x1), y1, x2: within(x2), y2, stroke: canvas().door, 'stroke-width': line });
+    }
+
     function renderOpening(wall, opening) {
         const wallThickness = thicknessOf(wall);
         const wallLength = Math.sqrt((wall.end.x - wall.start.x) ** 2 + (wall.end.y - wall.start.y) ** 2);
@@ -5839,30 +5829,12 @@ const FloorPlanEditor = (() => {
             frame.classList.add('door-frame');
             group.appendChild(frame);
             
-            // Door swing arc — hinge on left (-halfWidth) or right (+halfWidth) when swingRight is set
-            const arc = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            const swing = doorSwing(opening.width, !!opening.swingRight, !!opening.double);
-            arc.setAttribute('d', swing.arc);
-            arc.classList.add('door-swing');
-            
-            // Door panel line
-            const doorPanels = swing.leaves.map((x) => {
-                const panel = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-                for (const [name, value] of [['x1', x], ['y1', 0], ['x2', x], ['y2', swing.leafEnd], ['stroke', canvas().door], ['stroke-width', '2']]) panel.setAttribute(name, value);
-                return panel;
-            });
-            
-            // Flip arc + panel to opposite side of wall (local Y)
-            let swingParent = group;
-            if (opening.swingInvert) {
-                const wrap = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-                wrap.setAttribute('transform', 'scale(1,-1)');
-                group.appendChild(wrap);
-                swingParent = wrap;
-            }
-            swingParent.appendChild(arc);
-            swingParent.append(...doorPanels);
-            
+            if (doorKind(opening) === 'open') frame.setAttribute('stroke-dasharray', '6,4'); // only the wall above it
+            // A pocket is only as deep as there's wall for it
+            const at = opening.position * wallLength, others = wall.openings.filter(o => o !== opening).map(o => [o.position * wallLength - o.width / 2, o.position * wallLength + o.width / 2]);
+            const from = Math.max(0, ...others.map(([, to]) => to).filter(to => to <= at)) - at, to = Math.min(wallLength, ...others.map(([start]) => start).filter(start => start >= at)) - at;
+            drawDoor(group, opening, opening.width, wallThickness, { arc: { class: 'door-swing' }, line: 2, from, to });
+
             wallsLayer.appendChild(group);
             
         } else if (opening.type === 'garage') {
@@ -7249,10 +7221,10 @@ const FloorPlanEditor = (() => {
         let lyMin;
         let lyMax;
         if (opening.type === 'door') {
-            const arcR = opening.double ? length / 2 : length;
+            const arcR = doorShape(opening, length, wallThickness, scale).out;
             lxMin = -halfL - hitPadding;
             lxMax = halfL + hitPadding;
-            lyMin = -arcR - hitPadding;
+            lyMin = -Math.max(arcR, wallThickness / 2) - hitPadding;
             lyMax = wallThickness / 2 + hitPadding;
         } else {
             lxMin = -halfL - hitPadding;
@@ -7798,13 +7770,13 @@ const FloorPlanEditor = (() => {
         markChanged();
     }
     
-    /** Open the properties panel with just these rows ('length', 'width', 'height', 'rotation', 'rotate-buttons', 'door-swing'). */
+    /** Open the properties panel with just these rows ('length', 'width', 'height', 'rotation', 'rotate-buttons', 'door-kind', 'door-swing'). */
     function openProperties(name, rows) {
         const panel = document.getElementById('properties-panel');
         if (!panel) return;
         panel.classList.remove('hidden');
         document.getElementById('property-item-name').textContent = name;
-        for (const row of ['length', 'width', 'height', 'rotation', 'rotate-buttons', 'door-swing']) {
+        for (const row of ['length', 'width', 'height', 'rotation', 'rotate-buttons', 'door-kind', 'door-swing']) {
             document.getElementById(`property-row-${row}`).style.display = rows.includes(row) ? '' : 'none';
         }
         for (const row of ['width', 'height']) {
@@ -7830,9 +7802,16 @@ const FloorPlanEditor = (() => {
     
     function showPropertiesForOpening({ opening }) {
         const { type } = opening;
-        openProperties(opening.double ? 'Double door' : type ? type.charAt(0).toUpperCase() + type.slice(1) : '', type === 'door' ? ['width', 'door-swing'] : ['width']);
-        document.getElementById('door-double-btn').setAttribute('aria-pressed', String(!!opening.double));
-        document.getElementById('door-reverse-swing-btn').hidden = !!opening.double; // it's hinged on both sides
+        const kind = type === 'door' && doorKind(opening);
+        openProperties(kind ? DOOR_KINDS[kind].name : type ? type.charAt(0).toUpperCase() + type.slice(1) : '', kind ? ['width', 'door-kind', 'door-swing'] : ['width']);
+        if (kind) {
+            const shape = doorShape(opening, openingWidth(opening), wallThickness, scale), reverse = document.getElementById('door-reverse-swing-btn');
+            document.getElementById('prop-door-kind').value = kind;
+            // Only what makes a difference to this kind
+            reverse.hidden = !shape.sides;
+            reverse.textContent = kind === 'pocket' ? 'Slide the other way' : 'Reverse swing';
+            document.getElementById('door-invert-direction-btn').hidden = !shape.out;
+        }
         document.getElementById('prop-width').value = sizeValue(openingWidth(opening));
     }
 
@@ -7841,22 +7820,24 @@ const FloorPlanEditor = (() => {
     function reverseSelectedDoorSwing() {
         if (!selectedElement || selectedElement.type !== 'opening') return;
         const opening = selectedElement.element.opening;
-        if (!opening || opening.type !== 'door' || opening.double) return;
+        if (!opening || opening.type !== 'door' || !doorShape(opening, openingWidth(opening), wallThickness, scale).sides) return;
         
         addToHistory();
         opening.swingRight = !opening.swingRight;
         redrawWalls();
     }
     
-    /** Between one leaf and two. One that's the width of the other kind becomes a usual width for this one, as near as there's room. */
-    function toggleDoubleDoor() {
+    /** Make the selected door another kind. If it's too wide or narrow for one, it becomes a usual width, as near as there's room. */
+    function setDoorKind(kind) {
         const { wall, opening } = (selectedElement?.type === 'opening' && selectedElement.element) || {};
-        if (opening?.type !== 'door') return;
+        if (opening?.type !== 'door' || kind === doorKind(opening)) return;
         addToHistory();
-        const old = openingWidth(opening), [one, two] = ['door', 'double'].map(kind => standardOpeningFeet(kind, unit) * scale), between = (one + two) / 2;
-        if (opening.double) delete opening.double;
-        else opening.double = true;
-        const width = opening.double ? (old < between ? two : old) : (old > between ? one : old);
+        delete opening.double;
+        delete opening.kind;
+        if (kind === 'double') opening.double = true;
+        else if (kind !== 'swing') opening.kind = kind;
+        const { usual: [feet, meters], from, to } = DOOR_KINDS[kind], old = openingWidth(opening), near = 0.01 * scale;
+        const width = old > to * scale + near || old < from * scale - near ? (unit === 'm' ? toFeet(meters, 'm') : feet) * scale : old;
         if (wall && width !== old) {
             const length = wallLengthOf(wall), at = opening.position * length;
             const clear = (corner) => Math.max(0, ...corner.walls.filter(w => w !== wall).map(w => thicknessOf(w) / 2));
@@ -7881,7 +7862,7 @@ const FloorPlanEditor = (() => {
     function invertSelectedDoorDirection() {
         if (!selectedElement || selectedElement.type !== 'opening') return;
         const opening = selectedElement.element.opening;
-        if (!opening || opening.type !== 'door') return;
+        if (!opening || opening.type !== 'door' || !doorShape(opening, openingWidth(opening), wallThickness, scale).out) return;
         
         addToHistory();
         opening.swingInvert = !opening.swingInvert;
@@ -8792,6 +8773,9 @@ const FloorPlanEditor = (() => {
         return (all ? floors : [currentFloor()]).map(f => (f.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(f)));
     }
 
+    /** What the 3D view needs to know of a door that's more than an open doorway. */
+    const doorFor3d = (o) => (o.type !== 'door' || doorKind(o) === 'swing' ? {} : { ...(o.double ? { double: true } : { kind: o.kind }), swingRight: !!o.swingRight, out: !!o.swingInvert });
+
     /** The whole floor in feet for the render dialog: rooms, walls with openings, furniture. */
     function buildRenderPlan(inferRoomName, { walls, furniture, labels, freeformOpenings, roomNames, roomFinishes } = onScreen()) {
         const ft = (v) => v / scale;
@@ -8808,13 +8792,13 @@ const FloorPlanEditor = (() => {
                     a: { x: ft(a.x), y: ft(a.y) },
                     b: { x: ft(b.x), y: ft(b.y) },
                     thickness: ft(thicknessOf(w)),
-                    openings: w.control ? [] : (w.openings || []).map(o => ({ type: o.type, position: o.position, width: ft(o.width), ...(o.double ? { double: true, out: !!o.swingInvert } : {}) }))
+                    openings: w.control ? [] : (w.openings || []).map(o => ({ type: o.type, position: o.position, width: ft(o.width), ...doorFor3d(o) }))
                 };
             })), freeformOpenings.map(o => ({
                 type: o.type,
                 start: { x: ft(o.start.x), y: ft(o.start.y) },
                 end: { x: ft(o.end.x), y: ft(o.end.y) },
-                ...(o.double ? { double: true, out: !!o.swingInvert } : {})
+                ...doorFor3d(o)
             })), ft(wallThickness)),
             unit,
             furniture: furniture.map(f => ({
@@ -9454,7 +9438,7 @@ const FloorPlanEditor = (() => {
         });
         
         // Apply inline styles to door elements
-        svgElement.querySelectorAll('.door-element .door-frame, .door-frame').forEach(el => {
+        svgElement.querySelectorAll('.door-frame, .door-slot').forEach(el => {
             el.setAttribute('fill', 'white');
         });
         svgElement.querySelectorAll('.door-element .door-swing, .door-swing').forEach(el => {

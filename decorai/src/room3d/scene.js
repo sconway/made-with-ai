@@ -3,7 +3,7 @@
 // inside ONE room. Neighboring rooms show through doorways, windows read as daylight, and the
 // image model gets an accurate blockout of the room to turn into a photograph.
 import * as THREE from 'three';
-import { furnitureFootprint, isOutOfTheWay } from '../planGeometry.js';
+import { doorKind, doorShape, furnitureFootprint, isOutOfTheWay } from '../planGeometry.js';
 import { furnitureParts } from './furniture.js';
 import { floorOf, floorPicture, paintOf } from './finishes.js';
 
@@ -107,7 +107,7 @@ function openingsOf(wall) {
     const dx = wall.b.x - wall.a.x, dy = wall.b.y - wall.a.y, L = Math.hypot(dx, dy) || 1;
     const u = { x: dx / L, y: dy / L };
     return (wall.openings || []).map(o => ({
-        type: o.type, width: o.width, double: !!o.double, u, wall,
+        type: o.type, width: o.width, double: !!o.double, kind: o.kind, u, wall,
         center: { x: wall.a.x + dx * o.position, y: wall.a.y + dy * o.position }
     }));
 }
@@ -356,6 +356,17 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
         slab(p, q, y0, y1, thick, [wallMat, wallMat, wallMat, wallMat, paintFor(x + nx, y + ny), paintFor(x - nx, y - ny)]);
     };
 
+    // A door's leaf between two plan points: solid, or glass in a frame
+    const leaf = (p, q, glass) => {
+        const top = DOOR_HEAD_FT - 0.05;
+        if (!glass) { slab(p, q, 0.03, top, 0.14, leafMat); return; }
+        const L = Math.hypot(q.x - p.x, q.y - p.y), along = (d) => ({ x: p.x + (q.x - p.x) * d / L, y: p.y + (q.y - p.y) * d / L }), rail = 0.2;
+        slab(p, q, 0.03 + rail, top - rail, 0.05, glassMat);
+        slab(p, q, 0.03, 0.03 + rail, 0.12, frameMat);
+        slab(p, q, top - rail, top, 0.12, frameMat);
+        for (const d of [0, L - rail]) slab(along(d), along(d + rail), 0.03, top, 0.12, frameMat);
+    };
+
     // Walls with door and window openings cut out
     const walls = [];
     for (const wall of plan.walls) {
@@ -386,12 +397,14 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
                 slab(at(o.s), at(o.e), SILL_FT - 0.08, SILL_FT, t + 0.15, frameMat);
             } else {
                 wallSlab(at(o.s), at(o.e), DOOR_HEAD_FT, CEILING_FT, t);
-                // A double door shows its leaves, standing open; a single one is an open doorway
-                const leaf = (o.e - o.s) / 2, middle = at((o.s + o.e) / 2);
-                if (o.double && !(from && Math.hypot(from.x - middle.x, from.y - middle.y) < leaf * 1.5 + 1)) {
+                // A door that swings is shown as an open doorway, and a pocket door is in its wall. The rest show their leaves
+                const width = o.e - o.s, middle = at((o.s + o.e) / 2), kind = doorKind(o);
+                if (o.type === 'door' && !['swing', 'pocket', 'open'].includes(kind) && !(from && Math.hypot(from.x - middle.x, from.y - middle.y) < width * 0.75 + 1)) {
                     leafMat ||= mat(0xc8b08a, { roughness: 0.7 });
-                    const side = o.out ? -1 : 1, way = { x: (dy / L) * side * leaf, y: (-dx / L) * side * leaf };
-                    for (const jamb of [at(o.s + 0.08), at(o.e - 0.08)]) slab(jamb, { x: jamb.x + way.x, y: jamb.y + way.y }, 0.03, DOOR_HEAD_FT - 0.05, 0.14, leafMat);
+                    const u = { x: dx / L, y: dy / L }, turn = o.out ? -1 : 1, point = ([x, y]) => ({ x: middle.x + u.x * x - u.y * y * turn, y: middle.y + u.y * x + u.x * y * turn });
+                    // One to the outside is a patio door
+                    const outside = kind === 'sliding' && [1, -1].some(s => { const p = point([0, s * (t / 2 + 0.5)]); return !plan.rooms.some(r => pointInPolygon(p.x, p.y, r.points)); });
+                    for (const [a, b] of doorShape(o, width - 0.16, t, 1).lines) leaf(point(a), point(b), outside);
                 }
             }
             cursor = Math.max(cursor, o.e);
@@ -528,6 +541,12 @@ export function renderGuide(plan, room, view) {
     return dataUrl;
 }
 
+/** How a brief puts each kind of door, for one and for more. One that swings goes without saying. */
+const DOORS_SAID = {
+    double: ['with double doors', 'with double doors'], sliding: ['with a sliding door', 'with sliding doors'], pocket: ['with a pocket door', 'with pocket doors'],
+    bifold: ['with a bifold door', 'with bifold doors'], open: ['an opening with no door', 'openings with no door'],
+};
+
 /** Plain-language brief of the room for the image model. */
 export function roomBrief(plan, room, view) {
     const f = describeRoom(plan, room);
@@ -535,8 +554,9 @@ export function roomBrief(plan, room, view) {
     const parts = [`${room.name ? `${room.name}, ` : ''}about ${Math.round(f.areaFt)} sq ft (${ft(f.widthFt)} by ${ft(f.depthFt)}) with an 8.5 ft ceiling`];
     if (f.windows.length) parts.push(`${f.windows.length} window${f.windows.length === 1 ? '' : 's'}`);
     const named = f.doors.map(d => d.beyond?.name).filter(Boolean);
-    const double = f.doors.filter(d => d.double).length;
-    if (f.doors.length) parts.push(`${f.doors.length} doorway${f.doors.length === 1 ? '' : 's'}${double ? ` (${double === f.doors.length ? '' : `${double} `}with double doors)` : ''}${named.length ? ` leading to the ${[...new Set(named)].join(', the ')}` : ''}`);
+    const kinds = Object.entries(DOORS_SAID).map(([kind, said]) => [f.doors.filter(d => d.type === 'door' && doorKind(d) === kind).length, said]).filter(([n]) => n);
+    const doors = kinds.map(([n, [one, more]]) => `${n === f.doors.length ? '' : `${n} `}${n === 1 ? one : more}`).join(', ');
+    if (f.doors.length) parts.push(`${f.doors.length} doorway${f.doors.length === 1 ? '' : 's'}${doors ? ` (${doors})` : ''}${named.length ? ` leading to the ${[...new Set(named)].join(', the ')}` : ''}`);
     const items = Object.entries(f.furniture).map(([k, n]) => (n > 1 ? `${n} ${k}s` : `a ${k}`));
     if (items.length) parts.push(`furnished with ${items.join(', ')}`);
     return `${parts.join('; ')}. The photo is taken ${view.label.replace(/^From/, 'from').toLowerCase()}.`;

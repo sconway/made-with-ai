@@ -8,7 +8,7 @@
  * test/unit/planPdf.test.mjs.
  */
 import { pdfFile } from './designSheet.js';
-import { doorSwing, formatArea, formatLength, interiorPoint, outerWalls, pointInPolygon } from './planGeometry.js';
+import { doorShape, formatArea, formatLength, interiorPoint, outerWalls, pointInPolygon } from './planGeometry.js';
 
 /** Portrait sizes in points (1/72 inch). */
 export const PAPERS = { letter: [612, 792], tabloid: [792, 1224], a4: [595.28, 841.89], a3: [841.89, 1190.55] };
@@ -309,7 +309,7 @@ function drawLengths(ink, { walls, rooms }, { spot, k, perFoot, unit }) {
         if (roomOn(1, rooms)) { nx = -nx; ny = -ny; }
         // Clear of any door that opens outward
         const swings = (wall.openings || []).filter((o) => o.type === 'door').map((o) => {
-            const out = doorSwing(o.width, !!o.swingRight, !!o.double).leafEnd * (o.swingInvert ? -1 : 1);
+            const out = -doorShape(o, o.width, 0, perFoot).out * (o.swingInvert ? -1 : 1);
             return out * (-(b.y - a.y) / long * nx + (b.x - a.x) / long * ny);
         });
         const off = Math.max(18, Math.max(0, ...swings) * k + 8);

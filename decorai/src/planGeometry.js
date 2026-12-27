@@ -85,7 +85,7 @@ export function scaleByDoors(leaves) {
 
 /** How wide a door, window or garage door is when it's placed with one click, in feet. */
 export function standardOpeningFeet(type, unit) {
-    const [feet, meters] = { door: [3, 0.9], double: [5, 1.5], window: [4, 1.2], garage: [9, 2.4] }[type];
+    const [feet, meters] = { door: [3, 0.9], window: [4, 1.2], garage: [9, 2.4] }[type];
     return unit === 'm' ? toFeet(meters, 'm') : feet;
 }
 
@@ -578,6 +578,47 @@ export function doorSwing(width, hingeRight, double = false) {
     };
 }
 
+/** The kinds of door, by what each is called, a usual width [feet, meters], and the widths in feet it can be. */
+export const DOOR_KINDS = {
+    swing: { name: 'Door', usual: [3, 0.9], from: 1, to: 4 },
+    double: { name: 'Double door', usual: [5, 1.5], from: 4, to: 12 },
+    sliding: { name: 'Sliding door', usual: [6, 1.8], from: 4, to: 20 },
+    pocket: { name: 'Pocket door', usual: [2.5, 0.8], from: 1, to: 6 },
+    bifold: { name: 'Bifold door', usual: [4, 1.2], from: 1.5, to: 16 },
+    open: { name: 'Opening', usual: [4, 1.2], from: 1, to: 60 },
+};
+
+/** What kind of door this is. Ones without a `kind` swing, on one leaf or two. */
+export const doorKind = ({ kind, double }) => (double ? 'double' : Object.hasOwn(DOOR_KINDS, kind) ? kind : 'swing');
+
+const BIFOLD_PAIR = 3.5; // feet: any wider and it folds to both sides
+
+/**
+ * What to draw for a door of any kind, along the x axis and centered on 0: its `lines` ([[x, y], [x, y]] each),
+ * the `arc` its tip sweeps, the `slot` [from, to] in the wall that it slides into, and how far `out` of the wall it
+ * comes, toward -y. `sides` is whether it matters which side it's hinged on or slides to.
+ */
+export function doorShape(door, width, thickness, perFoot) {
+    const kind = doorKind(door), half = width / 2, right = !!door.swingRight, still = { lines: [], arc: '', slot: null, out: 0, sides: false };
+    if (kind === 'open') return still;
+    if (kind === 'sliding') {
+        const y = thickness / 6, over = width * 0.03;
+        return { ...still, lines: [[[-half, -y], [over, -y]], [[-over, y], [half, y]]] };
+    }
+    const jamb = right ? half : -half, way = right ? -1 : 1;
+    if (kind === 'pocket') return { ...still, lines: [[[jamb - way * half, 0], [jamb + way * half, 0]]], slot: [jamb - way * width, jamb].sort((p, q) => p - q), sides: true };
+    if (kind === 'bifold') {
+        const pair = width > BIFOLD_PAIR * perFoot, span = pair ? half : width, out = Math.sqrt(0.5 ** 2 - 0.2 ** 2) * span;
+        const lines = (pair ? [[-half, 1], [half, -1]] : [[jamb, way]]).flatMap(([x, to]) => {
+            const fold = [x + to * span * 0.2, -out];
+            return [[[x, 0], fold], [fold, [x + to * span * 0.4, 0]]];
+        });
+        return { ...still, lines, out, sides: !pair };
+    }
+    const { leaves, leafEnd, arc } = doorSwing(width, right, kind === 'double');
+    return { ...still, lines: leaves.map((x) => [[x, 0], [x, leafEnd]]), arc, out: -leafEnd, sides: kind === 'swing' };
+}
+
 /** Shorter than this (feet) isn't a door or a wall. */
 const SLIVER = 0.1;
 
@@ -585,12 +626,12 @@ const SLIVER = 0.1;
  * Add free-standing doors and windows to the walls of a 3D plan (in feet:
  * { a, b, thickness, openings }). One drawn on a wall becomes a hole in it;
  * whatever isn't on a wall gets a piece of wall just its own size.
- * @param {Array<{ type: string, start: {x,y}, end: {x,y}, double?: boolean, out?: boolean }>} free
+ * @param {Array<{ type: string, start: {x,y}, end: {x,y}, double?: boolean, kind?: string, swingRight?: boolean, out?: boolean }>} free
  */
 export function placeFreeOpenings(walls, free, thickness) {
     const out = walls.map((w) => ({ ...w, openings: [...w.openings] }));
     const pieces = [];
-    for (const { type, start, end, double, out: opensOut = false } of free) {
+    for (const { type, start, end, ...door } of free) {
         const length = Math.hypot(end.x - start.x, end.y - start.y);
         if (!(length > SLIVER)) continue;
         const d = { x: (end.x - start.x) / length, y: (end.y - start.y) / length };
@@ -605,15 +646,15 @@ export function placeFreeOpenings(walls, free, thickness) {
             const from = Math.max(0, Math.min(...along)), to = Math.min(l, Math.max(...along));
             if (to - from < SLIVER) continue;
             // Drawn the other way along the wall, it opens to the wall's other side
-            const leaves = double ? { double, out: opensOut !== (along[0] > along[1]) } : {};
-            w.openings.push({ type, position: (from + to) / 2 / l, width: to - from, ...leaves });
+            const turned = along[0] > along[1] && doorKind(door) !== 'swing' ? { out: !door.out, swingRight: !door.swingRight } : {};
+            w.openings.push({ type, position: (from + to) / 2 / l, width: to - from, ...door, ...turned });
             covered.push([from, to].map((t) => (w.a.x + u.x * t - start.x) * d.x + (w.a.y + u.y * t - start.y) * d.y).sort((p, q) => p - q));
         }
         let at = 0;
         for (const [from, to] of [...covered.sort((p, q) => p[0] - q[0]), [length, length]]) {
             if (from - at > SLIVER) {
                 const point = (t) => ({ x: start.x + d.x * t, y: start.y + d.y * t });
-                pieces.push({ a: point(at), b: point(from), thickness, openings: [{ type, position: 0.5, width: from - at, ...(double ? { double, out: opensOut } : {}) }] });
+                pieces.push({ a: point(at), b: point(from), thickness, openings: [{ type, position: 0.5, width: from - at, ...door }] });
             }
             at = Math.max(at, to);
         }

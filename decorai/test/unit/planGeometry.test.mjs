@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    clearSpot, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
+    DOOR_KINDS, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
   carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
@@ -212,6 +212,20 @@ test('a double door has a leaf at each jamb, and their tips meet in the middle',
     assert.deepEqual([n[17], n[18]], [100, -100]); // the right one opens
   }
   assert.deepEqual(doorSwing(150, true).leaves, [75]);
+});
+
+test('each kind of door is drawn its own way, within its opening', () => {
+  const shape = (kind, width = 150, more = {}) => doorShape({ ...(kind === 'double' ? { double: true } : { kind }), ...more }, width, 20, 50);
+  assert.deepEqual(Object.keys(DOOR_KINDS).map((k) => shape(k).lines.length), [1, 2, 2, 1, 2, 0]);
+  assert.equal(shape('bifold', 200).lines.length, 4); // a wide one folds to both sides
+  assert.deepEqual(Object.keys(DOOR_KINDS).map((k) => shape(k).out > 0), [true, true, false, false, true, false]);
+  assert.deepEqual(Object.keys(DOOR_KINDS).map((k) => shape(k).sides), [true, false, false, true, true, false]);
+  assert.deepEqual([shape('pocket').slot, shape('pocket', 150, { swingRight: true }).slot], [[-225, -75], [75, 225]]);
+  for (const kind of ['sliding', 'bifold']) for (const [x, y] of shape(kind, 200).lines.flat()) { assert.ok(Math.abs(x) <= 100); assert.ok(y > -80 && y < 10); }
+  for (const { usual: [feet], from, to } of Object.values(DOOR_KINDS)) assert.ok(feet >= from && feet <= to);
+  // The two halves of a fold are each half the leaf
+  for (const [p, q] of shape('bifold').lines) assert.ok(Math.abs(Math.hypot(q[0] - p[0], q[1] - p[1]) - 75) < 1e-9);
+  assert.deepEqual([{}, { double: true }, { kind: 'pocket' }, { kind: 'toString' }].map(doorKind), ['swing', 'double', 'pocket', 'swing']);
 });
 
 test('a free-standing double door drawn on a wall keeps its leaves, opening the side it was drawn to', () => {

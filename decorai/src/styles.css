@@ -6031,7 +6031,8 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 .property-row .door-swing-btn[hidden] { display: none; }
-.property-row .door-swing-btn[aria-pressed="true"] { border-color: var(--primary-color); color: var(--primary-color); }
+.property-row select { flex: 1; min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid var(--color-border-subtle); border-radius: 4px; font: inherit; font-size: 0.875rem; }
+@media (pointer: coarse) { .property-row select { min-height: 44px; font-size: 1rem; } }
 .property-row.door-swing-actions .door-swing-btn {
   width: 100%;
   justify-content: center;
@@ -6803,6 +6804,13 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   fill: var(--color-text-inverse);
   stroke: var(--color-text-secondary);
   stroke-width: 2;
+}
+
+.door-slot {
+  fill: var(--color-text-inverse);
+  stroke: var(--color-text-secondary);
+  stroke-width: 1;
+  stroke-dasharray: 4, 3;
 }
 
 .door-swing {

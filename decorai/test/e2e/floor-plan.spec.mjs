@@ -1034,12 +1034,12 @@ test('a door becomes a double door and back, wider and narrower, and it’s save
   await page.mouse.click(...await at(page, 15, 5));
   await tool(page, 'select');
   await page.mouse.click(...await at(page, 15, 5));
-  const toggle = page.locator('#door-double-btn'), leaves = page.locator('.door-element line'), door = async () => (await openingsOf(page))[0];
+  const type = page.locator('#prop-door-kind'), leaves = page.locator('.door-element line'), door = async () => (await openingsOf(page))[0];
   await expect(leaves).toHaveCount(1);
-  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
-  await toggle.click();
+  await expect(type).toHaveValue('swing');
+  await type.selectOption('double');
   await expect(leaves).toHaveCount(2);
-  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(type).toHaveValue('double');
   await expect(page.locator('#property-item-name')).toHaveText('Double door');
   await expect(page.locator('#prop-width')).toHaveValue('5');
   await expect(page.locator('#door-reverse-swing-btn')).toBeHidden(); // hinged on both sides
@@ -1055,8 +1055,8 @@ test('a door becomes a double door and back, wider and narrower, and it’s save
   await expect(live(page)).toBeVisible();
   const two = await livePicture(page);
   await shot(page, 'double-door-3d');
-  // Still selected, so the button turns it back
-  await toggle.click();
+  // Still selected, so it can be turned back
+  await type.selectOption('swing');
   await expect(leaves).toHaveCount(1);
   expect(await door()).toMatchObject({ width: 150 });
   expect((await door()).double).toBeUndefined();
@@ -1077,13 +1077,102 @@ test('a double door takes the room there is, and one standing free gets wider ab
   });
   await tool(page, 'select');
   await page.mouse.click(...await at(page, 12, 10));
-  await page.locator('#door-double-btn').click();
+  await page.locator('#prop-door-kind').selectOption('double');
   expect((await openingsOf(page))[0]).toMatchObject({ double: true, width: 200, position: 0.5 });
   await page.mouse.click(...await at(page, 11.5, 16));
-  await page.locator('#door-double-btn').click();
+  await page.locator('#prop-door-kind').selectOption('double');
   expect((await state(page)).freeformOpenings[0]).toMatchObject({ double: true, start: { x: 450, y: 800 }, end: { x: 700, y: 800 } });
   await expect(page.locator('.freeform-opening line[stroke-width="3"]')).toHaveCount(2);
   expect(seen.errors).toEqual([]);
+});
+
+test('a door can slide, slide into the wall, fold, or be no door at all, each drawn its own way', async ({ page }) => {
+  const seen = await openEditor(page);
+  await room(page, 5, 5, 25, 25);
+  await tool(page, 'door');
+  await page.mouse.click(...await at(page, 15, 5));
+  await tool(page, 'select');
+  await page.mouse.click(...await at(page, 15, 5));
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  const type = page.locator('#prop-door-kind'), reverse = page.locator('#door-reverse-swing-btn'), invert = page.locator('#door-invert-direction-btn');
+  const door = async () => (await openingsOf(page))[0], shown = new Set([await livePicture(page)]);
+  // name, feet wide, leaves drawn, can be turned end for end, can be turned to the other side
+  for (const [kind, name, wide, leaves, ends, sides] of [
+    ['sliding', 'Sliding door', 6, 2, false, false], ['pocket', 'Pocket door', 6, 1, true, false], ['bifold', 'Bifold door', 6, 4, false, true], ['open', 'Opening', 6, 0, false, false], ['swing', 'Door', 3, 1, true, true],
+  ]) {
+    await type.selectOption(kind);
+    await expect(page.locator('#property-item-name')).toHaveText(name);
+    await expect(page.locator('.door-element line')).toHaveCount(leaves);
+    await expect(page.locator('.door-swing')).toHaveCount(kind === 'swing' ? 1 : 0);
+    await expect(page.locator('.door-slot')).toHaveCount(kind === 'pocket' ? 1 : 0);
+    await expect(reverse).toBeVisible({ visible: ends });
+    await expect(invert).toBeVisible({ visible: sides });
+    expect(await door()).toMatchObject({ width: wide * 50 });
+    expect((await door()).kind).toBe(kind === 'swing' ? undefined : kind);
+    shown.add(await livePicture(page));
+    await shot(page, `door-${kind}`);
+  }
+  // A pocket door and an opening look the same in 3D: there's no door in either
+  expect(shown.size).toBe(4);
+  await undo(page);
+  expect(await door()).toMatchObject({ kind: 'open', width: 300 });
+  await expect(page.locator('.door-element line')).toHaveCount(0);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a pocket is only as deep as its wall, and slides the other way with a click or F', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, {
+    corners: [{ id: 'a', x: 500, y: 500 }, { id: 'b', x: 1000, y: 500 }],
+    walls: [{ id: 'w', startId: 'a', endId: 'b', openings: [{ id: 'd', type: 'door', kind: 'pocket', position: 0.25, width: 150 }, { id: 'n', type: 'window', position: 0.7, width: 100 }] }],
+  });
+  await tool(page, 'select');
+  await page.mouse.click(...await at(page, 12.5, 10));
+  const slot = async () => { const b = await page.locator('.door-slot').boundingBox(), [one] = await at(page, 11, 10), [none] = await at(page, 10, 10); return [b.x, b.x + b.width].map((x) => +(10 + (x - none) / (one - none)).toFixed(1)); };
+  const [from, to] = await slot();
+  expect(from).toBeCloseTo(10, 0);
+  expect(to).toBeCloseTo(11, 0);
+  await page.locator('#door-reverse-swing-btn').click();
+  expect((await slot()).map(Math.round)).toEqual([14, 16]); // up to the window
+  await page.keyboard.press('f');
+  expect((await slot())[1]).toBeCloseTo(11, 0);
+  await page.keyboard.press('i'); // nothing to turn
+  expect((await openingsOf(page))[0].swingInvert).toBeFalsy();
+  expect(seen.errors).toEqual([]);
+});
+
+test('keys pressed while choosing a type don’t reach the plan', async ({ page }) => {
+  await openEditor(page);
+  await room(page, 5, 5, 25, 25);
+  await tool(page, 'door');
+  await page.mouse.click(...await at(page, 15, 5));
+  await tool(page, 'select');
+  await page.mouse.click(...await at(page, 15, 5));
+  await page.locator('#prop-door-kind').focus();
+  await page.keyboard.press('w');
+  await expect(page.locator('.floor-tool[data-tool="wall"]')).not.toHaveClass(/active/);
+  await expect(page.locator('#prop-door-kind')).toBeVisible();
+});
+
+test('every kind of door is in the exports', async ({ page }) => {
+  await openEditor(page);
+  const kinds = [{}, { double: true }, { kind: 'sliding' }, { kind: 'pocket' }, { kind: 'bifold' }, { kind: 'open' }];
+  await load(page, {
+    corners: [{ id: 'a', x: 500, y: 500 }, { id: 'b', x: 3500, y: 500 }],
+    walls: [{ id: 'w', startId: 'a', endId: 'b', openings: kinds.map((k, i) => ({ id: `d${i}`, type: 'door', position: (i + 0.5) / 6, width: 250, ...k })) }],
+    freeformOpenings: kinds.map((k, i) => ({ id: `f${i}`, type: 'door', start: { x: 600 + i * 500, y: 1100 }, end: { x: 850 + i * 500, y: 1100 }, ...k })),
+  });
+  await expect(page.locator('.door-element')).toHaveCount(12);
+  await page.locator('#zoom-fit-btn').click();
+  await shot(page, 'door-kinds');
+  const save = async (as) => { const download = page.waitForEvent('download'); await page.locator(`#export-${as}-btn`).evaluate((el) => el.click()); return readFile(await (await download).path()); };
+  const svg = (await save('svg')).toString(), slots = svg.match(/<rect[^>]*door-slot[^>]*>/g);
+  expect(svg.match(/door-frame/g)).toHaveLength(6);
+  expect(slots).toHaveLength(1); // one standing free has no wall to slide into
+  expect(slots[0]).toContain('fill="white"');
+  const png = await save('png');
+  if (process.env.SHOTS) await writeFile(`${process.env.SHOTS}/door-kinds-export.png`, png);
 });
 
 test('walls start at 4.5 inches, thickness can go below 4, and both it and the unit are saved with the plan', async ({ page }) => {

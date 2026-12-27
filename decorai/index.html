@@ -1225,10 +1225,18 @@
                             <i data-feather="rotate-cw"></i>
                         </button>
                     </div>
+                    <div class="property-row" id="property-row-door-kind" style="display: none;">
+                        <label for="prop-door-kind">Type:</label>
+                        <select id="prop-door-kind">
+                            <option value="swing">Swinging</option>
+                            <option value="double">Double</option>
+                            <option value="sliding">Sliding</option>
+                            <option value="pocket">Pocket</option>
+                            <option value="bifold">Bifold</option>
+                            <option value="open">Opening, no door</option>
+                        </select>
+                    </div>
                     <div class="property-row door-swing-actions" id="property-row-door-swing" style="display: none;">
-                        <button type="button" id="door-double-btn" class="secondary-btn door-swing-btn" aria-pressed="false">
-                            Double door
-                        </button>
                         <button type="button" id="door-reverse-swing-btn" class="secondary-btn door-swing-btn" data-tooltip="Reverse hinge (F)" aria-label="Move hinge to the other jamb (keyboard: F)">
                             Reverse swing
                         </button>
