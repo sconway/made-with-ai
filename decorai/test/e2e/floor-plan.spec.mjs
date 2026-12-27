@@ -4099,6 +4099,9 @@ for (const [how, width, height] of [['', 375, 740], [' this small', 320, 568], [
     expect(bar.x + bar.width).toBeLessThanOrEqual(room.x + room.width);
     expect(bar.height).toBeLessThan(80);
     await expect(page.locator('#walls-bar')).toContainText('Tap any that’s wrong');
+    // Closing the tools slides the plan over: tap once it has stopped
+    let last = '';
+    await expect.poll(async () => { const now = String(await centre(suggested(page).last())), still = now === last; last = now; return still; }, { intervals: [150] }).toBe(true);
     const [x, y] = await centre(suggested(page).last());
     await fingers(page, 'touchstart', [[x, y]]);
     await fingers(page, 'touchend', [[x, y]]);
@@ -4560,7 +4563,7 @@ const checkBtn = (page) => page.locator('#plan-check-btn');
 const problems = (page) => page.locator('.plan-check-list button');
 const problemTitles = (page) => page.locator('.plan-check-list strong').allInnerTexts();
 /** HOME, with the bookshelf standing in the wall between its rooms. */
-const FAULTY = { ...HOME, furniture: HOME.furniture.map((f) => (f.typeId === 'bookshelf' ? { ...f, name: 'Bookshelf', x: 1300 } : f)) };
+const FAULTY = { ...HOME, furniture: HOME.furniture.map((f) => (f.typeId === 'bookshelf' ? { ...f, name: 'Bookshelf', x: 1240 } : f)) };
 
 test('the plan check lists what is wrong, goes to it, and keeps up with changes', async ({ page }) => {
   const seen = await openEditor(page);
@@ -4598,6 +4601,20 @@ test('the plan check lists what is wrong, goes to it, and keeps up with changes'
   await load(page, HOME);
   expect(JSON.stringify(await state(page))).toBe(before); // looking changes nothing
   expect(seen.errors || []).toEqual([]);
+});
+
+test('the plan check finds a piece standing in another, until it is moved clear', async ({ page }) => {
+  await openEditor(page);
+  await load(page, { ...HOME, furniture: HOME.furniture.map((f) => (f.typeId === 'nightstand' ? { ...f, name: 'Nightstand', x: 1520 } : { ...f, name: f.typeId === 'queen-bed' ? 'Queen Bed' : f.name })) });
+  await checkBtn(page).click();
+  await expect(problems(page)).toHaveCount(1);
+  expect(await problemTitles(page)).toEqual(['Nightstand overlaps the queen bed']);
+  await problems(page).click();
+  await expect(page.locator('[data-furniture-id].selected')).toHaveCount(1);
+  await page.waitForTimeout(300);
+  await shot(page, 'check-overlap');
+  for (let i = 0; i < 6; i++) await page.keyboard.press('ArrowLeft');
+  await expect(page.locator('.plan-check-said')).toHaveText('No problems found.');
 });
 
 test('the plan check covers every floor, and goes to the one a problem is on', async ({ page }) => {

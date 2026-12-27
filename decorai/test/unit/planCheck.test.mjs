@@ -40,6 +40,29 @@ test('furniture drawn into a wall is found, however it is turned, and not when i
   assert.deepEqual(titles({ w: 20, h: 16, furniture: [['sectional', 4.7, 3.7, 9, 7]] }), []);
 });
 
+test('furniture standing in other furniture is found, once for a piece that is in several', () => {
+  const [issue, ...rest] = check({ w: 20, h: 16, furniture: [['bookshelf', 6, 5, 4, 1], ['nightstand', 7.5, 5, 2, 2]] });
+  assert.deepEqual([issue.title, issue.pieceId, issue.kind, rest.length], ['Bookshelf overlaps the nightstand', 'f0', 'overlap', 0]);
+  assert.ok(Math.abs(issue.x - 7.25) < 0.1 && Math.abs(issue.y - 5) < 0.1, `at ${issue.x}, ${issue.y}`);
+  assert.deepEqual(titles({ w: 24, h: 16, furniture: [['armchair', 6.5, 6, 3, 3], ['sofa', 10, 6, 7, 3], ['armchair', 13.5, 6, 3, 3]] }), ['Sofa overlaps the 2 armchairs']);
+  assert.deepEqual(titles({ w: 24, h: 16, furniture: [['dining-chair', 6, 6, 1.5, 1.5], ['dining-chair', 6.1, 6, 1.5, 1.5]] }), ['Dining chair overlaps another dining chair']);
+  assert.deepEqual(titles({ w: 24, h: 16, furniture: [['stairs', 8, 5, 9, 3], ['desk', 12, 6, 5, 2.5]] }).filter((t) => /overlap/.test(t)), ['Desk overlaps the stairs']);
+  // Turned a little: its corner is what's in the other
+  assert.deepEqual(titles({ w: 24, h: 16, furniture: [['desk', 8, 6, 5, 2.5, 45], ['bookshelf', 10.5, 7.5, 4, 1]] }).filter((t) => /overlap/.test(t)), ['Bookshelf overlaps the desk']);
+});
+
+test('what belongs together, touches, or lies underneath is not an overlap', () => {
+  const none = (furniture) => assert.deepEqual(titles({ w: 24, h: 18, furniture }).filter((t) => /overlap/.test(t)), []);
+  none([['dining-table', 8, 6, 6, 3.5], ['dining-chair', 7, 8, 1.5, 1.5], ['bench', 8, 4.5, 4, 1.5]]);
+  none([['desk', 8, 6, 5, 2.5], ['office-chair', 8, 7.5, 2, 2], ['desk', 14, 6, 5, 2.5], ['armchair', 14, 8, 3, 3]]);
+  none([['counter', 8, 2, 10, 2], ['sink-kitchen', 7, 2, 3, 2], ['stove', 10.5, 2.1, 2.5, 2.5], ['dishwasher', 4.6, 2, 2, 2], ['counter', 4, 4, 2, 6]]);
+  none([['kitchen-island', 8, 6, 6, 3], ['sink-kitchen', 8, 6, 3, 2], ['bar-stool', 8, 7.6, 1.3, 1.3]]);
+  none([['washer', 6, 5, 2.2, 2.5], ['dryer', 6, 5, 2.2, 2.5]]);
+  none([['area-rug', 8, 6, 8, 5], ['sofa', 8, 4, 7, 3], ['chandelier', 8, 6, 2.5, 2.5], ['coffee-table', 8, 7, 4, 2]]);
+  none([['sofa', 8, 4, 7, 3], ['side-table', 12.2, 4, 1.5, 1.5]]); // snug
+  none([['sectional', 8, 6, 9, 7], ['coffee-table', 10, 7.5, 4, 2]]); // in the crook of it
+});
+
 test('a door is blocked by what is in front of it, on either side, and hits what is in its way', () => {
   assert.deepEqual(titles({ furniture: [['sofa', 7, 10, 7, 3]] }), ['A door in Living room is blocked']);
   assert.deepEqual(titles({ furniture: [['sofa', 7, 14, 7, 3]] }), ['A door in Room is blocked']);

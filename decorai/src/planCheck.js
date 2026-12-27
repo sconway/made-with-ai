@@ -1,5 +1,5 @@
-// What's wrong with a plan, if anything: furniture in a wall or in the way of a
-// door, ways through that are too narrow, rooms with no way in, bedrooms with no
+// What's wrong with a plan, if anything: furniture in a wall, in other furniture or
+// in the way of a door, ways through that are too narrow, rooms with no way in, bedrooms with no
 // window. All in feet. It says less rather than more: what might well be meant,
 // like a chair pushed under a table, isn't a problem.
 import { DOOR_KINDS, doorKind, formatLength, furnitureFootprint, isOutOfTheWay, isRug, pointInPolygon, signedArea } from './planGeometry.js';
@@ -18,6 +18,14 @@ const LIGHT = new Set(['dining-chair', 'office-chair', 'bar-stool', 'ottoman', '
 const ON_WALL = new Set(['towel-holder', 'light-fixture']);
 /** Nobody has to be able to walk up to these: they fill corners and gaps. */
 const NO_VISITS = new Set(['floor-plant', 'floor-lamp', 'side-table', 'coffee-table', 'floor-mirror']);
+/** Two pieces can be drawn this far into each other before it's worth saying. */
+const INTO_EACH_OTHER = 0.3;
+/** What goes together in one place: a seat at a table, a sink or a stove in a counter, a dryer on a washer. */
+const SEATS = new Set(['dining-chair', 'office-chair', 'bar-stool', 'ottoman', 'bench', 'armchair']);
+const TABLES = new Set(['dining-table', 'round-table', 'dining-set', 'desk', 'corner-desk', 'conference-table', 'vanity', 'console-table', 'counter', 'kitchen-island']);
+const COUNTERS = new Set(['counter', 'kitchen-island']);
+const FITTED = new Set(['counter', 'sink-kitchen', 'stove', 'dishwasher', 'wall-oven', 'washer', 'dryer']);
+const together = (a, b) => [[a, b], [b, a]].some(([p, q]) => (SEATS.has(p) && TABLES.has(q)) || (COUNTERS.has(p) && FITTED.has(q)) || (p === 'washer' && q === 'dryer') || (p === 'wall-oven' && q === 'pantry'));
 /** A room this small, in square feet, is a closet: what's in it may well be right behind its door. */
 const CLOSET = 20;
 
@@ -58,7 +66,7 @@ function fromBox(x, y, box) {
 const piecesOf = (floor) => floor.furniture.filter((f) => !isOutOfTheWay(f.typeId) && !isRug(f.typeId)).map((f) => {
     const x = (f.x + f.width / 2) / FOOT, y = (f.y + f.height / 2) / FOOT, turn = (f.rotation || 0) * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
     return {
-        id: f.id, typeId: f.typeId, name: f.name || furnitureLabel(f.typeId), x, y, light: LIGHT.has(f.typeId),
+        id: f.id, typeId: f.typeId, name: f.name || (f.typeId === 'stairs' ? 'Stairs' : furnitureLabel(f.typeId)), x, y, light: LIGHT.has(f.typeId),
         boxes: furnitureFootprint(f.typeId, f.width / FOOT, f.height / FOOT).map((r) => ({ x: x + r.x * cos - r.y * sin, y: y + r.x * sin + r.y * cos, cos, sin, w: r.width / 2, h: r.height / 2 })),
     };
 });
@@ -89,6 +97,30 @@ function sweeps({ kind, right, width }) {
     if (kind !== 'swing' && kind !== 'double') return [];
     const leaves = kind === 'double' ? [[-width / 2, 1], [width / 2, -1]] : [[right ? width / 2 : -width / 2, right ? -1 : 1]], long = kind === 'double' ? width / 2 : width;
     return leaves.map(([hinge, way]) => [[hinge, 0], ...Array.from({ length: 9 }, (_, i) => i * Math.PI / 16).map((a) => [hinge + way * Math.cos(a) * long, Math.sin(a) * long])]);
+}
+
+// ── Furniture in furniture ──────────────────────────────────────────────────
+/** Pieces standing in others, as { piece, others, at }. One that's in several is said once, with all of them. */
+function overlaps(pieces) {
+    const found = [];
+    const standing = pieces.filter((p) => !ON_WALL.has(p.typeId));
+    standing.forEach((a, i) => {
+        for (const b of standing.slice(i + 1)) {
+            if (together(a.typeId, b.typeId)) continue;
+            let worst = null;
+            for (const p of a.boxes) for (const q of b.boxes) { const d = depth(p, q); if (d > INTO_EACH_OTHER && (!worst || d > worst.d)) worst = { d, at: middleOf(common(cornersOf(p), cornersOf(q))) }; }
+            if (worst) found.push({ pair: [a, b], ...worst });
+        }
+    });
+    const out = [];
+    while (found.length) {
+        const times = (p) => found.filter((f) => f.pair.includes(p)).length, size = (p) => p.boxes.reduce((sum, b) => sum + b.w * b.h, 0);
+        // The one in the most others, or else the smaller, as that's easier to move
+        const piece = found.flatMap((f) => f.pair).reduce((best, p) => ((times(p) - times(best) || size(best) - size(p)) > 0 ? p : best)), own = found.filter((f) => f.pair.includes(piece));
+        out.push({ piece, others: own.map((f) => f.pair.find((p) => p !== piece)), at: own.reduce((best, f) => (f.d > best.d ? f : best)).at });
+        for (const f of own) found.splice(found.indexOf(f), 1);
+    }
+    return out;
 }
 
 // ── Doors ───────────────────────────────────────────────────────────────────
@@ -218,6 +250,12 @@ export function checkPlan({ floors, unit }) {
             if (!worst) continue;
             inWall.add(p);
             add('wall', `${p.name} ${p.typeId === 'stairs' ? 'run' : 'runs'} into a wall`, 'Move it clear of the wall, or move the wall.', worst.at.length ? middleOf(worst.at) : p, { pieceId: p.id });
+        }
+
+        for (const { piece, others, at } of overlaps(pieces)) {
+            const all = others.map((p) => p.name.toLowerCase()), same = all.length === 1 && all[0] === piece.name.toLowerCase();
+            const names = [...new Set(all)].map((name) => { const n = all.filter((x) => x === name).length; return n > 1 ? `${n} ${name}s` : name; });
+            add('overlap', `${piece.name} ${piece.typeId === 'stairs' ? 'overlap' : 'overlaps'} ${same ? `another ${names[0]}` : `the ${listed(names)}`}`, same ? 'Move one of them, or delete it if it’s there twice.' : 'They can’t both stand there. Move one of them.', at, { pieceId: piece.id });
         }
 
         const roomAt = (door, side) => { const p = door.at(0, side * (door.half + 0.5)); return in3D.rooms.find((r) => pointInPolygon(p.x, p.y, r.points)); };
