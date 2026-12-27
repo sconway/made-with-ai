@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    openingSpot, scaleImageTo, standardOpeningFeet,
+    clearSpot, openingSpot, scaleImageTo, standardOpeningFeet,
   carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
@@ -259,4 +259,14 @@ test('an image is resized so the marked length is right, and its first end stays
   const spot = (p) => ({ x: sized.x + (p.x - image.x) / image.width * sized.width, y: sized.y + (p.y - image.y) / image.height * sized.height });
   assert.deepEqual(spot(from), from);
   assert.equal(Math.hypot(spot(to).x - from.x, spot(to).y - from.y), 1250);
+});
+
+test('copied walls land clear of the plan, as near as they can', () => {
+  const box = { x1: 0, y1: 0, x2: 10, y2: 8 }, spot = (...taken) => clearSpot(box, taken, 2, 0.25);
+  assert.deepEqual(spot(), { x: 0, y: 0 }, 'an empty plan: right where they were');
+  assert.deepEqual(spot(box), { x: 12, y: 0 });
+  assert.deepEqual(spot(box, { x1: 12, y1: 0, x2: 20, y2: 8 }), { x: 0, y: 10 });
+  assert.deepEqual(spot(box, { x1: 5, y1: 0, x2: 20, y2: 20 }), { x: -12, y: 0 });
+  assert.deepEqual(spot({ x1: -30, y1: -30, x2: 40, y2: 40 }), { x: 42, y: 0 }, 'surrounded: past everything');
+  assert.deepEqual(clearSpot({ x1: 0, y1: 0, x2: 10.1, y2: 8 }, [box], 2, 0.25), { x: 12.25, y: 0 }, 'in whole steps');
 });

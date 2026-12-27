@@ -1517,3 +1517,157 @@ test('selecting everything on a plan with only an image shows its handles', asyn
   await page.keyboard.press('ControlOrMeta+a');
   await expect(page.locator('.scale-handle')).toHaveCount(4);
 });
+
+/** One room, 10 × 8 ft from 5,5, with a door, a window, a bed, a name and a floor. */
+const BEDROOM = {
+  corners: [{ id: 'a', x: 250, y: 250 }, { id: 'b', x: 750, y: 250 }, { id: 'c', x: 750, y: 650 }, { id: 'd', x: 250, y: 650 }],
+  walls: [
+    { id: 'n', startId: 'a', endId: 'b', openings: [{ id: 'w1', type: 'window', position: 0.5, width: 200 }] }, { id: 'e', startId: 'b', endId: 'c', openings: [] },
+    { id: 's', startId: 'c', endId: 'd', openings: [{ id: 'd1', type: 'door', position: 0.3, width: 150, swingRight: true }], thickness: 25 }, { id: 'w', startId: 'd', endId: 'a', openings: [] },
+  ],
+  labels: [], furniture: [piece('bed', 6, 6, 5, 6.5)], roomNames: { 'room-500-450': 'Bedroom' }, roomFinishes: { 'room-500-450': { floor: 'oak' } },
+};
+const spots = async (page) => (await state(page)).corners.map((c) => [+(c.x / 50).toFixed(3), +(c.y / 50).toFixed(3)]);
+
+test('arrow keys move what is selected, a run of them is one undo step, and they leave other controls alone', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, BEDROOM);
+  await tool(page, 'select');
+  await click(page, 8, 9);
+  const bed = async () => { const { x, y } = (await state(page)).furniture[0]; return [+(x / 50).toFixed(3), +(y / 50).toFixed(3)]; };
+  const home = await bed();
+  for (const key of ['ArrowRight', 'ArrowRight', 'ArrowDown', 'Shift+ArrowRight']) await page.keyboard.press(key);
+  expect(await bed()).toEqual([home[0] + 1.5, home[1] + 0.25]);
+  await page.waitForTimeout(1100);
+  await page.keyboard.press('ArrowLeft');
+  await undo(page);
+  expect(await bed()).toEqual([home[0] + 1.5, home[1] + 0.25]);
+  await undo(page);
+  expect(await bed()).toEqual(home);
+  // Nothing selected, nothing moves; off the grid, an inch at a time.
+  await page.keyboard.press('ArrowRight');
+  expect(await bed()).toEqual(home);
+  await page.locator('#snap-to-grid').uncheck();
+  await click(page, 8, 9);
+  await page.keyboard.press('ArrowRight');
+  expect((await bed())[0]).toBeCloseTo(home[0] + 1 / 12, 2);
+  // Behind an open window, the plan stays put.
+  await page.getByRole('button', { name: /^Open My layouts/ }).click();
+  await expect(page.locator('#my-layouts-panel')).toBeVisible();
+  const still = await bed();
+  await page.keyboard.press('ArrowRight');
+  expect(await bed()).toEqual(still);
+  await page.locator('#my-layouts-panel').getByRole('button', { name: /close/i }).first().click();
+  // The units list uses the arrows itself.
+  const before = await bed();
+  await page.locator('.unit-control select').focus();
+  await page.keyboard.press('ArrowDown');
+  expect(await bed()).toEqual(before);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a clicked room is duplicated whole, beside the first, and one undo removes it', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, BEDROOM);
+  await tool(page, 'select');
+  await click(page, 13.5, 11);
+  await expect(page.locator('#room-panel')).toBeVisible();
+  await page.keyboard.press('ControlOrMeta+d');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/room-copy.png` });
+  const s = await state(page);
+  expect([s.corners.length, s.walls.length, s.furniture.length]).toEqual([8, 8, 2]);
+  expect(s.corners.slice(4).map((c) => [c.x / 50, c.y / 50])).toEqual([[17, 5], [27, 5], [27, 13], [17, 13]]);
+  expect(s.furniture[1].x - s.furniture[0].x).toBe(600);
+  const copy = s.walls.slice(4), ids = s.walls.flatMap((w) => [w.id, ...w.openings.map((o) => o.id)]);
+  expect(copy.map((w) => w.openings.map((o) => [o.type, o.width, o.position]))).toEqual([[['window', 200, 0.5]], [], [['door', 150, 0.3]], []]);
+  expect(copy[2]).toMatchObject({ thickness: 25, openings: [{ swingRight: true }] });
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(Object.values(s.roomNames)).toEqual(['Bedroom', 'Bedroom']);
+  expect(Object.values(s.roomFinishes)).toEqual([{ floor: 'oak' }, { floor: 'oak' }]);
+  expect(await areas(page)).toHaveLength(2);
+  await undo(page);
+  expect((await state(page)).walls).toHaveLength(4);
+  expect((await state(page)).furniture).toHaveLength(1);
+  await redo(page);
+  // Copy, delete, paste: back where it was. A third finds room of its own.
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('ControlOrMeta+c');
+  await page.keyboard.press('Delete');
+  expect((await state(page)).walls).toHaveLength(0);
+  await page.keyboard.press('ControlOrMeta+v');
+  expect((await state(page)).corners.map((c) => c.x / 50)).toContain(5);
+  await page.keyboard.press('ControlOrMeta+v');
+  expect(await areas(page)).toHaveLength(4);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a copied room moved against the first shares its wall once let go, and stays whole until then', async ({ page }) => {
+  await openEditor(page);
+  await load(page, BEDROOM);
+  await tool(page, 'select');
+  await click(page, 13.5, 11);
+  await page.keyboard.press('ControlOrMeta+d');
+  // Two feet left with the keys, past the wall and back: still one piece
+  for (const key of ['Shift+ArrowLeft', 'Shift+ArrowLeft', 'Shift+ArrowLeft', 'Shift+ArrowRight']) await page.keyboard.press(key);
+  await page.keyboard.press('Escape');
+  let s = await state(page);
+  expect([s.corners.length, s.walls.length]).toEqual([6, 7]);
+  expect(await areas(page)).toEqual(['80 sq ft', '80 sq ft']);
+  await undo(page); // the nudges and the joining
+  s = await state(page);
+  expect([s.corners.length, s.walls.length]).toEqual([8, 8]);
+  // The same by dragging, letting go by clicking elsewhere
+  await drag(page, 16, 4, 28, 14);
+  await drag(page, 22, 9, 20, 9);
+  await click(page, 40, 25);
+  s = await state(page);
+  expect([s.corners.length, s.walls.length]).toEqual([6, 7]);
+  expect(await areas(page)).toHaveLength(2);
+});
+
+test('one wall is copied with its door, a door goes beside itself, and a full wall says so', async ({ page }) => {
+  await openEditor(page);
+  await load(page, BEDROOM);
+  await tool(page, 'select');
+  await click(page, 7, 13);
+  await expect(page.locator('#property-item-name')).toHaveText('Wall');
+  await expect(page.locator('#duplicate-selection-btn')).toBeVisible();
+  await expect(page.locator('#mirror-selection-btn')).toBeHidden();
+  await page.locator('#duplicate-selection-btn').click();
+  let s = await state(page);
+  expect(s.walls).toHaveLength(5);
+  expect(s.walls[4].openings.map((o) => o.type)).toEqual(['door']);
+  await undo(page);
+  await click(page, 12, 13); // the door
+  await expect(page.locator('#property-item-name')).toHaveText('Door');
+  await page.keyboard.press('ControlOrMeta+d');
+  s = await state(page);
+  const [a, b] = s.walls[2].openings;
+  expect(Math.abs(a.position - b.position) * 500).toBeCloseTo(175, 3); // its width and half a foot
+  await page.keyboard.press('ControlOrMeta+d');
+  await page.keyboard.press('ControlOrMeta+d');
+  await expect(page.getByText('no room for another one')).toBeVisible();
+});
+
+test('a curved wall keeps its bend when it is moved or copied', async ({ page }) => {
+  await openEditor(page);
+  await load(page, { corners: [{ id: 'a', x: 250, y: 250 }, { id: 'b', x: 750, y: 250 }], walls: [{ id: 'w', startId: 'a', endId: 'b', openings: [], control: { x: 500, y: 500 } }], labels: [], furniture: [] });
+  await tool(page, 'select');
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Shift+ArrowDown');
+  await page.keyboard.press('ControlOrMeta+d');
+  const { corners, walls } = await state(page);
+  const spot = Object.fromEntries(corners.map((c) => [c.id, c]));
+  expect(walls).toHaveLength(2);
+  expect(corners[0].y).toBe(300);
+  for (const w of walls) expect([w.control.x - spot[w.startId].x, w.control.y - spot[w.startId].y]).toEqual([250, 250]);
+});
+
+test('a traced image has no rotate handle, since images do not turn', async ({ page }) => {
+  await openEditor(page);
+  await addPicture(page);
+  await tool(page, 'select');
+  await page.mouse.click(...await inPicture(page, 250, 250));
+  await expect(page.locator('.scale-handle')).toHaveCount(4);
+  await expect(page.locator('.selection-rotation-handle')).toHaveCount(0);
+});

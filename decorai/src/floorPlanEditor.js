@@ -4,7 +4,7 @@ import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
     carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, fromFeet, gridStepFeet, interiorPoint, openingSpot,
-    furnitureFootprint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleImageTo, splitWall, standardOpeningFeet, toFeet, wallPoints,
+    furnitureFootprint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, clearSpot, scaleImageTo, splitWall, standardOpeningFeet, toFeet, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { clearPlanDraft, loadPlanDraft, savePlanDraft } from './planDraft.js';
@@ -68,7 +68,11 @@ const FloorPlanEditor = (() => {
     let marqueeBox = null;
     
     // Clipboard for copy/paste
-    let clipboard = [];
+    let clipboard = null;
+    /** Walls moved since they were picked up. They join what they touch once they're let go of. */
+    let movedWalls = new Set();
+    /** The undo step and time of the last arrow-key nudge: more within a second are part of the same step. */
+    let nudge = null;
     
     // Door/window placement state
     let openingStartPoint = null;
@@ -738,9 +742,10 @@ const FloorPlanEditor = (() => {
         { keys: '3D', desc: 'See the plan in 3D beside it; drag to turn it' },
         { keys: '⌘Z', desc: 'Undo' },
         { keys: '⌘⇧Z / ⌘Y', desc: 'Redo' },
-        { keys: '⌘C / ⌘V', desc: 'Copy / paste' },
+        { keys: 'Arrow keys', desc: 'Move selection; with Shift, further' },
+        { keys: '⌘C / ⌘V', desc: 'Copy / paste, walls and doors too' },
         { keys: '⌘A', desc: 'Select all' },
-        { keys: '⌘D', desc: 'Duplicate selection' },
+        { keys: '⌘D', desc: 'Duplicate selection, or the room you clicked' },
         { keys: 'Delete', desc: 'Delete selected' },
         { keys: 'Esc', desc: 'Cancel / deselect' },
         { keys: 'F', desc: 'Reverse door hinge (door selected)' },
@@ -880,7 +885,10 @@ const FloorPlanEditor = (() => {
     function updateSelectionActionsPanel() {
         const panel = document.getElementById('selection-actions-panel');
         if (!panel) return;
-        const canTransform = selectedElements.some((sel) => sel.type === 'furniture' || sel.type === 'label');
+        const has = (...types) => selectedElements.some((sel) => types.includes(sel.type));
+        const canTransform = has('furniture', 'label', 'wall', 'opening');
+        // Mirroring turns furniture and labels only
+        document.getElementById('mirror-selection-btn')?.classList.toggle('hidden', !has('furniture', 'label') || has('wall', 'opening'));
         panel.classList.toggle('hidden', !canTransform);
         if (canTransform && typeof feather !== 'undefined') feather.replace();
     }
@@ -1114,7 +1122,12 @@ const FloorPlanEditor = (() => {
         }
 
         const pos = getMousePos(e, currentTool === 'select');
-        const target = e.target;
+        let target = e.target;
+        // A press off the moved walls lets go of them. That redraws the plan, so look again at what was pressed.
+        if (movedWalls.size && !e.shiftKey && !target.closest('.scale-handle-group, #selection-actions')) {
+            settleWalls();
+            target = document.elementFromPoint(e.clientX, e.clientY) || target;
+        }
         
         if (currentTool === 'select') {
             // Check if clicking on a scale handle
@@ -3052,6 +3065,10 @@ const FloorPlanEditor = (() => {
             if (/^[\d.,]$/.test(e.key) && !e.altKey && currentTool === 'wall' && isDrawing && wallStart()) {
                 e.preventDefault();
                 openLengthField(e.key);
+                return;
+            }
+            if (nudgeSelected(e)) {
+                e.preventDefault();
                 return;
             }
             if (e.key.toLowerCase() === 'f' && selectedElement?.type === 'opening' && selectedElement.element.opening?.type === 'door') {
@@ -5768,6 +5785,11 @@ const FloorPlanEditor = (() => {
         selectTool('select');
         
         deselectAll();
+        // Letting go of moved walls can have made this one part of another
+        if (type === 'wall' && !walls.includes(element)) {
+            element = walls.find(w => (w.start === element.start && w.end === element.end) || (w.start === element.end && w.end === element.start));
+            if (!element) return;
+        }
         selectedElement = { element, type };
         selectedElements = [{ element, type }]; // Also populate multi-selection array
         
@@ -5916,6 +5938,8 @@ const FloorPlanEditor = (() => {
     }
     
     function deselectAll() {
+        settleWalls();
+        nudge = null;
         selectedElement = null;
         selectedElements = [];
         furnitureLayer.querySelectorAll('.selected').forEach(el => el.classList.remove('selected'));
@@ -6114,6 +6138,12 @@ const FloorPlanEditor = (() => {
             }
         }
         
+        // Images, doors and windows don't turn
+        if (!selectedElements.some(sel => ['wall', 'label', 'furniture'].includes(sel.type))) {
+            showSelectionActions(bbox);
+            return;
+        }
+
         // Rotation handle above bbox center (for single or multi selection)
         const cx = bbox.x + bbox.width / 2;
         const cy = bbox.y;
@@ -6710,6 +6740,12 @@ const FloorPlanEditor = (() => {
             }
         }
         
+        // A curve bends round a point of its own, which goes along when both its ends do
+        for (const w of walls) {
+            if (w.control && movedCornerIds.has(w.start.id) && movedCornerIds.has(w.end.id)) w.control = { ...w.control, x: w.control.x + dx, y: w.control.y + dy };
+        }
+        if (dx || dy) selectedElements.forEach(s => { if (s.type === 'wall') movedWalls.add(s.element); });
+
         // Redraw walls and corners if any were moved
         if (movedCornerIds.size > 0) {
             redrawAll();
@@ -6773,114 +6809,174 @@ const FloorPlanEditor = (() => {
     }
     
     // Copy/Paste functions
+    /** Pick up a room: its walls and what stands in it. */
+    function selectRoom(key) {
+        const room = findEnclosedRoomFaces().find(r => r.key === key);
+        if (!room) return;
+        const inside = (x, y) => pointInPolygon(x, y, room.points);
+        const ids = room.cornerIds, sides = new Set(ids.flatMap((id, i) => { const next = ids[(i + 1) % ids.length]; return [`${id} ${next}`, `${next} ${id}`]; }));
+        deselectAll();
+        selectedElements = [
+            ...walls.filter(w => sides.has(`${w.start.id} ${w.end.id}`)).map(element => ({ element, type: 'wall' })),
+            ...furniture.filter(f => inside(f.x + f.width / 2, f.y + f.height / 2)).map(element => ({ element, type: 'furniture' })),
+            ...labels.filter(l => inside(l.x, l.y)).map(element => ({ element, type: 'label' })),
+        ];
+    }
+
     function copySelected() {
-        if (selectedElements.length === 0) return;
-        
-        // Deep copy the selected elements to clipboard
-        clipboard = selectedElements.map(sel => {
-            if (sel.type === 'furniture') {
-                return {
-                    type: 'furniture',
-                    data: {
-                        typeId: sel.element.typeId,
-                        name: sel.element.name,
-                        x: sel.element.x,
-                        y: sel.element.y,
-                        width: sel.element.width,
-                        height: sel.element.height,
-                        rotation: sel.element.rotation,
-                        color: sel.element.color
-                    }
-                };
-            } else if (sel.type === 'label') {
-                return {
-                    type: 'label',
-                    data: {
-                        x: sel.element.x,
-                        y: sel.element.y,
-                        text: sel.element.text
-                    }
-                };
-            }
-            return null;
-        }).filter(item => item !== null);
+        if (selectedElements.length === 0 && chosenRoom) selectRoom(chosenRoom);
+        const copy = (value) => JSON.parse(JSON.stringify(value));
+        const of = (type) => selectedElements.filter(s => s.type === type).map(s => s.element);
+        const picked = new Set(of('wall')), ends = new Set([...picked].flatMap(w => [w.start, w.end]));
+        const copied = {
+            corners: [...ends].map(({ id, x, y }) => ({ id, x, y })),
+            // A wall's doors and windows come with it
+            walls: [...picked].map(({ start, end, openings, control, thickness }) => copy({ start: start.id, end: end.id, openings, control, thickness })),
+            furniture: copy(of('furniture')),
+            labels: copy(of('label')),
+            freeform: copy(of('opening').filter(o => o.freeform).map(o => o.opening)),
+            openings: of('opening').filter(o => !o.freeform && !picked.has(o.wall)).map(o => ({ wallId: o.wall.id, opening: copy(o.opening) })),
+            // The names and finishes of rooms copied whole
+            rooms: findEnclosedRoomFaces()
+                .filter(r => (roomNames[r.key] || roomFinishes[r.key]) && r.cornerIds.every(id => [...ends].some(c => c.id === id)))
+                .map(r => ({ at: interiorPoint(r.points), name: roomNames[r.key], finish: copy(roomFinishes[r.key] || null) })),
+            pasted: 0,
+        };
+        // Nothing that can be copied: keep what was copied before
+        if (['walls', 'furniture', 'labels', 'freeform', 'openings'].some(kind => copied[kind].length)) clipboard = copied;
+        return clipboard === copied;
     }
     
+    
     function pasteClipboard() {
-        if (clipboard.length === 0) return;
-        
-        addToHistory();
-        deselectAll();
-        
-        const pasteOffset = 20; // Offset so pasted items don't overlap originals
-        const newElements = [];
-        
-        for (const item of clipboard) {
-            if (item.type === 'furniture') {
-                const newItem = {
-                    id: 'furniture-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9),
-                    typeId: item.data.typeId,
-                    name: item.data.name,
-                    x: item.data.x + pasteOffset,
-                    y: item.data.y + pasteOffset,
-                    width: item.data.width,
-                    height: item.data.height,
-                    rotation: item.data.rotation,
-                    color: item.data.color
-                };
-                furniture.push(newItem);
-                renderFurniture(newItem);
-                newElements.push({ element: newItem, type: 'furniture' });
-                
-                // Highlight as selected
-                const el = furnitureLayer.querySelector(`[data-furniture-id="${newItem.id}"]`);
-                if (el) el.classList.add('selected');
-            } else if (item.type === 'label') {
-                const newLabel = {
-                    id: 'label-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9),
-                    x: item.data.x + pasteOffset,
-                    y: item.data.y + pasteOffset,
-                    text: item.data.text
-                };
-                labels.push(newLabel);
-                renderLabel(newLabel);
-                newElements.push({ element: newLabel, type: 'label' });
-                
-                // Highlight as selected
-                const el = labelsLayer.querySelector(`[data-label-id="${newLabel.id}"]`);
-                if (el) el.style.fill = 'var(--primary-color)';
-            }
+        if (!clipboard) return;
+        settleWalls();
+        const { corners: ends, walls: copiedWalls, rooms } = clipboard;
+        // A door on its own goes beside the one it was copied from: on its wall, if there's room
+        const doors = clipboard.openings.map(({ wallId, opening }) => {
+            const wall = walls.find(w => w.id === wallId);
+            const position = wall && besideOpening(wall, opening);
+            return position == null ? null : { wall, opening: { ...opening, id: newId(opening.type), position } };
+        }).filter(Boolean);
+        if (!copiedWalls.length && !['furniture', 'labels', 'freeform'].some(kind => clipboard[kind].length) && !doors.length) {
+            showToast('There’s no room for another one on that wall.', 'error');
+            return;
         }
-        
-        // Select the pasted elements
-        selectedElements = newElements;
-        if (newElements.length === 1) {
-            selectedElement = newElements[0];
-            if (selectedElement.type === 'furniture') {
-                addRotationHandle(selectedElement.element);
-                showProperties(selectedElement.element);
-            }
-        }
-        
-        // Update clipboard positions for subsequent pastes
-        clipboard = clipboard.map(item => ({
-            ...item,
-            data: {
-                ...item.data,
-                x: item.data.x + pasteOffset,
-                y: item.data.y + pasteOffset
-            }
-        }));
 
+        deselectAll();
+        addToHistory();
+        const by = copiedWalls.length ? roomForWalls(ends) : { x: 20 * (clipboard.pasted + 1), y: 20 * (clipboard.pasted + 1) };
+        const moved = (p) => ({ ...p, x: p.x + by.x, y: p.y + by.y });
+        const added = [];
+
+        const made = new Map(ends.map(c => [c.id, { ...moved(c), id: newId('corner'), walls: [] }]));
+        corners.push(...made.values());
+        for (const { start, end, openings, control, thickness } of copiedWalls) {
+            const wall = createWall(made.get(start), made.get(end));
+            wall.openings = openings.map(o => ({ ...o, id: newId(o.type) }));
+            if (control) wall.control = moved(control);
+            if (thickness) wall.thickness = thickness;
+            added.push({ element: wall, type: 'wall' });
+        }
+        for (const item of clipboard.furniture) {
+            const element = { ...moved(item), id: newId('furniture') };
+            furniture.push(element);
+            added.push({ element, type: 'furniture' });
+        }
+        for (const label of clipboard.labels) {
+            const element = { ...moved(label), id: newId('label') };
+            labels.push(element);
+            added.push({ element, type: 'label' });
+        }
+        for (const o of clipboard.freeform) {
+            const opening = { ...o, id: newId(o.type), start: moved(o.start), end: moved(o.end) };
+            freeformOpenings.push(opening);
+            added.push({ element: { freeform: true, opening }, type: 'opening' });
+        }
+        for (const { wall, opening } of doors) {
+            wall.openings.push(opening);
+            added.push({ element: { wall, opening }, type: 'opening' });
+        }
+        clipboard.pasted++;
+
+        redrawAll();
+        if (rooms.length) {
+            const faces = findEnclosedRoomFaces();
+            for (const { at, name, finish } of rooms) {
+                const p = moved(at);
+                const face = faces.filter(r => pointInPolygon(p.x, p.y, r.points)).sort((a, b) => a.areaPx - b.areaPx)[0];
+                if (!face) continue;
+                if (name) roomNames[face.key] = name;
+                setFinish(face.key, finish);
+            }
+        }
+
+        // What was pasted is selected, ready to move
+        selectedElements = added;
+        selectedElement = added.length === 1 ? added[0] : null;
+        if (copiedWalls.length) movedWalls = new Set(added.filter(a => a.type === 'wall').map(a => a.element));
+        redrawAll();
+        if (copiedWalls.length && !inView([...made.values()])) fitToContent();
         markChanged();
         updateSelectionActionsPanel();
     }
 
-    function duplicateSelected() {
-        if (!selectedElements.some((sel) => sel.type === 'furniture' || sel.type === 'label')) return;
-        copySelected();
-        pasteClipboard();
+    /** How far to move copied walls so they're clear of the plan: beside where they were, or right there if it's empty now. */
+    function roomForWalls(ends) {
+        const box = (points) => ({ x1: Math.min(...points.map(p => p.x)), y1: Math.min(...points.map(p => p.y)), x2: Math.max(...points.map(p => p.x)), y2: Math.max(...points.map(p => p.y)) });
+        return clearSpot(box(ends), [...walls.map(wallPoints), ...findEnclosedRoomFaces().map(r => r.points)].map(box), 2 * scale, gridStepFeet(unit) * scale);
     }
+
+    /** The nearest place along `wall` for another opening like this one, as a position (0-1), or null. */
+    function besideOpening(wall, { position, width }) {
+        const length = Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y), at = position * length;
+        const taken = wall.openings.map(o => [o.position * length - o.width / 2, o.position * length + o.width / 2]);
+        const free = (c) => c - width / 2 >= 0 && c + width / 2 <= length && taken.every(([from, to]) => c + width / 2 <= from || c - width / 2 >= to);
+        const gap = 0.5 * scale;
+        const spots = [at, ...taken.flatMap(([from, to]) => [to + gap + width / 2, from - gap - width / 2])].filter(free);
+        return spots.length ? spots.sort((a, b) => Math.abs(a - at) - Math.abs(b - at))[0] / length : null;
+    }
+
+    function inView(points) {
+        const { clientWidth, clientHeight } = document.getElementById('layout-canvas-wrapper');
+        return points.every(p => {
+            const x = p.x * zoom + panOffset.x, y = p.y * zoom + panOffset.y;
+            return x >= 0 && y >= 0 && x <= clientWidth && y <= clientHeight;
+        });
+    }
+
+    /** Let go of walls that were moved: they join what they now touch, as if drawn there. Part of the move's undo step. */
+    function settleWalls() {
+        const moved = [...movedWalls].filter(w => walls.includes(w));
+        movedWalls = new Set();
+        if (moved.length) addWalls(moved);
+    }
+
+    /** Move what's selected with the arrow keys: a grid step, or a foot (half a meter) with Shift. */
+    function nudgeSelected(e) {
+        const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+        if (!way || !selectedElements.length || isDragging || isScaling) return false;
+        // Not from a control that uses the arrows itself, or behind a window
+        if (e.target.closest?.('select, [role="slider"], #plan-3d')) return false;
+        if ([...document.querySelectorAll('[aria-modal="true"]')].some(el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))) return false;
+        const meters = unit === 'm';
+        const feet = e.shiftKey ? (meters ? toFeet(0.5, 'm') : 1) : snapToGrid ? gridStepFeet(unit) : meters ? toFeet(0.01, 'm') : 1 / 12;
+        if (!nudge || undoStack.at(-1) !== nudge.step || performance.now() - nudge.at > 1000) {
+            addToHistory();
+            nudge = { step: undoStack.at(-1) };
+        }
+        nudge.at = performance.now();
+        moveSelectedElements(way[0] * feet * scale, way[1] * feet * scale);
+        markChanged();
+        reapplySelectionHighlights();
+        return true;
+    }
+    
+
+    function duplicateSelected() {
+        if (copySelected()) pasteClipboard();
+    }
+    
 
     function mirrorSelectionHorizontal() {
         const items = selectedElements.filter((sel) => sel.type === 'furniture' || sel.type === 'label');
@@ -9866,6 +9962,7 @@ const FloorPlanEditor = (() => {
     }
     
     function getState() {
+        settleWalls(); // what's saved is the plan with moved walls joined up
         return saveState();
     }
     

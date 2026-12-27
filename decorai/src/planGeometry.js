@@ -50,6 +50,18 @@ export function parseLength(text, unit) {
     return feet > 0 && Number.isFinite(feet) ? feet : null;
 }
 
+/**
+ * How far to move `box` ({ x1, y1, x2, y2 }) to be clear of the `taken` boxes: not at all if it already is,
+ * else to its right, below, left or above, or past them all. `gap` is left between, in whole `step`s.
+ */
+export function clearSpot(box, taken, gap, step) {
+    const hits = (by, room = gap) => taken.some((t) => box.x1 + by.x < t.x2 + room && box.x2 + by.x > t.x1 - room && box.y1 + by.y < t.y2 + room && box.y2 + by.y > t.y1 - room);
+    const up = (n) => Math.ceil(n / step - 1e-9) * step;
+    const across = up(box.x2 - box.x1 + gap), down = up(box.y2 - box.y1 + gap);
+    const spots = [{ x: 0, y: 0 }, { x: across, y: 0 }, { x: 0, y: down }, { x: -across, y: 0 }, { x: 0, y: -down }];
+    return spots.find((by) => !hits(by, gap - 1e-6)) || { x: up(Math.max(...taken.map((t) => t.x2)) + gap - box.x1), y: 0 };
+}
+
 /** Where an image goes, and how big, so that `from`–`to` on it is `length` long. `from` stays where it is. */
 export function scaleImageTo(image, from, to, length) {
     const by = length / Math.hypot(to.x - from.x, to.y - from.y);
