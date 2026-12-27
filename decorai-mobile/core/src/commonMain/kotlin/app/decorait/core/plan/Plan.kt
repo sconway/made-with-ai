@@ -8,11 +8,15 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.random.Random
 
-/** A plan's units to a foot (or a metre, when that's what it's drawn in). */
+/** A plan's units to a foot, whatever it's shown in. */
 internal const val SCALE = 50.0
+
+/** 4.5 inches: a usual inside wall, of 2×4 studs and drywall. */
+internal const val USUAL_WALL = 4.5 * SCALE / 12
 
 internal interface At { val x: Double; val y: Double }
 internal data class Pt(override val x: Double, override val y: Double) : At
@@ -51,6 +55,11 @@ internal class Plan {
     var free: List<FreeOpening> = emptyList()
     var pictures: List<RefImage> = emptyList()
     var roomNames: Map<String, String> = emptyMap()
+    /** How thick a wall without a thickness of its own is. */
+    var wallThickness = USUAL_WALL
+    var unit = PlanUnit.FEET
+    /** The rooms as last shown, so names can follow them when walls move. */
+    var lastRooms: List<Room> = emptyList()
     private var rest: Map<String, JsonElement> = emptyMap()
 
     val empty get() = corners.isEmpty() && walls.isEmpty() && furniture.isEmpty() && labels.isEmpty() && free.isEmpty() && pictures.isEmpty() && (rest["importedElementsHTML"] as? JsonArray).isNullOrEmpty()
@@ -74,9 +83,10 @@ internal class Plan {
             JsonObject(r.rest + mapOf("id" to JsonPrimitive(r.id), "dataUrl" to JsonPrimitive(r.dataUrl), "x" to num(r.x), "y" to num(r.y), "width" to num(r.width), "height" to num(r.height), "opacity" to num(r.opacity)) + listOfNotNull(r.snaps?.let { "snapData" to it.write() }))
         }),
         "roomNames" to JsonObject(roomNames.mapValues { JsonPrimitive(it.value) }),
+        "unit" to JsonPrimitive(unit.code), "wallThickness" to num(wallThickness),
     ))
 
-    /** false, and nothing changed, when it isn't a plan. */
+    /** Plans from before they kept their unit and wall thickness leave those as they are. @return false, and nothing changed, when it isn't a plan. */
     fun restore(state: JsonObject): Boolean {
         val cornersIn = state["corners"] as? JsonArray ?: return false
         val wallsIn = state["walls"] as? JsonArray ?: return false
@@ -99,6 +109,9 @@ internal class Plan {
             RefImage(r.str("id") ?: newId("ref-image"), r.str("dataUrl") ?: "", r.num("x") ?: 0.0, r.num("y") ?: 0.0, r.num("width") ?: return@mapNotNull null, r.num("height") ?: return@mapNotNull null, r.num("opacity") ?: 0.5, Snaps.read(r["snapData"]), r)
         }
         roomNames = (state["roomNames"] as? JsonObject).orEmpty().mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap()
+        state.str("unit")?.let { code -> unit = PlanUnit.entries.find { it.code == code } ?: PlanUnit.FEET }
+        state.num("wallThickness")?.takeIf { it > 0 }?.let { wallThickness = it }
+        lastRooms = emptyList()
         rest = state.filterKeys { it !in KNOWN }
         return true
     }
@@ -109,47 +122,88 @@ internal class Plan {
 
     fun addWall(from: Corner, to: Corner, control: Pt? = null) = Wall(newId("wall"), from, to, control = control).also { walls += it; from.walls += it; to.walls += it }
 
-    /** Cuts [wall] in two at [point]; doors and windows stay where they are. */
-    fun split(wall: Wall, point: At): Corner {
-        val middle = addCorner(point)
+    /** Cuts a straight [wall] in two at one of the plan's corners; doors and windows stay where they are. null, and nothing changed, if one is in the way. */
+    fun split(wall: Wall, corner: Corner): Wall? {
+        val length = distance(wall.start, wall.end)
+        val at = distance(corner, wall.start)
+        if (wall.openings.any { abs(it.position * length - at) < it.width / 2 - TOUCH }) return null
         val end = wall.end
-        val length = distance(wall.start, end)
-        end.walls -= wall
-        wall.end = middle
-        middle.walls += wall
-        val second = Wall(newId("wall"), middle, end, thickness = wall.thickness)
-        walls += second
-        middle.walls += second
-        end.walls += second
-        val cut = distance(wall.start, middle) / length
-        val (moving, staying) = wall.openings.partition { it.position > cut }
-        val rest = distance(middle, end)
-        for (o in moving) o.position = (o.position * length - cut * length) / rest
+        val second = Wall(newId("wall"), corner, end, thickness = wall.thickness, rest = wall.rest)
+        val (moving, staying) = wall.openings.partition { it.position * length > at }
+        for (o in moving) o.position = (o.position * length - at) / (length - at)
+        for (o in staying) o.position = o.position * length / at
         wall.openings = staying
         second.openings = moving
-        return middle
+        wall.end = corner
+        end.walls = end.walls - wall + second
+        corner.walls = corner.walls + wall + second
+        walls += second
+        return second
     }
 
-    /** [moving]'s walls go to [target], and it's gone. */
-    fun merge(moving: Corner, target: Corner) {
-        for (wall in moving.walls) {
-            if (wall.start === moving) wall.start = target else if (wall.end === moving) wall.end = target
-            if (wall !in target.walls) target.walls += wall
+    /**
+     * Joins walls just drawn to the rest (joinWalls in src/planGeometry.js): a
+     * wall that touches or crosses another splits there, and one drawn on top
+     * of another becomes one wall. So rooms side by side share a wall.
+     */
+    fun join(added: List<Wall>) {
+        for (c in added.flatMap { listOf(it.start, it.end) }.distinct()) corners.find { it !== c && distance(it, c) <= TOUCH }?.let { move(c, it) }
+        val todo = ArrayDeque(added)
+        while (todo.isNotEmpty()) {
+            val wall = todo.removeLast()
+            if (wall.control != null || wall !in walls) continue
+            fun on(c: Corner, w: Wall) = c !== w.start && c !== w.end && along(c, w.start, w.end) != null
+            for (other in walls) {
+                if (other === wall || other.control != null) continue
+                // Each time one is cut, both halves are looked at again.
+                for (c in listOf(wall.start, wall.end)) if (on(c, other) && split(other, c) != null) todo += wall
+                val rest = listOf(other.start, other.end).find { on(it, wall) }?.let { split(wall, it) }
+                if (rest != null) { todo += wall; todo += rest; break }
+                val (t) = crossing(wall.start, wall.end, other.start, other.end) ?: continue
+                val at = Pt(wall.start.x + t * (wall.end.x - wall.start.x), wall.start.y + t * (wall.end.y - wall.start.y))
+                if (listOf(wall.start, wall.end, other.start, other.end).any { distance(it, at) <= TOUCH }) continue
+                val corner = Corner(newId("corner"), at.x, at.y)
+                val otherRest = split(other, corner)
+                val wallRest = split(wall, corner)
+                if (wallRest != null || otherRest != null) corners += corner
+                if (wallRest != null) { todo += wall; todo += wallRest; break }
+            }
         }
-        corners -= moving
-        val gone = walls.filter { it.start === it.end }
-        walls -= gone.toSet()
-        target.walls -= gone.toSet()
+        mergeDuplicates()
     }
+
+    /** One wall between two corners: the first drawn stays, and takes the other's doors and windows. */
+    private fun mergeDuplicates() {
+        val kept = LinkedHashMap<Any, Wall>()
+        for (w in walls) {
+            val first = kept.getOrPut(if (w.control != null) w else setOf(w.start, w.end)) { w }
+            if (first === w) continue
+            if (first.start !== w.start) for (o in w.openings) o.position = 1 - o.position
+            first.openings += w.openings
+        }
+        walls = kept.values.filter { it.start !== it.end }
+        val left = walls.toSet()
+        for (c in corners) c.walls = c.walls.filter { it in left }
+    }
+
+    /** [from]'s walls go to [to], and it's gone. */
+    private fun move(from: Corner, to: Corner) {
+        for (w in from.walls) {
+            if (w.start === from) w.start = to
+            if (w.end === from) w.end = to
+            if (w !in to.walls) to.walls += w
+        }
+        corners -= from
+    }
+
+    fun merge(moving: Corner, target: Corner) { move(moving, target); mergeDuplicates() }
 
     /** A corner dropped on another joins it; on a wall, joins that. */
     fun settle(corner: Corner) {
-        corners.find { it !== corner && distance(it, corner) < 1 }?.let { return merge(corner, it) }
-        for (wall in walls) {
-            if (wall.start === corner || wall.end === corner) continue
-            val on = onWall(wall, corner) ?: continue
-            if (distance(on, corner) < 1) return merge(corner, split(wall, Pt(corner.x, corner.y)))
-        }
+        corners.find { it !== corner && distance(it, corner) < TOUCH }?.let { return merge(corner, it) }
+        val wall = walls.find { w -> w.start !== corner && w.end !== corner && w.control == null && onWall(w, corner)?.let { distance(it, corner) < TOUCH } == true } ?: return
+        split(wall, corner)
+        mergeDuplicates()
     }
 
     /** Rounds the corner [shared] by two walls, from [a] on one to [b] on the other. */
@@ -169,18 +223,13 @@ internal class Plan {
 
     fun shared(a: Wall, b: Wall) = if (a.start === b.start || a.start === b.end) a.start else if (a.end === b.start || a.end === b.end) a.end else null
 
-    /** Walls around a box. Uses the corners already near its own, within [reach]. */
-    fun addRoom(from: At, to: At, reach: Double): Boolean {
+    /** Walls around a box, joined to those already there. */
+    fun addRoom(from: At, to: At): Boolean {
         val (x1, x2) = listOf(from.x, to.x).sorted()
         val (y1, y2) = listOf(from.y, to.y).sorted()
         if (x2 - x1 < SMALLEST || y2 - y1 < SMALLEST) return false
-        val before = corners
-        val at = listOf(Pt(x1, y1), Pt(x2, y1), Pt(x2, y2), Pt(x1, y2))
-        val near = at.map { p -> before.find { distance(it, p) < reach } }
-        // In a small room one corner may be near two of its own.
-        val used = if (near.filterNotNull().let { it.size == it.toSet().size }) near else at.map { p -> before.find { distance(it, p) < 1 } }
-        val (tl, tr, br, bl) = at.mapIndexed { i, p -> used[i] ?: addCorner(p) }
-        addWall(tl, tr); addWall(tr, br); addWall(br, bl); addWall(bl, tl)
+        val (tl, tr, br, bl) = listOf(Pt(x1, y1), Pt(x2, y1), Pt(x2, y2), Pt(x1, y2)).map(::addCorner)
+        join(listOf(addWall(tl, tr), addWall(tr, br), addWall(br, bl), addWall(bl, tl)))
         return true
     }
 
@@ -196,7 +245,7 @@ internal class Plan {
     companion object {
         const val STAIRS = "stairs"
         private const val SMALLEST = 20
-        private val KNOWN = setOf("corners", "walls", "furniture", "labels", "freeformOpenings", "referenceImages", "roomNames")
+        private val KNOWN = setOf("corners", "walls", "furniture", "labels", "freeformOpenings", "referenceImages", "roomNames", "unit", "wallThickness")
 
         fun newId(kind: String) = "$kind-${Random.nextLong().toULong().toString(36)}"
 

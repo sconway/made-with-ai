@@ -11,7 +11,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
@@ -47,7 +49,7 @@ import app.decorait.core.SignInStep
 import app.decorait.core.design.Tokens as T
 
 @Composable
-fun AccountScreen(state: AccountState, account: AccountModel) = Column(
+fun AccountScreen(state: AccountState, account: AccountModel, onPlans: (() -> Unit)?, onOpen: (String) -> Unit) = Column(
     Modifier.verticalScroll(rememberScrollState()).imePadding().padding(T.space4.dp).widthIn(max = 480.dp),
     verticalArrangement = Arrangement.spacedBy(T.space3.dp),
 ) {
@@ -56,11 +58,13 @@ fun AccountScreen(state: AccountState, account: AccountModel) = Column(
         Text(state.email.orEmpty(), style = MaterialTheme.typography.titleMedium)
         state.balance?.let { Text(it, color = Color(T.textSecondary)) }
         Messages(state)
+        onPlans?.let { Wide("Plans and pricing", !state.busy, onClick = it) }
         Wide("Sign out", !state.busy, primary = false, onClick = account::signOut)
+        DeleteAccount(state, account)
         return@Column
     }
     when (state.step) {
-        SignInStep.SIGN_IN, SignInStep.SIGN_UP -> SignInForm(state, account)
+        SignInStep.SIGN_IN, SignInStep.SIGN_UP -> SignInForm(state, account, onOpen)
         SignInStep.CHECK_EMAIL -> {
             Title("Check your email")
             Messages(state)
@@ -77,7 +81,21 @@ fun AccountScreen(state: AccountState, account: AccountModel) = Column(
 }
 
 @Composable
-private fun SignInForm(state: AccountState, account: AccountModel) {
+private fun DeleteAccount(state: AccountState, account: AccountModel) {
+    var asking by rememberSaveable { mutableStateOf(false) }
+    val red = ButtonDefaults.textButtonColors(contentColor = Color(T.statusError))
+    TextButton({ asking = true }, Modifier.fillMaxWidth().heightIn(min = 48.dp), !state.busy, colors = red) { Text("Delete account") }
+    if (asking) AlertDialog(
+        { asking = false },
+        title = { Text("Delete your account?") },
+        text = { Text(account.deleteWarning, Modifier.verticalScroll(rememberScrollState())) },
+        confirmButton = { TextButton({ asking = false; account.deleteAccount() }, colors = red) { Text("Delete account") } },
+        dismissButton = { TextButton({ asking = false }) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun SignInForm(state: AccountState, account: AccountModel, onOpen: (String) -> Unit) {
     val signUp = state.step == SignInStep.SIGN_UP
     var email by rememberSaveable { mutableStateOf("") }
     // Not saved with the screen: passwords stay out of the system's saved state.
@@ -85,6 +103,11 @@ private fun SignInForm(state: AccountState, account: AccountModel) {
     val confirm = remember(signUp) { TextFieldState() }
     val submit = { if (signUp) account.signUp(email, password.text.toString(), confirm.text.toString()) else account.signIn(email, password.text.toString()) }
 
+    // Said first: they've just come from deleting their account.
+    if (state.deleted) {
+        Messages(state)
+        state.stillBilled.forEach { Wide("Cancel in ${it.name}") { onOpen(it.url) } }
+    }
     Title(if (signUp) "Create account" else "Sign in")
     Text(if (signUp) "Your account will work on decorait.app too." else "Use the same account as on decorait.app.", color = Color(T.textSecondary))
     state.providers.forEach { provider ->
@@ -97,7 +120,7 @@ private fun SignInForm(state: AccountState, account: AccountModel) {
     )
     Password("Password", password, last = !signUp, new = signUp, onDone = submit)
     if (signUp) Password("Confirm password", confirm, last = true, new = true, onDone = submit)
-    Messages(state)
+    if (!state.deleted) Messages(state)
     if (state.canResend) Wide("Resend verification email", !state.busy, primary = false, onClick = account::resendConfirmation)
     Wide(if (state.busy) "One moment…" else if (signUp) "Create account" else "Sign in", !state.busy, onClick = submit)
     TextButton({ account.show(if (signUp) SignInStep.SIGN_IN else SignInStep.SIGN_UP) }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {

@@ -93,6 +93,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.TextRange
@@ -487,15 +488,15 @@ private fun Options(state: PlanState, plans: PlanModel) {
             Text(text, Modifier.weight(1f))
             Switch(on, null, Modifier.clearAndSetSemantics {})
         }
-    @Composable fun slide(text: String, at: Int, range: IntRange, set: (Int) -> Unit) = Column {
-        Text("$text: $at")
-        Slider(at.toFloat(), { set(it.roundToInt()) }, Modifier.semantics { contentDescription = text }, valueRange = range.first.toFloat()..range.last.toFloat())
+    @Composable fun slide(text: String, at: Int, range: IntRange, says: String = "$at", set: (Int) -> Unit) = Column {
+        Text("$text: $says")
+        Slider(at.toFloat(), { set(it.roundToInt()) }, Modifier.semantics { contentDescription = text; stateDescription = says }, valueRange = range.first.toFloat()..range.last.toFloat())
     }
     toggle("Show grid", state.grid, plans::showGrid)
     toggle("Show dimensions", state.dimensions, plans::showDimensions)
     toggle("Snap to grid, corners and walls", state.snaps, plans::snap)
-    if (state.snaps) slide("Snap distance", state.snapReach, 8..50, plans::snapReach)
-    slide("Wall thickness", state.wall, 4..16, plans::wallThickness)
+    if (state.snaps) slide("Snap distance", state.snapReach, PlanState.SNAP_REACH, set = plans::snapReach)
+    slide("Wall thickness", state.wall, PlanState.WALLS, state.wallLabel, plans::wallThickness)
     Row(horizontalArrangement = Arrangement.spacedBy(T.space2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Units", Modifier.weight(1f))
         PlanUnit.entries.forEach { FilterChip(state.unit == it, { plans.measure(it) }, { Text(it.label) }) }

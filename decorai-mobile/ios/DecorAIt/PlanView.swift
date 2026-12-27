@@ -535,8 +535,8 @@ private struct PlanOptions: View {
                 Toggle("Show grid", isOn: Binding { state.grid } set: { plans.model.showGrid(on: $0) })
                 Toggle("Show dimensions", isOn: Binding { state.dimensions } set: { plans.model.showDimensions(on: $0) })
                 Toggle("Snap to grid, corners and walls", isOn: Binding { state.snaps } set: { plans.model.snap(on: $0) })
-                if state.snaps { slide("Snap distance", state.snapReach, 8...50) { plans.model.snapReach(units: $0) } }
-                slide("Wall thickness", state.wall, 4...16) { plans.model.wallThickness(units: $0) }
+                if state.snaps { slide("Snap distance", state.snapReach, "\(state.snapReach)", 4...24) { plans.model.snapReach(points: $0) } }
+                slide("Wall thickness", state.wall, state.wallLabel, 6...24) { plans.model.wallThickness(halfInches: $0) }
                 Picker("Units", selection: Binding { state.unit } set: { plans.model.measure(unit: $0) }) {
                     ForEach(PlanUnit.entries, id: \.self) { Text($0.label).tag($0) }
                 }
@@ -547,10 +547,10 @@ private struct PlanOptions: View {
         }
     }
 
-    private func slide(_ title: String, _ at: Int32, _ range: ClosedRange<Double>, _ set: @escaping (Int32) -> Void) -> some View {
+    private func slide(_ title: String, _ at: Int32, _ says: String, _ range: ClosedRange<Double>, _ set: @escaping (Int32) -> Void) -> some View {
         VStack(alignment: .leading) {
-            Text("\(title): \(at)").accessibilityHidden(true)
-            Slider(value: Binding { Double(at) } set: { set(Int32($0.rounded())) }, in: range).accessibilityLabel(title).accessibilityValue("\(at)")
+            Text("\(title): \(says)").accessibilityHidden(true)
+            Slider(value: Binding { Double(at) } set: { set(Int32($0.rounded())) }, in: range).accessibilityLabel(title).accessibilityValue(says)
         }
     }
 }

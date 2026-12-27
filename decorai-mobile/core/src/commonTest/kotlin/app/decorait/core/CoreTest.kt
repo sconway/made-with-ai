@@ -6,6 +6,7 @@ import app.decorait.core.image.*
 import app.decorait.core.plan.*
 import app.decorait.core.net.*
 import app.decorait.core.wood.WoodAxis
+import app.decorait.core.sell.*
 import app.decorait.core.store.*
 import io.ktor.client.engine.mock.*
 import io.ktor.client.request.*
@@ -72,6 +73,37 @@ class CoreTest {
         override fun write(key: String, value: String?) { if (value == null) values.remove(key) else values[key] = value }
     }
 
+    /** The phone's store: what's bought waits in [kept] until it's finished. */
+    private class FakeMarket : StoreFront {
+        override val name = "google"
+        override val title = "Google Play"
+        var sold: (StorePurchase) -> Unit = {}
+        val kept = mutableListOf<StorePurchase>()
+        val asked = mutableListOf<Pair<String, String>>()
+        val finished = mutableListOf<String>()
+        var onSale = true
+        var reachable = true
+        var result = BuyResult.BOUGHT
+        /** Says when the store's sheet closes. */
+        var closes: ((() -> Unit) -> Unit) = { it() }
+        override fun watch(onPurchase: (StorePurchase) -> Unit) { sold = onPurchase }
+        override fun products(ids: List<String>, answer: (List<StoreProduct>) -> Unit) = answer(if (!onSale) emptyList() else ids.reversed().map { StoreProduct(it, "price of ${Sale.tokens(it)}", Sale.tokens(it).takeIf { n -> n > 0 }?.let { n -> "each of $n" }) })
+        override fun buy(id: String, account: String, answer: (BuyResult) -> Unit) {
+            asked += id to account
+            closes {
+                if (result == BuyResult.BOUGHT) StorePurchase("p${asked.size}", id, "receipt ${asked.size}", account, false).let { kept += it; sold(it) }
+                answer(result)
+            }
+        }
+        override fun owned(restoring: Boolean, answer: (List<StorePurchase>?) -> Unit) = answer(kept.toList().takeIf { reachable })
+        override fun finish(purchase: StorePurchase, answer: (Boolean) -> Unit) {
+            finished += purchase.id
+            kept.removeAll { it.id == purchase.id }
+            if (purchase.productId == Sale.PLAN) kept += purchase.run { StorePurchase(id, productId, receipt, account, true) }
+            answer(true)
+        }
+    }
+
     private class Reply(val status: Int, val body: String, val bytes: ByteArray? = null)
     private object Offline : Exception("no network")
 
@@ -81,6 +113,7 @@ class CoreTest {
         val store = MemoryStore()
         val fs = FakeFileSystem()
         val images = FakeImages()
+        val market = FakeMarket()
         var clock = 1_800_000_000_000L
         var tokens = 0
         var offline = false
@@ -109,7 +142,7 @@ class CoreTest {
                 respond(r.bytes ?: r.body.encodeToByteArray(), HttpStatusCode.fromValue(r.status), headersOf(HttpHeaders.ContentType, "application/json"))
             }
         })
-        val app = Decorait(engine, fs, "https://web.test", "/data".toPath(), store, images, FakeText, "/cache".toPath(), test.backgroundScope, true, StandardTestDispatcher(test.testScheduler), { id -> "400x225 $id".encodeToByteArray().takeIf { id == "japandi" } }) { clock }
+        val app = Decorait(engine, fs, "https://web.test", "/data".toPath(), store, images, FakeText, "/cache".toPath(), test.backgroundScope, true, StandardTestDispatcher(test.testScheduler), { id -> "400x225 $id".encodeToByteArray().takeIf { id == "japandi" } }, market) { clock }
         val state get() = app.account.state.value
         fun count(path: String) = calls.count { it.url.encodedPath == path }
         fun last(path: String) = calls.last { it.url.encodedPath == path }
@@ -250,6 +283,64 @@ class CoreTest {
         assertNull(app.redesigns.load())
         assertNull(state.error)
         assertFalse(fs.exists("/data/account.json".toPath()))
+    }
+
+    private fun deleting(plan: Boolean = false, block: suspend World.() -> Unit) = world {
+        if (plan) answers["GET /api/subscription/usage"] = { Reply(200, """{"active":true,"used":0,"limit":50,"remaining":50}""") }
+        answers["DELETE /api/account"] = { Reply(200, """{"deleted":true,"storeSubscriptions":[]}""") }
+        signIn(); app.redesigns.start(byteArrayOf(1), false); block()
+    }
+    private fun World.delete() { app.account.deleteAccount(); test.runCurrent() }
+
+    @Test fun deletingTheAccountClearsThePhone() = deleting {
+        assertFalse("monthly plan" in app.account.deleteWarning)
+        delete()
+        assertEquals("DELETE", last("/api/account").json().str("confirm"))
+        assertFalse(state.signedIn); assertFalse(state.busy); assertNull(state.error)
+        assertEquals("Your account is deleted.", state.notice)
+        assertNull(app.redesigns.load()); assertTrue(store.values.isEmpty()); assertFalse(fs.exists("/data/account.json".toPath()))
+        assertTrue(state.deleted)
+        signIn(); assertNull(state.notice); assertFalse(state.deleted)
+    }
+
+    @Test fun aStorePlanHasToBeCancelledThere() = deleting(plan = true) {
+        assertTrue("cancel it there" in app.account.deleteWarning)
+        answers["DELETE /api/account"] = { Reply(200, """{"deleted":true,"storeSubscriptions":["google","newer"]}""") }
+        delete()
+        assertEquals(listOf("Google Play"), state.stillBilled.map { it.name })
+        assertTrue("still being billed by Google Play" in state.notice!!)
+        app.account.show(SignInStep.SIGN_UP); assertTrue(state.stillBilled.isEmpty()); assertNull(state.notice)
+    }
+
+    @Test fun aFailedDeletionLosesNothing() = deleting {
+        answers["DELETE /api/account"] = { Reply(500, """{"error":"We couldn’t cancel your subscription, so nothing was deleted. Please try again.","step":"subscription"}""") }
+        delete()
+        assertTrue(state.signedIn); assertTrue("nothing was deleted" in state.error!!); assertNull(state.notice); assertTrue(app.redesigns.load() != null)
+        // Signed out for another reason since: that isn't a deletion.
+        app.account.signOut(); test.runCurrent(); assertNull(state.notice)
+    }
+
+    private fun World.loseTheAnswer() {
+        answers["DELETE /api/account"] = { throw Offline }
+        delete()
+        assertTrue(state.signedIn); assertTrue("couldn’t confirm" in state.error!!); assertTrue(count("/api/account") == 1)
+        listOf("DELETE /api/account", "GET /api/subscription/usage", "GET /api/credits").forEach { answers[it] = { Reply(401, """{"error":"Invalid token"}""") } }
+        answers["POST /auth/v1/token"] = { Reply(400, """{"error_code":"refresh_token_not_found","msg":"Invalid Refresh Token"}""") }
+    }
+
+    @Test fun tryingAgainAfterALostAnswerFinishes() = deleting(plan = true) {
+        loseTheAnswer(); delete()
+        assertFalse(state.signedIn); assertFalse(state.busy); assertNull(state.error); assertNull(app.redesigns.load())
+        assertTrue("your account was deleted" in state.notice!!); assertEquals(2, state.stillBilled.size)
+    }
+
+    @Test fun aLostAnswerIsNoticedWithoutTryingAgain() = deleting {
+        loseTheAnswer(); app.account.refresh(); test.runCurrent()
+        assertFalse(state.signedIn); assertNull(app.redesigns.load()); assertTrue("your account was deleted" in state.notice!!); assertTrue(state.stillBilled.isEmpty())
+    }
+
+    @Test fun signingOutAfterALostAnswerIsJustSigningOut() = deleting {
+        loseTheAnswer(); app.account.signOut(); test.runCurrent(); assertFalse(state.signedIn); assertNull(state.notice)
     }
 
     @Test fun aPhotoIsSentOnlyIfTheServerLacksIt() = world {
@@ -2039,12 +2130,12 @@ class CoreTest {
         assertFalse(plan.drawing)
         app.plans.use(PlanTool.SELECT)
         touch(185, 100)
-        assertEquals("Door" to "3.0", plan.picked?.title to plan.picked?.width)
+        assertEquals("Door" to "3", plan.picked?.title to plan.picked?.width)
         app.plans.add(PlanCatalog.furniture.first { it.id == "sofa" })
-        assertEquals(listOf("Sofa", "7.0", "3.0", "0"), plan.picked!!.run { listOf(title, width, depth, rotation) })
-        app.plans.resize("8,5", "3.0", "90")
-        assertEquals(listOf("8.5", "3.0", "90"), plan.picked!!.run { listOf(width, depth, rotation) })
-        app.plans.resize("wide", "-2", ""); assertEquals("8.5" to "3.0", plan.picked?.width to plan.picked?.depth)
+        assertEquals(listOf("Sofa", "7", "3", "0"), plan.picked!!.run { listOf(title, width, depth, rotation) })
+        app.plans.resize("8,5", "3", "90")
+        assertEquals(listOf("8.5", "3", "90"), plan.picked!!.run { listOf(width, depth, rotation) })
+        app.plans.resize("wide", "-2", ""); assertEquals("8.5" to "3", plan.picked?.width to plan.picked?.depth)
         app.plans.deletePicked()
         assertNull(plan.picked)
         app.plans.undo(); app.plans.undo(); app.plans.undo()
@@ -2089,10 +2180,18 @@ class CoreTest {
         // Another plan of that name is only replaced when they say so; their own is just saved.
         answers["GET /api/layouts/by-name"] = { Reply(200, """{"id":"p2","name":"Flat"}""") }
         answers["PUT /api/layouts/p2"] = { Reply(200, """{"id":"p2","name":"Flat"}""") }
-        app.plans.save(); app.plans.answer("Flat"); wait()
+        answers["PUT /api/layouts/p1"] = { Reply(200, """{"id":"p1","name":"Flat"}""") }
+        app.plans.save(); app.plans.answer("Flat"); wait(); assertNull(plan.ask); assertEquals(1, count("/api/layouts/p1"))
+        app.plans.save(); app.plans.answer("Loft"); wait()
         assertEquals("Overwrite", plan.ask?.yes); assertEquals(0, count("/api/layouts/p2"))
         app.plans.answer(); wait(); assertEquals(1, count("/api/layouts/p2"))
-        app.plans.save(); app.plans.answer("Flat"); wait(); assertNull(plan.ask); assertEquals(2, count("/api/layouts/p2"))
+        // A new name that's free renames it, rather than making a copy.
+        answers["GET /api/layouts/by-name"] = { Reply(404, "{}") }
+        app.plans.save(); app.plans.answer("Flat"); wait(); assertEquals(2 to "Flat", count("/api/layouts/p2") to plan.title)
+        // Deleted on another device: it's saved as a new one.
+        answers["PUT /api/layouts/p2"] = { Reply(404, """{"error":"Not found"}""") }
+        app.plans.save(); app.plans.answer("Flat"); wait(); assertEquals("Layout saved." to null, plan.said to plan.ask)
+        app.plans.save(); app.plans.answer("Flat"); wait(); assertEquals(2, count("/api/layouts/p1"))
 
         // Closed and opened again with no signal, it's all there.
         app.plans.use(PlanTool.ROOM); drag(320, 100, 420, 260); app.plans.close(); wait()
@@ -2115,6 +2214,48 @@ class CoreTest {
         assertEquals(listOf("p3"), plan.saved!!.map { it.id })
         app.account.signOut(); wait()
         assertTrue(plan.empty && plan.working == null && plan.saved == null && !fs.exists("/data/plan.json".toPath()))
+    }
+
+    @Test fun aPlanKeepsItsUnitAndWalls() = planning {
+        app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260)
+        assertEquals("4.5″" to 9, plan.wallLabel to plan.wall)
+        app.plans.wallThickness(12); app.plans.wallThickness(16); assertEquals("8″", plan.wallLabel)
+        app.plans.undo(); assertEquals("4.5″", plan.wallLabel, "one slide is one step"); app.plans.redo()
+        app.plans.measure(PlanUnit.METRES)
+        assertTrue(plan.over.any { it is PlanText && it.text == "29.7 sq m" }, plan.over.filterIsInstance<PlanText>().joinToString { it.text })
+        app.plans.undo(); assertEquals(PlanUnit.METRES, plan.unit); app.plans.redo()
+        app.plans.add(PlanCatalog.furniture.first { it.id == "sofa" }); assertEquals("2.13", plan.picked?.width)
+        app.plans.resize("3", null, null); assertEquals("3", plan.picked?.width)
+        answers["POST /api/layouts"] = { Reply(201, """{"id":"p1","name":"Flat"}""") }
+        app.plans.save(); app.plans.answer("Flat"); wait()
+        val state = calls.last { it.method == HttpMethod.Post && it.url.encodedPath == "/api/layouts" }.json().getValue("state").jsonObject
+        assertEquals("m", state.str("unit")); assertEquals(400 / 12.0, state.getValue("wallThickness").jsonPrimitive.double, 1e-9)
+        // A plan from before they were kept has usual walls, in the unit in use.
+        answers["GET /api/layouts/p3"] = { Reply(200, """{"id":"p3","name":"Old","state":${JsonObject(state - "unit" - "wallThickness")}}""") }
+        app.plans.open("p3"); wait(); assertEquals("11 cm" to PlanUnit.METRES, plan.wallLabel to plan.unit)
+        answers["GET /api/layouts/p4"] = { Reply(200, """{"id":"p4","name":"New","state":${JsonObject(state + ("unit" to JsonPrimitive("ft")))}}""") }
+        app.plans.open("p4"); wait(); assertEquals("8″" to PlanUnit.FEET, plan.wallLabel to plan.unit)
+    }
+
+    @Test fun clearingCanBeUndone() = planning {
+        app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260)
+        answers["POST /api/layouts"] = { Reply(201, """{"id":"p1","name":"Flat"}""") }
+        answers["PUT /api/layouts/p1"] = { Reply(200, """{"id":"p1","name":"Flat"}""") }
+        app.plans.save(); app.plans.answer("Flat"); wait()
+        app.plans.clearAll(); app.plans.answer(); assertTrue(plan.empty && plan.canUndo)
+        app.plans.undo(); assertTrue("4 walls, 1 room" in plan.described)
+        app.plans.save(); app.plans.answer("Flat"); wait(); assertEquals(1, count("/api/layouts/p1"), "it's that plan again")
+    }
+
+    @Test fun roomsSideBySideShareAWall() = planning {
+        app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260); drag(300, 100, 400, 200)
+        assertTrue("8 walls, 2 rooms" in plan.described, plan.described)
+        app.plans.use(PlanTool.SELECT); touch(130, 230); touch(130, 230); app.plans.answer("Den")
+        // The wall between them is dragged, and the name goes along.
+        app.plans.letGo(); app.plans.press(300.0, 150.0); app.plans.moveTo(270.0, 150.0); app.plans.moveTo(260.0, 150.0); app.plans.lift(260.0, 150.0)
+        assertTrue("2 rooms" in plan.described && plan.over.any { it is PlanText && it.text == "Den" }, plan.described)
+        app.plans.use(PlanTool.WALL); app.plans.stopDrawing(); touch(150, 100); touch(150, 260)
+        assertTrue("3 rooms" in plan.described, plan.described)
     }
 
     @Test fun plansGoOutAndComeBackAsFiles() = planning {
@@ -2205,7 +2346,7 @@ class CoreTest {
 
         app.plans.importer.finish(); wait()
         assertFalse(check.open)
-        assertTrue("Imported 10 walls, 3 doors, 2 windows, 3 named rooms" in plan.said!! && "30 × 20 ft" in plan.said!!, plan.said)
+        assertTrue("Imported 10 walls, 3 doors, 2 windows, 3 named rooms" in plan.said!! && "30' × 20'" in plan.said!!, plan.said)
         assertTrue("10 walls" in plan.described && plan.unsaved)
         assertTrue(plan.base.none { it is PlanPicture } && plan.base.first() is PlanPath, "its lines are drawn")
         // They're in what's sent out, and after going to the server and back.
@@ -2275,5 +2416,156 @@ class CoreTest {
         app.rooms.render(); wait(); assertEquals("Render failed: Too busy." to true, render.error to render.canRender)
         app.rooms.pick(render.rooms[1].id); wait(); assertEquals(0 to "10 × 8 ft, 80 sq ft", render.renders.size to render.facts)
         app.rooms.tapMap(16.0, 13.0); app.rooms.pick(render.rooms[0].id); assertEquals(1, render.renders.size)
+    }
+
+    // ── Buying ──────────────────────────────────────────────────────────────
+
+    private val PurchaseModel.now get() = state.value
+    private val World.sell get() = app.purchases
+    private fun World.sent() = calls.filter { it.url.encodedPath == "/api/purchases" }.map { it.json() }
+    private fun World.wait() { test.advanceTimeBy(30_000); test.runCurrent() }
+
+    /** Signed in, on a server that takes this store's purchases. */
+    private fun selling(stores: String = """["apple","google"]""", signedIn: Boolean = true, block: suspend World.() -> Unit) = runTest {
+        World(this).also { w ->
+            w.answers["GET /api/config"] = { Reply(200, """{"supabaseUrl":"https://supa.test","supabaseAnonKey":"anon","jobsEnabled":true,"storePurchases":$stores,"subscription":{"amount":1999,"monthlyLimit":50},"savedDesigns":{"free":10,"subscriber":200}}""") }
+            w.answers["POST /api/purchases"] = { Reply(200, """{"credits":17}""") }
+            runCurrent()
+            if (signedIn) w.signIn()
+        }.block()
+    }
+
+    @Test fun nothingIsSoldUntilTheServerTakesIt() = selling("""["apple"]""") {
+        assertFalse(sell.now.sells); assertFalse(sell.open(Gate.PLANS)); assertFalse(sell.now.open)
+        // The screens still say why, as before.
+        app.plans.use(PlanTool.DOOR); assertTrue("subscription" in app.plans.state.value.said!!)
+    }
+
+    @Test fun buyingNeedsAnAccount() = selling(signedIn = false) { assertFalse(sell.open(Gate.PLANS)); assertFalse(sell.now.open) }
+
+    @Test fun buyingTokens() = selling {
+        var went = 0
+        assertTrue(sell.outOfPremium { went += 1 }); test.runCurrent()
+        assertEquals(listOf(10, 20, 50), sell.now.packs.map { it.tokens })
+        assertEquals("price of 0", sell.now.planPrice)
+        assertTrue("Tokens start at each of 50 each." in sell.now.words!!.cost, sell.now.words!!.cost)
+        assertEquals("https://web.test/terms/", sell.now.termsUrl)
+        answers["GET /api/credits"] = { Reply(200, """{"credits":17}""") }
+        val pack = sell.now.packs.first()
+        sell.buy(pack.id); sell.buy(pack.id); test.runCurrent()
+        assertEquals(listOf(pack.id to USER), market.asked, "one press, one purchase, tied to this account")
+        assertEquals(listOf("google", pack.id, "receipt 1"), sent().single().run { listOf(str("store"), str("product"), str("receipt")) })
+        assertEquals(listOf("p1"), market.finished)
+        assertEquals("10 tokens added." to "17 tokens", sell.now.done to state.balance)
+        assertEquals(1, went); assertNull(sell.now.busy)
+    }
+
+    @Test fun thePlanUnlocksWhatItIncludes() = selling {
+        app.plans.use(PlanTool.DOOR); assertTrue(sell.now.open); assertNull(app.plans.state.value.said)
+        assertEquals("Unlock the full floor plan editor", sell.now.words!!.title); test.runCurrent()
+        answers["POST /api/purchases"] = { answers["GET /api/subscription/usage"] = { Reply(200, """{"active":true,"used":0,"limit":50,"remaining":50}""") }; Reply(200, "{}") }
+        sell.buy(Sale.PLAN); test.runCurrent()
+        assertEquals("Your plan is active.", sell.now.done); assertTrue(app.plans.state.value.full)
+        // It's not offered twice, and can be changed in this store.
+        sell.close(); sell.open(Gate.PLANS); test.runCurrent()
+        assertFalse(sell.now.words!!.showPlan); assertTrue(sell.now.planIsHere)
+        sell.buy(Sale.PLAN); test.runCurrent()
+        assertEquals(1, market.asked.size); assertEquals("This account already has the monthly plan.", sell.now.notice)
+        // Finished with, so not sent again each time the app opens.
+        sell.catchUp(); test.runCurrent(); assertEquals(1, sent().size)
+    }
+
+    @Test fun noMoneyIsTakenWhileTheServerIsAway() = selling {
+        sell.open(Gate.PLANS); test.runCurrent()
+        offline = true; sell.buy(sell.now.packs[0].id); test.runCurrent()
+        assertTrue(market.asked.isEmpty()); assertNotNull(sell.now.error)
+    }
+
+    @Test fun whatWasPaidForIsNeverLost() = selling {
+        sell.open(Gate.PLANS); test.runCurrent()
+        market.closes = { offline = true; it() }
+        sell.buy(sell.now.packs[1].id); wait()
+        assertTrue(sell.now.canRetry && "You’ve paid" in sell.now.error!!, sell.now.error)
+        assertTrue(market.finished.isEmpty(), "the store keeps it")
+        // The app is closed, and opened again with a signal.
+        offline = false
+        val again = Decorait(engine, fs, "https://web.test", "/data".toPath(), store, images, FakeText, "/cache".toPath(), test.backgroundScope, true, StandardTestDispatcher(test.testScheduler), { null }, market) { clock }
+        test.runCurrent()
+        assertEquals(listOf("p1"), market.finished)
+        again.purchases.catchUp(); test.runCurrent()
+        assertEquals("receipt 1", sent().last().str("receipt")); assertTrue(market.kept.isEmpty())
+    }
+
+    @Test fun aServerThatWakesUpSlowlyIsWaitedFor() = selling {
+        var tries = 0
+        answers["POST /api/purchases"] = { tries += 1; if (tries < 3) Reply(503, """{"error":"Starting"}""") else Reply(200, "{}") }
+        sell.open(Gate.PLANS); test.runCurrent(); sell.buy(sell.now.packs[0].id); test.runCurrent()
+        assertNull(sell.now.error); assertEquals("Adding it to your account…", sell.now.busyWords)
+        wait(); assertEquals("10 tokens added.", sell.now.done); assertEquals(3, tries)
+    }
+
+    @Test fun retryingAddsWhatWasPaidFor() = selling {
+        answers["POST /api/purchases"] = { Reply(503, "{}") }
+        sell.open(Gate.PLANS); test.runCurrent(); sell.buy(sell.now.packs[2].id); wait()
+        assertTrue(sell.now.canRetry)
+        answers["POST /api/purchases"] = { Reply(200, "{}") }
+        sell.retry(); test.runCurrent(); assertEquals("50 tokens added.", sell.now.done)
+    }
+
+    @Test fun aPurchaseGoesOnlyToWhoBoughtIt() = selling {
+        market.kept += StorePurchase("x", Sale.PLAN, "theirs", "99999999-2222-4333-8444-555555555555", false)
+        sell.catchUp(); test.runCurrent()
+        sell.open(Gate.PLANS); sell.restore(); test.runCurrent()
+        assertTrue(sent().isEmpty() && market.finished.isEmpty()); assertTrue("another DecorAIt account" in sell.now.error!!)
+        // The server can know better than the phone.
+        market.kept.clear(); market.kept += StorePurchase("y", Sale.PLAN, "whose", null, true)
+        answers["POST /api/purchases"] = { Reply(409, """{"error":"No","code":"OTHER_ACCOUNT"}""") }
+        sell.restore(); test.runCurrent(); assertTrue("another DecorAIt account" in sell.now.error!!)
+    }
+
+    @Test fun waitingForAParent() = selling {
+        sell.open(Gate.PLANS); test.runCurrent()
+        market.result = BuyResult.PENDING; sell.buy(sell.now.packs[0].id); test.runCurrent()
+        assertTrue("waiting for approval" in sell.now.notice!!); assertTrue(sent().isEmpty())
+        // They agree later, with the app open.
+        sell.close(); market.sold(StorePurchase("late", sell.now.packs[0].id, "r", USER.uppercase(), false)); test.runCurrent()
+        assertEquals(listOf("late"), market.finished)
+    }
+
+    @Test fun changingTheirMindSaysNothing() = selling {
+        sell.open(Gate.PLANS); test.runCurrent()
+        market.result = BuyResult.CANCELLED; sell.buy(sell.now.packs[0].id); test.runCurrent()
+        assertEquals(listOf(null, null, null, null), sell.now.run { listOf(busy, error, notice, done) })
+        market.result = BuyResult.FAILED; sell.buy(sell.now.packs[0].id); test.runCurrent()
+        assertTrue("weren’t charged" in sell.now.error!!)
+    }
+
+    @Test fun aRefusedPurchaseStaysWithTheStore() = selling {
+        answers["POST /api/purchases"] = { Reply(422, """{"error":"No","code":"INVALID_PURCHASE"}""") }
+        sell.open(Gate.PLANS); test.runCurrent(); sell.buy(sell.now.packs[0].id); wait()
+        assertEquals(1, sent().size); assertTrue(market.finished.isEmpty()); assertTrue("couldn’t confirm" in sell.now.error!!)
+    }
+
+    @Test fun restoring() = selling {
+        sell.open(Gate.PLANS); sell.restore(); test.runCurrent(); assertTrue("nothing to restore" in sell.now.notice!!)
+        market.reachable = false; sell.restore(); test.runCurrent(); assertTrue("can’t be reached" in sell.now.error!!)
+        market.reachable = true; market.kept += StorePurchase("old", Sale.PLAN, "plan", null, true)
+        sell.restore(); test.runCurrent()
+        assertEquals("Your plan is active." to "plan", sell.now.done to sent().single().str("receipt"))
+    }
+
+    @Test fun closingTheSheetDoesntStopWhatWasBought() = selling {
+        var close = {}
+        market.closes = { close = it }
+        sell.open(Gate.PLANS); test.runCurrent(); sell.buy(sell.now.packs[0].id); test.runCurrent()
+        sell.close(); close(); test.runCurrent()
+        assertEquals(listOf("p1"), market.finished); assertFalse(sell.now.open)
+    }
+
+    @Test fun signingOutClosesTheSheet() = selling { sell.open(Gate.PLANS); test.runCurrent(); app.account.signOut(); test.runCurrent(); assertFalse(sell.now.open) }
+
+    @Test fun aStoreWithNothingOnSaleSaysSo() = selling {
+        market.onSale = false; sell.open(Gate.LIBRARY); test.runCurrent()
+        assertTrue(sell.now.nothingOnSale); assertEquals("The plan includes 50 premium designs.", sell.now.words!!.cost)
     }
 }

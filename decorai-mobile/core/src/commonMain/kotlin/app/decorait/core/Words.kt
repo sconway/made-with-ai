@@ -17,6 +17,8 @@ internal interface PhoneText {
     fun fold(text: String): String
 }
 
+private val MONTHS = listOf("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December")
+
 internal class Words(private val phone: PhoneText, private val now: () -> Long) {
     fun fold(text: String) = phone.fold(text)
 
@@ -26,6 +28,9 @@ internal class Words(private val phone: PhoneText, private val now: () -> Long) 
     /** "December 4, 2026", in English, and "2026-12-04". */
     @OptIn(ExperimentalTime::class)
     fun fullDay() = phone.date(now(), "yMMMMd", english = true) to Instant.fromEpochMilliseconds(now()).toString().take(10)
+
+    /** "1 December": when this month's designs start again. */
+    fun nextMonth() = "1 ${MONTHS[phone.date(now(), "MM", english = true).toInt() % 12]}"
 
     /** "2026-12-25", where the phone is. */
     fun fileDay() = listOf("y", "MM", "dd").joinToString("-") { phone.date(now(), it, english = true) }

@@ -1,5 +1,6 @@
 package app.decorait.core.plan
 
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlin.math.abs
@@ -48,8 +49,30 @@ internal class PlanEditor {
     /** Goes up whenever the plan itself changes, not just the view. */
     var revision = 0; private set
 
-    var usualWall = 8.0
-        set(v) { field = v; snap.usualWall = v; revision += 1 }
+    val usualWall get() = plan.wallThickness
+    private var thickened = -1
+
+    /** Sliding from one thickness to another is one step to undo. */
+    fun thicken(to: Double) {
+        if (to == plan.wallThickness) return
+        if (revision != thickened) remember()
+        plan.wallThickness = to
+        unsaved = true
+        revision += 1
+        thickened = revision
+    }
+
+    /** What sizes are shown in. It's kept with the plan, but isn't something to undo. */
+    fun measure(unit: PlanUnit) {
+        if (unit == plan.unit) return
+        plan.unit = unit
+        revision += 1
+        if (!plan.empty) unsaved = true
+    }
+
+    /** Which plan in the account this is: saving goes over it. No [id] until it's been saved. */
+    class Kept(var id: String?, var name: String)
+    var kept = Kept(null, "")
 
     // ── The view ────────────────────────────────────────────────────────────
 
@@ -75,8 +98,9 @@ internal class PlanEditor {
     /** All of the plan, or 50 feet of an empty one. */
     fun fit() {
         if (viewWidth <= 0) { shown = false; return }
-        val box = if (plan.corners.isEmpty() && plan.pictures.isEmpty()) null else Box.around(
-            plan.corners + plan.furniture.flatMap { listOf(Pt(it.x, it.y), Pt(it.x + it.width, it.y + it.height)) } + plan.pictures.flatMap { listOf(Pt(it.x, it.y), Pt(it.x + it.width, it.y + it.height)) },
+        val box = Box.around(
+            plan.walls.flatMap { it.path() } + plan.free.flatMap { listOf(it.start, it.end) } + plan.labels.map { Pt(it.x, it.y) } +
+                plan.furniture.flatMap { listOf(Pt(it.x, it.y), Pt(it.x + it.width, it.y + it.height)) } + plan.pictures.flatMap { listOf(Pt(it.x, it.y), Pt(it.x + it.width, it.y + it.height)) },
         )
         if (box == null) { panX = 0.0; panY = 0.0; return look(min(viewWidth, viewHeight) / (50 * SCALE)) }
         val w = max(box.width, SCALE)
@@ -88,7 +112,7 @@ internal class PlanEditor {
 
     private fun look(to: Double) {
         zoom = to
-        snap.finger = min(FINGER / zoom, FURTHEST)
+        snap.zoom = zoom
     }
 
     /** What's under [x], [y] stays there. */
@@ -103,14 +127,16 @@ internal class PlanEditor {
 
     // ── Undo ────────────────────────────────────────────────────────────────
 
-    private val before = ArrayDeque<JsonObject>()
-    private val after = ArrayDeque<JsonObject>()
+    /** Undoing a Clear or an import goes back to saving over the plan it was. */
+    private class Step(val state: JsonObject, val kept: Kept)
+    private val before = ArrayDeque<Step>()
+    private val after = ArrayDeque<Step>()
     val canUndo get() = before.isNotEmpty()
     val canRedo get() = after.isNotEmpty()
 
     /** How it was before a change that's about to be made. */
     private fun remember(state: JsonObject = plan.save()) {
-        before.addLast(state)
+        before.addLast(Step(state, kept))
         if (before.size > 50) before.removeFirst()
         after.clear()
         unsaved = true
@@ -120,26 +146,29 @@ internal class PlanEditor {
     fun undo() = step(before, after)
     fun redo() = step(after, before)
 
-    private fun step(from: ArrayDeque<JsonObject>, to: ArrayDeque<JsonObject>) {
+    private fun step(from: ArrayDeque<Step>, to: ArrayDeque<Step>) {
         stopDrawing()
-        val state = from.removeLastOrNull() ?: return
-        to.addLast(plan.save())
-        put(state)
+        val step = from.removeLastOrNull() ?: return
+        to.addLast(Step(plan.save(), kept))
+        put(step.state)
+        kept = step.kept
         unsaved = true
     }
 
     private fun put(state: JsonObject) {
         val ids = picked.map { it.id }.toSet()
+        val unit = plan.unit
         plan.restore(state)
+        plan.unit = unit
         picked = everything().filter { it.id in ids }
         revision += 1
     }
 
-    /** Another plan, or none: there's nothing to undo in it. */
-    fun open(state: JsonObject?): Boolean {
-        val fresh = state ?: EMPTY
+    /** Another plan, or none: there's nothing to undo in it. One that doesn't say has usual walls. */
+    fun open(state: JsonObject?, kept: Kept = Kept(null, "")): Boolean {
         stopDrawing()
-        if (!plan.restore(fresh)) return false
+        if (!plan.restore(JsonObject(mapOf("wallThickness" to Plan.num(USUAL_WALL)) + (state ?: EMPTY)))) return false
+        this.kept = kept
         picked = emptyList()
         before.clear()
         after.clear()
@@ -247,7 +276,6 @@ internal class PlanEditor {
     val drawing get() = wallStart != null || openingStart != null || curveStart != null
 
     fun stopDrawing() {
-        (wallStart as? Corner)?.let { if (it.walls.isEmpty()) plan.corners -= it }
         wallStart = null
         openingStart = null
         curveStart = null
@@ -274,10 +302,10 @@ internal class PlanEditor {
             PlanTool.SELECT -> grab(p)
             PlanTool.WALL -> {
                 val began = wallStart == null
-                if (began) { val state = plan.save(); val walls = plan.walls.size; wallStart = wallEnd(p, commit = true); if (plan.walls.size > walls) remember(state) } else aimWall(p)
+                if (began) { wallStart = wallEnd(p).let { (at, corner) -> corner ?: at }; snap.held = null } else aimWall(p)
                 Doing.Placing(began)
             }
-            PlanTool.ROOM, PlanTool.STAIRS -> Doing.Rectangle(p, p)
+            PlanTool.ROOM, PlanTool.STAIRS -> snap.rectangle(p, null).let { Doing.Rectangle(it, it) }
             PlanTool.DOOR, PlanTool.WINDOW, PlanTool.GARAGE -> {
                 val began = openingStart == null
                 if (began) openingStart = snap.opening(p).let { on -> End(on?.let { Pt(it.second.x, it.second.y) } ?: snap.freeOpening(p), on) } else aimOpening(p)
@@ -346,12 +374,10 @@ internal class PlanEditor {
                 turn(by, d.about)
             }
             is Doing.Placing -> if (tool == PlanTool.WALL) aimWall(p) else aimOpening(p)
-            is Doing.Rectangle -> d.to = rectangle(d.from, p)
+            is Doing.Rectangle -> d.to = snap.rectangle(p, d.from)
             Doing.Tapping, null -> Unit
         }
     }
-
-    private fun rectangle(from: Pt, p: Pt) = if (snap.on) snap.align(p, from) else p
 
     private fun drag(d: Doing.Moving, p: Pt) {
         val one = only
@@ -445,11 +471,11 @@ internal class PlanEditor {
                 is Doing.Cornering -> if (moved) { plan.settle(d.corner); revision += 1 } else picked = listOfNotNull(under(p))
                 is Doing.Moving -> if (!moved) picked = listOfNotNull(beneath)
                 is Doing.Placing -> if (tool == PlanTool.WALL) placeWall(p, d.began) else placeOpening(p, d.began)
-                is Doing.Rectangle -> rectangle(d.from, p).let { to ->
+                is Doing.Rectangle -> snap.rectangle(p, d.from).let { to ->
                     val state = plan.save()
-                    if (tool == PlanTool.STAIRS) plan.addStairs(d.from, to)?.let { remember(state); use(PlanTool.SELECT); picked = listOf(Pick.OfItem(it)) } else if (plan.addRoom(d.from, to, snap.reach)) remember(state)
+                    if (tool == PlanTool.STAIRS) plan.addStairs(d.from, to)?.let { remember(state); use(PlanTool.SELECT); picked = listOf(Pick.OfItem(it)) } else if (plan.addRoom(d.from, to)) remember(state)
                 }
-                Doing.Tapping -> return if (tool == PlanTool.CURVE) { curve(p); null } else Wants.LabelAt(if (snap.on) snap.grid(p, SCALE) else p)
+                Doing.Tapping -> return if (tool == PlanTool.CURVE) { curve(p); null } else Wants.LabelAt(snap.grid(p))
                 is Doing.Scaling, is Doing.TurningItem, is Doing.TurningAll, null -> Unit
             }
         } finally {
@@ -467,7 +493,7 @@ internal class PlanEditor {
         was?.let { state -> before.removeLastOrNull(); put(state) }
         was = null
         if (d is Doing.Placing) {
-            if (d.began) { if (tool == PlanTool.WALL) (wallStart as? Corner)?.let { if (it.walls.isEmpty()) plan.corners -= it }; wallStart = null; openingStart = null }
+            if (d.began) { wallStart = null; openingStart = null }
             end = null
         }
         held = null
@@ -493,37 +519,28 @@ internal class PlanEditor {
 
     // ── Drawing ─────────────────────────────────────────────────────────────
 
-    /** Where a wall's end goes. With [commit], on a wall it cuts that wall there. */
-    private fun wallEnd(p: Pt, commit: Boolean): At {
+    /** Where a wall's end goes, and the corner that's there if there is one. What's shown and what's drawn both come from here. */
+    private fun wallEnd(p: Pt): Pair<Pt, Corner?> {
         val from = wallStart
-        if (!snap.on) return p
-        snap.corner(p)?.let { return it }
-        snap.wall(p, from as? Corner)?.let { (wall, at) -> return if (commit) plan.split(wall, at) else Pt(at.x, at.y) }
-        snap.onPicture(p)?.let { return it }
-        return if (from == null) p else snap.line(from, p)
+        snap.guides = emptyList()
+        held = if (snap.on) snap.magnet(p, from) else null
+        held?.let { return Pt(it.x, it.y) to it.corner }
+        return (if (!snap.on) p else if (from == null) snap.grid(p) else snap.line(from, p)) to null
     }
 
-    private fun aimWall(p: Pt) {
-        val from = wallStart ?: return
-        held = if (snap.on) snap.magnet(p, from as? Corner) else null
-        end = held?.let { snap.guides = emptyList(); Pt(it.x, it.y) } ?: if (snap.on) snap.line(from, p) else p
-    }
+    private fun aimWall(p: Pt) { end = wallEnd(p).first }
 
     private fun placeWall(p: Pt, began: Boolean) {
         end = null
         if (began && !moved) return
         val from = wallStart ?: return
-        // Exactly where it was shown, if it was being held there.
-        val at = held ?: wallEnd(p, commit = false)
+        val (at, corner) = wallEnd(p)
         if (distance(at, from) < 1) return
         // One step back takes the wall and its corners together.
-        val state = plan.save()
-        val on = held?.let { h -> h.corner ?: h.wall?.let { plan.split(it, h) } ?: Pt(h.x, h.y) } ?: wallEnd(p, commit = true)
-        val start = from as? Corner ?: plan.addCorner(from)
-        val to = on as? Corner ?: plan.addCorner(on)
-        remember(state)
-        plan.addWall(start, to)
-        wallStart = to
+        remember()
+        plan.join(listOf(plan.addWall(from as? Corner ?: plan.addCorner(from), corner ?: plan.addCorner(at))))
+        // The next one starts here, at the corner already in this spot if there was one.
+        wallStart = plan.corners.find { distance(it, at) <= TOUCH }
     }
 
     private fun openingEnd(p: Pt): End {
@@ -583,6 +600,7 @@ internal class PlanEditor {
         plan.labels = plan.labels.filter { it.id !in ids }
         plan.free = plan.free.filter { it.id !in ids }
         plan.pictures = plan.pictures.filter { it.id !in ids }
+        plan.dropLostNames()
         picked = emptyList()
     }
 
@@ -650,7 +668,7 @@ internal class PlanEditor {
         if (item != null) item.rotation = turned(item.rotation + degrees) else turn(degrees, box.middle)
     }
 
-    /** In feet (or metres); null leaves it. */
+    /** In feet; null leaves it. */
     fun resize(width: Double?, depth: Double?, rotation: Double?) {
         fun Double?.ok() = this != null && isFinite() && this > 0
         when (val p = only) {
@@ -721,7 +739,7 @@ internal class PlanEditor {
 
     fun nameRoom(room: Room, name: String) {
         remember()
-        plan.roomNames = if (name.isBlank()) plan.roomNames - room.key else plan.roomNames + (room.key to name.trim())
+        plan.nameRoom(room, name)
     }
 
     fun addPicture(dataUrl: String, width: Int, height: Int, rest: Map<String, JsonElement>) {
@@ -743,6 +761,14 @@ internal class PlanEditor {
 
     /** One step to undo, whatever [how] does. */
     fun change(how: (Plan) -> Unit) { remember(); how(plan); revision += 1 }
+
+    /** All of it at once, with one step to undo. What's saved next is a new plan, not a new version of this one. */
+    fun replace(state: JsonObject = EMPTY) {
+        stopDrawing()
+        change { it.restore(state) }
+        picked = emptyList()
+        kept = Kept(null, kept.name)
+    }
 
     // ── For drawing ─────────────────────────────────────────────────────────
 
@@ -772,6 +798,6 @@ internal class PlanEditor {
         /** Two feet: reach doesn't grow past this, however far out it's zoomed. */
         const val FURTHEST = 100.0
         const val LARGEST = 200 * SCALE
-        val EMPTY = Plan().save()
+        val EMPTY = JsonObject(mapOf("corners" to JsonArray(emptyList()), "walls" to JsonArray(emptyList())))
     }
 }

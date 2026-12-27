@@ -40,16 +40,21 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         for (o in plan.free) free(o, o.id in picked)
         for (f in furniture) item(f)
         if (finished) {
-            for (r in rooms) words(r, 14.0, 10.0)
+            for (r in rooms) words(r, 24.0)
             for (l in plan.labels) text(l.text, l.x, l.y - 5, 14.0, MUTED)
-            if (dimensions) for (w in plan.walls) dimension(w, 33.0, 20.0, 0.0)
+            if (dimensions) for (w in plan.walls) dimension(w, 33.0, 24 + (w.thickness ?: usualWall) / 2, 0.0)
         }
     }.shapes
 
-    private fun Sketch.words(r: Room, size: Double, up: Double) {
+    /** Its name and area, no larger than fits. */
+    private fun Sketch.words(r: Room, wanted: Double) {
         val name = plan.roomNames[r.key]
-        if (name != null) text(name, r.middle.x, r.middle.y - up, size, Tokens.textSecondary, bold = true)
-        text(Measure.area(r.area, unit), r.middle.x, if (name != null) r.middle.y + up * 1.1 else r.middle.y, size, Tokens.textTertiary)
+        val area = Measure.area(r.area, unit)
+        val box = Box.around(r.points)!!
+        val size = minOf(wanted, box.width * 0.9 / (max(name.orEmpty().length, area.length) * 0.6), box.height * 0.35)
+        val apart = if (name == null) 0.0 else size * 0.625
+        if (name != null) text(name, r.middle.x, r.middle.y - apart, size, Tokens.textSecondary, bold = true)
+        text(area, r.middle.x, r.middle.y + apart, size, Tokens.textTertiary)
     }
 
     private fun Sketch.dimension(w: Wall, size: Double, off: Double, shortest: Double) {
@@ -76,7 +81,7 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
             when (o.type) {
                 "door" -> {
                     rect(-half, -thick / 2 - 1, o.width, thick + 2, WHITE, if (picked) PICKED else Tokens.textSecondary, if (picked) 3.0 else 2.0)
-                    swing(o.width * 0.9, half, o.swingRight, o.swingInvert, 2.0)
+                    swing(o.width, half, o.swingRight, o.swingInvert, 2.0)
                 }
                 "garage" -> garage(half, thick, if (picked) PICKED else INK, if (picked) 3.0 else 1.0, MUTED, 0.6)
                 else -> window(half, thick, picked)
@@ -90,7 +95,7 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
             when (o.type) {
                 "door" -> {
                     line(-length / 2, 0.0, length / 2, 0.0, if (picked) PICKED else DOOR, usualWall, round = true)
-                    swing(length * 0.9, length / 2, o.swingRight, o.swingInvert, 3.0)
+                    swing(length, length / 2, o.swingRight, o.swingInvert, 3.0)
                 }
                 "garage" -> garage(length / 2, usualWall, if (picked) PICKED else GARAGE, if (picked) 3.0 else 1.5, GARAGE, 0.8)
                 else -> window(length / 2, usualWall, picked)
@@ -98,7 +103,7 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         }
     }
 
-    /** The door, open, and the quarter circle it swings through. */
+    /** The door, open, and the quarter circle it swings through to the other side of the doorway. */
     private fun Sketch.swing(r: Double, half: Double, right: Boolean, invert: Boolean, width: Double) = at(0.0, 0.0, sy = if (invert) -1.0 else 1.0) {
         val hinge = if (right) half else -half
         path(Sketch.arc(hinge, 0.0, r, -PI / 2, if (right) -PI / 2 else PI / 2), stroke = DOOR, width = 1.0, dash = listOf(4.0, 2.0))
@@ -155,7 +160,7 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         val px = 1 / e.zoom
         for (r in rooms) {
             val box = Box.around(r.points)!!
-            if (min(box.width, box.height) * e.zoom > 44) words(r, max(12 * px, min(14.0, 18 * px)), max(8 * px, 10.0.coerceAtMost(12 * px)))
+            if (min(box.width, box.height) * e.zoom > 44) words(r, max(12 * px, min(14.0, 18 * px)))
         }
         for (l in plan.labels) text(l.text, l.x, l.y - 5, max(12 * px, min(14.0, 18 * px)), if (e.isPicked(l.id)) PICKED else Tokens.textSecondary, behind = HALO)
         if (dimensions) for (w in plan.walls) dimension(w, 11 * px, 14 * px + (w.thickness ?: usualWall) / 2, 40 * px)
@@ -233,19 +238,21 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
             return 0xFF000000 or (part(0) shl 16) or (part(8) shl 8) or part(4)
         }
 
-        /** Squares of a foot, and of five; smaller ones close up. */
+        /** Squares of what things snap to, of a foot or a metre, and of five; smaller ones close up. */
         fun grid(e: PlanEditor): List<PlanShape> {
             val from = e.toPlan(0.0, 0.0)
             val to = e.toPlan(e.viewWidth, e.viewHeight)
-            fun lines(every: Double, except: Double?, color: Long): PlanPath? {
+            fun lines(every: Double, /** Not those the next size up draws. */ except: Int?, color: Long): PlanPath? {
                 if (every * e.zoom < 7) return null
                 val steps = mutableListOf<Double>()
-                fun each(a: Double, b: Double, line: (Double) -> Unit) { for (i in ceil(a / every).toLong()..floor(b / every).toLong()) if (except == null || (i * every) % except != 0.0) line(i * every) }
+                fun each(a: Double, b: Double, line: (Double) -> Unit) { for (i in ceil(a / every).toLong()..floor(b / every).toLong()) if (except == null || i % except != 0L) line(i * every) }
                 each(from.x, to.x) { steps += listOf(0.0, it, from.y, 1.0, it, to.y) }
                 each(from.y, to.y) { steps += listOf(0.0, from.x, it, 1.0, to.x, it) }
                 return if (steps.isEmpty()) null else PlanPath(steps.toDoubleArray(), null, color, 1 / e.zoom, emptyList(), false)
             }
-            return listOfNotNull(lines(10.0, 50.0, 0xFFF0F0F0), lines(50.0, 250.0, 0xFFE6E6E6), lines(250.0, null, 0xFFD0D0D0))
+            val step = Measure.gridStep(e.plan.unit)
+            val one = Measure.toFeet(1.0, e.plan.unit) * SCALE
+            return listOfNotNull(lines(step, jsRound(one / step).toInt(), 0xFFF0F0F0), lines(one, 5, 0xFFE6E6E6), lines(one * 5, null, 0xFFD0D0D0))
         }
     }
 }

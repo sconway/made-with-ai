@@ -13,8 +13,7 @@ import kotlin.math.tan
  * The room as plain blocks, seen from where the camera stands: what the image
  * model turns into a photo. The web app draws it with three.js
  * (renderGuide in src/room3d/scene.js); here the phone's own processor does,
- * with the same sizes, colors and lights. One difference: furniture at an
- * angle is turned as the plan shows it, where the web turns it the other way.
+ * with the same sizes, colors and lights.
  */
 internal class RoomGuide(private val floor: Floor, private val room: Floor.Space, private val view: RoomView, private val width: Int = WIDTH, private val height: Int = HEIGHT) {
     /** Across the plan, down the plan, and up from the floor. */

@@ -10,7 +10,7 @@ that both share. They talk to the server in `../decorai`; nothing here changes i
 | `ios/` | The iOS app (iOS 18 and up) |
 | `tools/` | Copies styles and their photos, tokens, sample rooms and test cases from the web app |
 
-So far: accounts; redesigning a room from a photo or a sample room (pick a style or match the look of another photo, colors and items, generate, compare versions, type changes); a "Room changed" note when a new version moved a wall, window or door, with another try that puts it back; saving designs and rooms to the account, looking at a saved design's details, and opening them from the library; saving a picture to the phone, and sharing it as a before-and-after or a public link; Quick Edit, a typed change to the photo as it is; tapping or brushing one thing in a picture to remove, change or paint it; dragging and rotating the furniture (Rearrange); seeing a version in another light; upscaling a version to HD; Shop this look, with each piece in the picture numbered to shop for, swap, remove or keep; the design sheet, a PDF made on the phone; and a feng shui report on the photo or a version, whose suggestions can be applied one at a time or all at once; and floor plans: walls, rooms, doors, windows, stairs, furniture and labels drawn by hand or over a picture, with sizes, feng shui, saving to the account, PNG, SVG and layout files, and a photo-like render of any room; reading a plan from a DXF or PDF file, on the phone, with a look through what was found before it's used; and woodworking: boards from a lumber list put together in 3D, moved, turned, lined up and copied, with a cut list, what to buy and how to cut it, CSV and PNG files, and projects saved to the account.
+So far: accounts, and deleting one; redesigning a room from a photo or a sample room (pick a style or match the look of another photo, colors and items, generate, compare versions, type changes); a "Room changed" note when a new version moved a wall, window or door, with another try that puts it back; saving designs and rooms to the account, looking at a saved design's details, and opening them from the library; saving a picture to the phone, and sharing it as a before-and-after or a public link; Quick Edit, a typed change to the photo as it is; tapping or brushing one thing in a picture to remove, change or paint it; dragging and rotating the furniture (Rearrange); seeing a version in another light; upscaling a version to HD; Shop this look, with each piece in the picture numbered to shop for, swap, remove or keep; the design sheet, a PDF made on the phone; and a feng shui report on the photo or a version, whose suggestions can be applied one at a time or all at once; and floor plans: walls, rooms, doors, windows, stairs, furniture and labels drawn by hand or over a picture, with sizes, feng shui, saving to the account, PNG, SVG and layout files, and a photo-like render of any room; reading a plan from a DXF or PDF file, on the phone, with a look through what was found before it's used; and woodworking: boards from a lumber list put together in 3D, moved, turned, lined up and copied, with a cut list, what to buy and how to cut it, CSV and PNG files, and projects saved to the account; and buying token packs and the monthly plan through the App Store and Google Play.
 
 ## Running
 
@@ -52,6 +52,48 @@ phone's graphics chip (OpenGL on Android, Metal on iOS); `WoodScene` in the core
 ```bash
 ./gradlew :core:jvmTest :core:iosSimulatorArm64Test :android:lintDebug
 ```
+
+The App Store tests buy from Apple's practice store, set up in `ios/Tests/Practice.storekit`:
+
+```bash
+xcodebuild test -project ios/DecorAIt.xcodeproj -scheme DecorAIt -destination 'platform=iOS Simulator,name=iPhone 18 Pro'
+```
+
+## Buying
+
+**Nothing is for sale until the server says it can record it.** Until then the apps show no prices, and running out says so as it did
+before. Turning it on is in `../decorai/README.md`, "Selling in the apps".
+
+| Product | Kind | App Store Connect and Play Console id |
+| --- | --- | --- |
+| 10, 20 and 50 tokens | Consumable / one-time | `app.decorait.tokens.10`, `.20`, `.50` |
+| Monthly plan | Auto-renewing, one month | `app.decorait.plan.monthly` |
+
+Prices come from the stores.
+
+**What the apps expect of the server**
+
+1. `GET /api/config` adds `"storePurchases": ["apple", "google"]`: the stores whose purchases it can record.
+2. `POST /api/purchases`, signed in, with `{ "store": "apple" | "google", "product": "<id>", "receipt": "…" }`. The receipt is Apple's
+   signed transaction, or Google's purchase token. The server must check it with the store, and that it was bought by this account
+   (Apple's `appAccountToken`, Google's obfuscated account id: both are the account's Supabase user id).
+   The same receipt will be sent more than once and must count once.
+
+   | Answer | What the app does |
+   | --- | --- |
+   | 2xx | It's recorded: finishes the purchase with the store |
+   | 409 `OTHER_ACCOUNT`, 409 `NOT_PAID`, 422 `INVALID_PURCHASE` | Says why |
+   | Anything else | Keeps the purchase, and tries again each time the app opens |
+
+3. `/webhook/apple` and `/webhook/google` hear from the stores about renewals, cancellations and refunds.
+
+Deleting an account can't cancel a plan bought in a store: only the person can. The apps say so before and after, with a link to the store.
+
+Google refunds a purchase that isn't finished within three days, so the server should be able to answer before then.
+
+**Trying it.** Xcode runs the app with the practice store. On Android, `-Pdecorait.practiceStore=true` gives a debug build one of its own;
+release builds don't contain it. Real Google Play purchases need the app in the Play Console, with a license tester signed in on the phone.
+Neither practice store's receipts would pass a real server's check.
 
 ## Keeping up with the web app
 

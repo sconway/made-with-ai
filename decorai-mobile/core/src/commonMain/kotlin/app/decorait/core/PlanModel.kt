@@ -25,10 +25,11 @@ import app.decorait.core.plan.Room
 import app.decorait.core.plan.RefImage
 import app.decorait.core.plan.SCALE
 import app.decorait.core.plan.Snaps
+import app.decorait.core.plan.USUAL_WALL
 import app.decorait.core.plan.around
 import app.decorait.core.plan.bounds
 import app.decorait.core.plan.distance
-import app.decorait.core.plan.enclosed
+import app.decorait.core.plan.followRooms
 import app.decorait.core.plan.inside
 import app.decorait.core.plan.read.Drawing
 import app.decorait.core.plan.read.Dxf
@@ -36,7 +37,6 @@ import app.decorait.core.plan.read.Pdf
 import app.decorait.core.plan.read.Reading
 import app.decorait.core.plan.read.Underlay
 import app.decorait.core.plan.read.UnreadablePlan
-import app.decorait.core.plan.read.plain
 import app.decorait.core.plan.rooms
 import app.decorait.core.plan.svg
 import app.decorait.core.store.JsonFile
@@ -130,9 +130,12 @@ data class PlanState(
     val room: String? = null,
     val grid: Boolean = true,
     val snaps: Boolean = true,
-    val snapReach: Int = 20,
+    /** In points on the screen, within [SNAP_REACH]. */
+    val snapReach: Int = 14,
     val dimensions: Boolean = true,
-    val wall: Int = 8,
+    /** In half inches, within [WALLS]. */
+    val wall: Int = 9,
+    val wallLabel: String = "",
     val unit: PlanUnit = PlanUnit.FEET,
 
     // ── What to draw: [back], then [base], then [over], all moved by [panX], [panY] and scaled by [zoom] ──
@@ -160,6 +163,12 @@ data class PlanState(
     val listTitle get() = if (!signedIn) "Sign in to draw floor plans" else if (failed) "Your floor plans didn’t load" else "No saved layouts yet"
     val listText get() = if (!signedIn) "Draw rooms, place furniture and see them in 3D. Your plans are kept on your account." else if (failed) "Check your connection and try again." else "Draw one here, and use Save to keep it on your account."
     fun locked(tool: PlanTool) = !full && tool != PlanTool.WALL && tool != PlanTool.SELECT
+
+    companion object {
+        val SNAP_REACH = 4..24
+        /** 3 to 12 inches. */
+        val WALLS = 6..24
+    }
 }
 
 /** Drawing floor plans, and keeping them. Drawn by both apps. */
@@ -167,6 +176,8 @@ class PlanModel internal constructor(
     private val scope: CoroutineScope,
     private val worker: CoroutineDispatcher,
     private val account: StateFlow<AccountState>,
+    /** Offer the plan. false: it isn't on sale here. */
+    private val offerPlan: () -> Boolean,
     private val api: Api,
     private val images: ImageTools,
     private val words: Words,
@@ -179,7 +190,7 @@ class PlanModel internal constructor(
     private val editor = PlanEditor()
     private var drawer = PlanDrawer(editor.plan, editor.usualWall, PlanUnit.FEET)
     private var drawn: Any? = null
-    private var id: String? = null
+    private val id get() = editor.kept.id
     private var tapped: Room? = null
     private var began = false
     private var listing: Job? = null
@@ -252,7 +263,7 @@ class PlanModel internal constructor(
         scope.launch {
             try {
                 try { api.deletePlan(planId) } catch (e: ApiException) { if (e.status != 404) throw e }
-                if (id == planId) { id = null; editor.unsaved = !editor.plan.empty; show(); store() }
+                if (id == planId) { editor.kept.id = null; editor.unsaved = !editor.plan.empty; show(); store() }
                 _state.update { s -> s.copy(saved = s.saved?.filter { it.id != planId }, said = "Layout deleted.") }
             } catch (_: ApiException) {
                 say("Couldn’t delete that layout. Try again in a moment.")
@@ -274,11 +285,10 @@ class PlanModel internal constructor(
     }
 
     private fun put(state: JsonObject?, planId: String?, name: String): Boolean {
-        if (!editor.open(state)) return false
-        id = planId
+        if (!editor.open(state, PlanEditor.Kept(planId, name))) return false
         tapped = null
         editor.use(if (editor.plan.empty) PlanTool.WALL else PlanTool.SELECT)
-        _state.update { it.copy(name = name, feng = null) }
+        _state.update { it.copy(feng = null) }
         show()
         store()
         return true
@@ -292,9 +302,11 @@ class PlanModel internal constructor(
     }
 
     private fun saveAs(name: String): Unit = work("Saving…", {
-        val same = api.planNamed(name)
-        if (same != null && same != id) ask(PlanAsk("Overwrite layout", "A layout named “$name” already exists. Overwrite it? The current saved version will be replaced.", "Overwrite", destructive = true) { work("Saving…", { write(same, name) }) { notSaved(name) } })
-        else write(same, name)
+        val plan = editor.kept
+        // A new plan, or a new name: it may be taken.
+        val taken = if (plan.id == null || plan.name != name) api.planNamed(name)?.takeIf { it != plan.id } else null
+        if (taken != null) ask(PlanAsk("Overwrite layout", "Another layout named “$name” already exists. Overwrite it? The current saved version will be replaced.", "Overwrite", destructive = true) { work("Saving…", { write(taken, name) }) { notSaved(name) } })
+        else write(plan.id, name)
     }) { notSaved(name) }
 
     private fun notSaved(name: String): Unit = ask(PlanAsk("Couldn’t save your layout", "Check your connection. It’s still here on this phone.", "Try again") { saveAs(name) })
@@ -302,11 +314,17 @@ class PlanModel internal constructor(
     private suspend fun write(over: String?, name: String) {
         val state = editor.plan.save()
         val at = editor.revision
-        val saved = api.savePlan(over, name, state, picture(state, false, PREVIEW, 75))
-        id = saved
+        val plan = editor.kept
+        val preview = picture(state, false, PREVIEW, 75)
+        plan.id = try { api.savePlan(over, name, state, preview) } catch (e: ApiException) {
+            // Deleted since it was opened, on another device say: it's saved as a new one.
+            if (over == null || e.status != 404) throw e
+            api.savePlan(null, name, state, preview)
+        }
+        plan.name = name
         // Changes made while it was sent are still to be saved.
         if (editor.revision == at) editor.unsaved = false
-        _state.update { it.copy(name = name, said = "Layout saved.") }
+        _state.update { it.copy(said = "Layout saved.") }
         show()
         store()
     }
@@ -315,18 +333,16 @@ class PlanModel internal constructor(
     private fun store() {
         keeping?.cancel()
         val user = account.value.email ?: return
-        val now = StoredPlan(user, id, _state.value.name, editor.unsaved, editor.plan.save())
+        val now = StoredPlan(user, id, editor.kept.name, editor.unsaved, editor.plan.save())
         val empty = editor.plan.empty && id == null
         keeping = scope.launch { delay(SETTLE); withContext(worker) { if (empty) draft.delete() else draft.write(now) } }
     }
 
     private suspend fun reopen(user: String) {
         val last = withContext(worker) { draft.read() }?.takeIf { it.user == user } ?: return
-        if (!editor.plan.empty || !editor.open(last.state)) return
-        id = last.id
+        if (!editor.plan.empty || !editor.open(last.state, PlanEditor.Kept(last.id, last.name))) return
         editor.unsaved = last.unsaved
         editor.use(PlanTool.SELECT)
-        _state.update { it.copy(name = last.name) }
         show()
     }
 
@@ -374,13 +390,14 @@ class PlanModel internal constructor(
     fun showGrid(on: Boolean) { _state.update { it.copy(grid = on) }; show() }
     fun showDimensions(on: Boolean) { _state.update { it.copy(dimensions = on) }; show() }
     fun snap(on: Boolean) { editor.snap.on = on; show() }
-    /** From 8 to 50. */
-    fun snapReach(units: Int) { editor.snap.threshold = units.coerceIn(8, 50).toDouble(); show() }
-    /** From 4 to 16. */
-    fun wallThickness(units: Int) { editor.usualWall = units.coerceIn(4, 16).toDouble(); show() }
-    fun measure(unit: PlanUnit) { _state.update { it.copy(unit = unit) }; show() }
+    fun snapReach(points: Int) { editor.snap.threshold = points.coerceIn(PlanState.SNAP_REACH).toDouble(); show() }
+    fun wallThickness(halfInches: Int) = edit { thicken(halfInches.coerceIn(PlanState.WALLS) * SCALE / 24) }
+    fun measure(unit: PlanUnit) = edit { measure(unit) }
 
-    fun clearAll() = ask(PlanAsk("Clear floor plan", "Clear the entire floor plan?", "Clear", destructive = true) { put(null, null, "") })
+    fun clearAll() = ask(PlanAsk("Clear floor plan", "Clear the entire floor plan? You can undo this.", "Clear", destructive = true) {
+        _state.update { it.copy(feng = null) }
+        edit { replace(); use(PlanTool.WALL) }
+    })
 
     // ── What's picked ───────────────────────────────────────────────────────
 
@@ -401,8 +418,9 @@ class PlanModel internal constructor(
     fun resize(width: String?, depth: String?, rotation: String?) {
         val now = _state.value.picked ?: return
         fun new(typed: String?, was: String?) = typed?.takeIf { it.trim() != was }?.trim()?.replace(',', '.')?.toDoubleOrNull()
-        val w = new(width, now.width)?.takeIf { it > 0 }
-        val d = new(depth, now.depth)?.takeIf { it > 0 }
+        val unit = _state.value.unit
+        val w = new(width, now.width)?.takeIf { it > 0 }?.let { Measure.toFeet(it, unit) }
+        val d = new(depth, now.depth)?.takeIf { it > 0 }?.let { Measure.toFeet(it, unit) }
         val r = new(rotation, now.rotation)
         if (w != null || d != null || r != null) edit { resize(w, d, r) } else show()
     }
@@ -517,6 +535,8 @@ class PlanModel internal constructor(
         val l = built.layout
         val plan = Plan().apply {
             corners = l.corners; walls = l.walls; furniture = l.furniture
+            unit = editor.plan.unit
+            wallThickness = if (replaces) editor.plan.wallThickness else USUAL_WALL
             pictures = listOfNotNull(built.under?.let { u -> RefImage(Plan.newId("ref-image-import"), u.dataUrl, u.x, u.y, u.width, u.height, 1.0, rest = mapOf("originalWidth" to JsonPrimitive(u.width), "originalHeight" to JsonPrimitive(u.height), "name" to JsonPrimitive("Original drawing (${from.file})"))) })
         }
         // A name within a room is that room's.
@@ -526,12 +546,12 @@ class PlanModel internal constructor(
         plan.roomNames = names
         val state = plan.save()
         tapped = null
-        if (replaces) { editor.use(PlanTool.SELECT); editor.change { it.restore(state) } } else { put(state, null, ""); editor.unsaved = true }
+        if (replaces) { editor.use(PlanTool.SELECT); editor.replace(state) } else { put(state, null, ""); editor.unsaved = true }
         editor.fit()
         changed()
         fun some(n: Int, what: String) = if (n > 0) "$n $what" else null
         val parts = listOfNotNull("${l.walls.size} walls", some(l.report.doors, "doors"), some(l.report.windows, "windows"), some(names.size, "named rooms"), some(l.report.furniture, "furniture"))
-        val size = if (l.report.width > 0) " · ${plain(l.report.width)} × ${plain(l.report.height)} ft" else ""
+        val size = if (l.report.width > 0) " · ${Measure.length(l.report.width, plan.unit)} × ${Measure.length(l.report.height, plan.unit)}" else ""
         _state.update { it.copy(editing = true, said = ("Imported ${parts.joinToString()}$size. The original drawing is kept underneath. " + (from.warnings + l.report.warnings).distinct().joinToString(" ")).trim()) }
     }
 
@@ -577,7 +597,7 @@ class PlanModel internal constructor(
         if (!unlocked("Feng shui")) return
         val plan = editor.plan
         when {
-            plan.enclosed() > 1 -> return say("Feng shui analysis only supports single-room layouts. Your plan has multiple enclosed rooms.")
+            drawer.rooms.size > 1 -> return say("Feng shui analysis only supports single-room layouts. Your plan has multiple enclosed rooms.")
             plan.furniture.isEmpty() && plan.walls.isEmpty() -> return say("Draw walls and add furniture in the layout editor before running feng shui analysis.")
             plan.furniture.isEmpty() -> return say("Add furniture to your floor plan first. Feng shui analysis rearranges furniture — it won’t modify walls, doors, or windows.")
         }
@@ -630,7 +650,7 @@ class PlanModel internal constructor(
 
     private fun ask(ask: PlanAsk) = _state.update { it.copy(ask = ask) }
     private fun say(words: String) = _state.update { it.copy(said = words) }
-    private fun locked(what: String) = say("$what It comes with a DecorAIt subscription.")
+    private fun locked(what: String) { if (!offerPlan()) say("$what It comes with a DecorAIt subscription.") }
     private fun unlocked(what: String): Boolean { if (!_state.value.full) locked("$what is part of full access."); return _state.value.full }
 
     private fun work(saying: String, block: suspend () -> Unit, failed: ((ApiException) -> Unit)? = null) {
@@ -653,10 +673,11 @@ class PlanModel internal constructor(
         val s = _state.value
         val e = editor
         val plan = e.plan
-        val now = listOf(e.revision, e.picked.map { it.id }, s.unit, e.usualWall)
+        val now = listOf(e.revision, e.picked.map { it.id })
         val base = if (now == drawn) s.base else {
-            drawer = PlanDrawer(plan, e.usualWall, s.unit, plan.pictures.mapNotNull { p -> lines.getOrPut(p.id) { Underlay.read(p.dataUrl) }?.let { p.id to it } }.toMap()).apply { files = plan.pictures.mapNotNull { p -> file(p.id, p.dataUrl)?.let { p.id to it } }.toMap() }
+            drawer = PlanDrawer(plan, e.usualWall, plan.unit, plan.pictures.mapNotNull { p -> lines.getOrPut(p.id) { Underlay.read(p.dataUrl) }?.let { p.id to it } }.toMap()).apply { files = plan.pictures.mapNotNull { p -> file(p.id, p.dataUrl)?.let { p.id to it } }.toMap() }
             drawn = now
+            plan.followRooms(drawer.rooms)
             drawer.plan(picked = e.picked.map { it.id }.toSet())
         }
         // Undo or a dragged wall can take the room away.
@@ -664,10 +685,11 @@ class PlanModel internal constructor(
         val rooms = drawer.rooms.size
         _state.update {
             it.copy(
-                working = if (plan.empty && id == null) null else it.title,
+                name = e.kept.name, unit = plan.unit,
+                working = if (plan.empty && id == null) null else it.copy(name = e.kept.name).title,
                 empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = e.tool.hint, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
                 picked = picked(), room = tapped?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" },
-                snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = e.usualWall.roundToInt(),
+                snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = (e.usualWall * 24 / SCALE).roundToInt(), wallLabel = wallLabel(e.usualWall / SCALE, plan.unit),
                 back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions), zoom = e.zoom, panX = e.panX, panY = e.panY,
                 described = "Floor plan with ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture",
             )
@@ -678,7 +700,7 @@ class PlanModel internal constructor(
 
     private fun picked(): PickedPart? {
         val e = editor
-        fun size(units: Double) = Measure.fixed(units / SCALE, 1)
+        fun size(units: Double) = Measure.size(units, e.plan.unit)
         if (e.picked.isEmpty()) return null
         val copies = e.canCopy
         return when (val p = e.only) {
@@ -695,6 +717,9 @@ class PlanModel internal constructor(
         }
     }
 
+    /** 4.5″, or 11 cm. */
+    private fun wallLabel(feet: Double, unit: PlanUnit) = Measure.fixed(feet * 12, 1).toDouble().let { if (unit == PlanUnit.METRES) "${(it * 2.54).roundToInt()} cm" else "${Measure.fixed(it, 1).removeSuffix(".0")}″" }
+
     private fun opening(type: String) = when (type) { "door" -> "Door"; "garage" -> "Garage door"; else -> "Window" }
 
     /** Written once, for the app to draw. */
@@ -708,8 +733,8 @@ class PlanModel internal constructor(
         working?.cancel()
         keeping?.cancel()
         editor.open(null)
+        editor.plan.unit = PlanUnit.FEET
         editor.use(PlanTool.WALL)
-        id = null
         tapped = null
         better = null
         traced.clear()

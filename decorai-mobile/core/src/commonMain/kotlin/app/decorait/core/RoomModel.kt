@@ -6,9 +6,11 @@ import app.decorait.core.net.ApiException
 import app.decorait.core.net.JobRequest
 import app.decorait.core.plan.Box
 import app.decorait.core.plan.Floor
+import app.decorait.core.plan.Measure
 import app.decorait.core.plan.Plan
 import app.decorait.core.plan.PlanCatalog
 import app.decorait.core.plan.PlanDrawing
+import app.decorait.core.plan.PlanUnit
 import app.decorait.core.plan.Pt
 import app.decorait.core.plan.RoomGuide
 import app.decorait.core.plan.RoomView
@@ -86,6 +88,7 @@ class RoomModel internal constructor(
     private val fs: FileSystem,
     private val dir: Path,
     private val premiumLeft: () -> Int,
+    private val onOut: () -> Unit,
     private val onSpent: () -> Unit,
 ) {
     private val _state = MutableStateFlow(RoomState())
@@ -93,6 +96,7 @@ class RoomModel internal constructor(
     private var floor: Floor? = null
     private var views: List<RoomView> = emptyList()
     private var guide: ByteArray? = null
+    private var unit = PlanUnit.FEET
     private var drawing: Job? = null
     private var rendering: Job? = null
     /** Until the app closes, by room. They're in the library too. */
@@ -109,6 +113,7 @@ class RoomModel internal constructor(
     internal fun start(plan: Plan, wall: Double) {
         val f = Floor.of(plan, wall)
         floor = f
+        unit = plan.unit
         _state.update { RoomState(open = true, rooms = f.rooms.map { r -> RoomChoice(r.key, r.name.ifEmpty { RoomState.UNNAMED }) }, styleId = it.styleId, rendering = it.rendering) }
         pick(f.rooms.first().key)
     }
@@ -123,9 +128,10 @@ class RoomModel internal constructor(
         val about = RoomViews.facts(f, r)
         fun whole(v: Double) = jsRound(v).toLong()
         val windows = if (about.windows == 0) "" else ", ${about.windows} window${if (about.windows == 1) "" else "s"}"
+        val size = if (unit == PlanUnit.METRES) "${Measure.length(about.width, unit)} × ${Measure.length(about.depth, unit)}, ${Measure.areaOfFeet(about.area, unit)}" else "${whole(about.width)} × ${whole(about.depth)} ft, ${Measure.areaOfFeet(about.area, unit)}"
         val renders = made[r.key].orEmpty()
         _state.update {
-            it.copy(roomId = r.key, facts = "${whole(about.width)} × ${whole(about.depth)} ft, ${whole(about.area)} sq ft$windows", views = views.map { v -> RoomChoice(v.id, v.label) }, renders = renders, shown = renders.lastOrNull(), error = null)
+            it.copy(roomId = r.key, facts = size + windows, views = views.map { v -> RoomChoice(v.id, v.label) }, renders = renders, shown = renders.lastOrNull(), error = null)
         }
         look(views.firstOrNull())
     }
@@ -210,7 +216,7 @@ class RoomModel internal constructor(
         val photo = guide ?: return
         val style = PlanCatalog.roomStyles.first { it.id == s.styleId }
         if (s.rendering) return
-        if (premiumLeft() < 1) return _state.update { it.copy(error = ArrangeModel.OUT_OF_TOKENS) }
+        if (premiumLeft() < 1) { onOut(); return _state.update { it.copy(error = ArrangeModel.OUT_OF_TOKENS) } }
         _state.update { it.copy(rendering = true, shown = null, error = null) }
         rendering = scope.launch {
             try {
@@ -227,6 +233,7 @@ class RoomModel internal constructor(
                 made[r.key] = made[r.key].orEmpty() + new
                 if (_state.value.roomId == r.key) _state.update { it.copy(renders = made.getValue(r.key), shown = new) }
             } catch (e: ApiException) {
+                if (e.status == 402) onOut()
                 _state.update { it.copy(error = if (e.status == 402) ArrangeModel.OUT_OF_TOKENS else "Render failed: ${e.message}") }
             } finally {
                 _state.update { it.copy(rendering = false) }

@@ -4,6 +4,7 @@ import SwiftUI
 @main
 struct DecorAItApp: App {
     @State private var account: AccountStore
+    @State private var purchases: PurchaseStore
     @State private var room: RoomStore
     @State private var area: AreaStore
     @State private var arrange: ArrangeStore
@@ -19,6 +20,7 @@ struct DecorAItApp: App {
     init() {
         let core = AppCore.make()
         account = AccountStore(core: core)
+        purchases = PurchaseStore(core: core)
         room = RoomStore(core: core)
         area = AreaStore(core: core)
         arrange = ArrangeStore(core: core)
@@ -33,12 +35,12 @@ struct DecorAItApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView(account: account, room: room, area: area, arrange: arrange, shop: shop, fengShui: fengShui, library: library, share: share, plans: plans, renders: renders, builds: builds)
+            RootView(account: account, purchases: purchases, room: room, area: area, arrange: arrange, shop: shop, fengShui: fengShui, library: library, share: share, plans: plans, renders: renders, builds: builds)
                 .tint(Color(token: Tokens.shared.accentPrimary))
                 .preferredColorScheme(.light) // as the web app is
                 .onOpenURL { account.model.opened(url: $0.absoluteString) }
                 .onChange(of: phase) { old, new in
-                    if old == .background, new != .background { account.model.refresh() }
+                    if old == .background, new != .background { account.model.refresh(); purchases.model.catchUp() }
                 }
         }
     }
@@ -62,7 +64,7 @@ enum AppCore {
         #else
             let previews = false
         #endif
-        return CreateKt.createDecorait(baseUrl: url, dataDir: folder.path(percentEncoded: false), cacheDir: URL.cachesDirectory.appending(path: "decorait").path(percentEncoded: false), secureStore: KeychainStore(), previews: previews)
+        return CreateKt.createDecorait(baseUrl: url, dataDir: folder.path(percentEncoded: false), cacheDir: URL.cachesDirectory.appending(path: "decorait").path(percentEncoded: false), secureStore: KeychainStore(), previews: previews, store: AppStore())
     }
 }
 
@@ -77,6 +79,22 @@ final class AccountStore {
     init(core: Decorait) {
         self.core = core
         model = core.account
+        state = model.current()
+        watch = model.watch { [weak self] state in
+            MainActor.assumeIsolated { self?.state = state }
+        }
+    }
+}
+
+/// What's on sale, the same way.
+@MainActor @Observable
+final class PurchaseStore {
+    let model: PurchaseModel
+    private(set) var state: PurchaseState
+    @ObservationIgnored private var watch: Watch?
+
+    init(core: Decorait) {
+        model = core.purchases
         state = model.current()
         watch = model.watch { [weak self] state in
             MainActor.assumeIsolated { self?.state = state }

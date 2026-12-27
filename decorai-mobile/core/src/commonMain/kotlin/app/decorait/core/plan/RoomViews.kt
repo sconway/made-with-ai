@@ -22,15 +22,51 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
             fun feet(p: At) = Pt(p.x / SCALE, p.y / SCALE)
             val floor = Floor(
                 plan.rooms().map { r -> Space(r.key, plan.roomNames[r.key].orEmpty(), r.points.map(::feet)) },
-                // A bent wall is several short ones; the web draws it straight across.
-                plan.walls.flatMap { w -> w.path(8).zipWithNext { a, b -> Side(feet(a), feet(b), (w.thickness ?: usualWall) / SCALE, if (w.control == null) w.openings.map { Hole(it.type, it.position, it.width / SCALE) } else emptyList()) } },
+                // A bent wall is several short ones.
+                placeFree(plan.walls.flatMap { w -> w.path().zipWithNext { a, b -> Side(feet(a), feet(b), (w.thickness ?: usualWall) / SCALE, if (w.control == null) w.openings.map { Hole(it.type, it.position, it.width / SCALE) } else emptyList()) } }, plan.free.map { FreeOpening(it.id, it.type, feet(it.start), feet(it.end)) }, usualWall / SCALE),
                 plan.furniture.map { Piece(it.typeId, it.middle.x / SCALE, it.middle.y / SCALE, it.width / SCALE, it.height / SCALE, it.rotation) },
             )
             for (r in floor.rooms) if (r.name.isEmpty()) r.name = plan.labels.find { inside(feet(Pt(it.x, it.y)), r.points) }?.text ?: RoomViews.guessName(floor, r)
             return Floor(floor.rooms.sortedByDescending { abs(area(it.points)) }, floor.walls, floor.furniture)
         }
 
-        fun area(points: List<Pt>): Double {
+        /** Shorter than this, in feet, isn't a door or a wall. */
+        private const val SLIVER = 0.1
+
+        /** Doors and windows on no wall of their own: one lying on a wall is a hole in it, and what isn't gets a piece of wall just its size. */
+        internal fun placeFree(walls: List<Side>, free: List<FreeOpening>, thickness: Double): List<Side> {
+            val holes = walls.map { it.holes.toMutableList() }
+            val pieces = mutableListOf<Side>()
+            for (o in free) {
+                val length = distance(o.start, o.end)
+                if (length <= SLIVER) continue
+                val d = Pt((o.end.x - o.start.x) / length, (o.end.y - o.start.y) / length)
+                fun point(t: Double) = Pt(o.start.x + d.x * t, o.start.y + d.y * t)
+                val covered = mutableListOf<Pair<Double, Double>>()
+                walls.forEachIndexed { i, w ->
+                    val l = distance(w.a, w.b)
+                    if (l == 0.0) return@forEachIndexed
+                    val u = Pt((w.b.x - w.a.x) / l, (w.b.y - w.a.y) / l)
+                    val ends = listOf(o.start, o.end)
+                    if (ends.maxOf { abs((it.x - w.a.x) * u.y - (it.y - w.a.y) * u.x) } > w.thickness / 2 + 0.25) return@forEachIndexed
+                    val along = ends.map { (it.x - w.a.x) * u.x + (it.y - w.a.y) * u.y }
+                    val from = max(0.0, along.min())
+                    val to = min(l, along.max())
+                    if (to - from < SLIVER) return@forEachIndexed
+                    holes[i] += Hole(o.type, (from + to) / 2 / l, to - from)
+                    val (a, b) = listOf(from, to).map { (w.a.x + u.x * it - o.start.x) * d.x + (w.a.y + u.y * it - o.start.y) * d.y }.sorted()
+                    covered += a to b
+                }
+                var at = 0.0
+                for ((from, to) in covered.sortedBy { it.first } + (length to length)) {
+                    if (from - at > SLIVER) pieces += Side(point(at), point(from), thickness, listOf(Hole(o.type, 0.5, from - at)))
+                    at = max(at, to)
+                }
+            }
+            return walls.mapIndexed { i, w -> Side(w.a, w.b, w.thickness, holes[i]) } + pieces
+        }
+
+        fun area(points: List<At>): Double {
             var a = 0.0
             var j = points.size - 1
             for (i in points.indices) { a += points[j].x * points[i].y - points[i].x * points[j].y; j = i }
@@ -113,7 +149,7 @@ internal object RoomViews {
             val a = unit(before)
             val b = unit(next)
             val l = distance(a.x + b.x, a.y + b.y, 0.0, 0.0)
-            if (l < 1e-3) continue
+            if (l < 0.35) continue // over 160°: a point along a bent wall, not a corner
             val way = Pt((a.x + b.x) / l, (a.y + b.y) / l)
             val half = abs(a.x * way.y - a.y * way.x).let { if (it == 0.0) 1.0 else it }
             val wall = floor.walls.minByOrNull { toLine(p, it.a, it.b) }?.let { (if (it.thickness > 0) it.thickness else 0.5) / 2 } ?: 0.25

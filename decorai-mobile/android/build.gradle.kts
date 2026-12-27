@@ -24,6 +24,8 @@ android {
             // The emulator's name for this Mac. Another server: -Pdecorait.debugApiBaseUrl=…
             val url = providers.gradleProperty("decorait.debugApiBaseUrl").getOrElse("http://10.0.2.2:3001")
             buildConfigField("String", "API_BASE_URL", "\"$url\"")
+            // Pretend purchases, to try the screens without the Play Console.
+            buildConfigField("boolean", "PRACTICE_STORE", providers.gradleProperty("decorait.practiceStore").getOrElse("false"))
         }
         release {
             buildConfigField("String", "API_BASE_URL", "\"${providers.gradleProperty("decorait.apiBaseUrl").get()}\"")
@@ -43,5 +45,6 @@ dependencies {
     implementation(libs.lifecycle.compose)
     implementation(libs.coroutines.android)
     implementation(libs.browser)
+    implementation(libs.billing)
     debugImplementation(libs.compose.tooling)
 }

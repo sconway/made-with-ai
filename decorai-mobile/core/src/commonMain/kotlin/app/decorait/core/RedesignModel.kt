@@ -241,6 +241,8 @@ class RedesignModel internal constructor(
     private val images: ImageTools,
     private val config: suspend () -> AppConfig,
     private val words: Words,
+    /** Offer more premium designs, if they're on sale here. */
+    private val onOut: () -> Unit,
     private val onSpent: () -> Unit,
 ) {
     /** One thing at a time, so two changes to the room's file never cross. */
@@ -673,6 +675,7 @@ class RedesignModel internal constructor(
         if (run.request.isArea) onArea(AreaRun.STARTED)
         running = scope.launch {
             var made = false
+            var out = false
             try {
                 val saved = withContext(worker) { make(run, choices, area, { notice = it }) { if (it.structureCheck) toCheck = it } }
                 made = true
@@ -684,6 +687,7 @@ class RedesignModel internal constructor(
                 // No answer, or a server in trouble: the picture may still be on its way.
                 val unsure = e.isOffline || e.status == 401 || e.status!! >= 500
                 if (!unsure) withContext(worker) { store.setRun(run.copy(open = false)) }
+                out = e.status == 402
                 _state.update {
                     val modelFailed = e.code == "MODEL_FAILED"
                     it.copy(
@@ -705,6 +709,7 @@ class RedesignModel internal constructor(
                 }
             }
             if (run.request.premium) onSpent()
+            if (out) onOut()
         }
     }
 

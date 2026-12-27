@@ -27,9 +27,14 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         val dy = w.end.y - w.start.y
         val length = distance(w.start, w.end)
         w.openings.filter { it.type == "door" }.map { o -> Door(w.start.x + o.position * dx, w.start.y + o.position * dy, if (length > 0) -dy / length else 0.0, if (length > 0) dx / length else 0.0, atan2(dy, dx)) }
-    } + plan.free.filter { it.type == "door" }.map { o -> // the web misreads these; here they count where they are
-        val length = max(1e-6, distance(o.start, o.end))
-        Door((o.start.x + o.end.x) / 2, (o.start.y + o.end.y) / 2, -(o.end.y - o.start.y) / length, (o.end.x - o.start.x) / length, atan2(o.end.y - o.start.y, o.end.x - o.start.x))
+    } + plan.free.filter { it.type == "door" }.map { o ->
+        val x = (o.start.x + o.end.x) / 2
+        val y = (o.start.y + o.end.y) / 2
+        val angle = atan2(o.end.y - o.start.y, o.end.x - o.start.x)
+        // It opens into the room, whichever way it was drawn.
+        val inward = room?.middle?.let { (it.x - x) * -sin(angle) + (it.y - y) * cos(angle) } ?: 1.0
+        val side = if (inward < 0) -1 else 1
+        Door(x, y, -sin(angle) * side, cos(angle) * side, angle)
     }
     private val windows = plan.walls.flatMap { w -> w.openings.filter { it.type == "window" }.map { Pt(w.start.x + it.position * (w.end.x - w.start.x), w.start.y + it.position * (w.end.y - w.start.y)) } } +
         plan.free.filter { it.type == "window" }.map { Pt((it.start.x + it.end.x) / 2, (it.start.y + it.end.y) / 2) }

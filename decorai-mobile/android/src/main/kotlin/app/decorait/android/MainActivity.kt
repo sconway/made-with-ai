@@ -19,6 +19,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +30,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.decorait.core.AccountModel
+import app.decorait.core.sell.Gate
 
 private enum class Tab(val label: String, val icon: Int) {
     Design("Design", R.drawable.ic_home),
@@ -61,6 +63,7 @@ class MainActivity : ComponentActivity() {
                 val importing by core.plans.importer.state.collectAsStateWithLifecycle()
                 val builds by core.builds.state.collectAsStateWithLifecycle()
                 val render by core.rooms.state.collectAsStateWithLifecycle()
+                val sale by core.purchases.state.collectAsStateWithLifecycle()
                 val share by core.share.state.collectAsStateWithLifecycle()
                 // Sent to sign in from another screen: back to it once that's done.
                 var returnTo by rememberSaveable { mutableStateOf<Tab?>(null) }
@@ -70,6 +73,8 @@ class MainActivity : ComponentActivity() {
                 LaunchedEffect(state.openInBrowser) {
                     state.openInBrowser?.let { account.browserOpened(); openBrowser(it) }
                 }
+                val buyPremium: ((() -> Unit) -> Unit)? = if (sale.sells) { then -> core.purchases.outOfPremium(then) } else null
+                CompositionLocalProvider(LocalBuyPremium provides buyPremium) {
                 Scaffold(
                     bottomBar = {
                         // Drawing and building take the whole screen.
@@ -92,8 +97,8 @@ class MainActivity : ComponentActivity() {
                             Tab.Design -> DesignScreen(room, core.redesign, core.share, area, core.area, arrange, core.arrange, shop, core.shop, feng, core.fengShui, state.premiumLeft, ::signIn)
                             Tab.Plans -> if (plans.editing && render.open) RoomScreen(render, core.rooms) else PlanScreen(plans, core.plans, core.rooms, ::signIn)
                             Tab.Build -> WoodScreen(builds, core.builds, ::signIn)
-                            Tab.Library -> LibraryScreen(library, core.library, room, onSignIn = ::signIn, onNew = { tab = Tab.Design })
-                            Tab.Account -> AccountScreen(state, account)
+                            Tab.Library -> LibraryScreen(library, core.library, room, onSignIn = ::signIn, onNew = { tab = Tab.Design }, onKeepMore = { core.purchases.open(Gate.LIBRARY); Unit }.takeIf { sale.sells && !sale.subscribed })
+                            Tab.Account -> AccountScreen(state, account, { core.purchases.open(Gate.PLANS); Unit }.takeIf { sale.sells }, ::openPage)
                         }
                     }
                 }
@@ -101,8 +106,16 @@ class MainActivity : ComponentActivity() {
                 if (tab == Tab.Design && feng.open) FengShuiSheet(feng, core.fengShui, room, core.redesign, state.premiumLeft, ::signIn)
                 if (tab == Tab.Design && shop.open) ShopSheet(shop, core.shop)
                 if (tab == Tab.Design) shop.menu?.let { PieceSheet(it, core.shop, !room.busy) }
+                if (sale.open) PurchaseSheet(sale, core.purchases, ::openPage)
+                }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (application as DecoraitApplication).showsStoreOver(this)
+        core.purchases.catchUp()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -112,6 +125,12 @@ class MainActivity : ComponentActivity() {
 
     private fun openLink(intent: Intent) {
         if (intent.action == Intent.ACTION_VIEW) intent.dataString?.let(account::opened)
+    }
+
+    private fun openPage(url: String) = try {
+        startActivity(Intent(Intent.ACTION_VIEW, url.toUri()))
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(this, "That page needs a web browser.", Toast.LENGTH_LONG).show()
     }
 
     private fun openBrowser(url: String) = try {

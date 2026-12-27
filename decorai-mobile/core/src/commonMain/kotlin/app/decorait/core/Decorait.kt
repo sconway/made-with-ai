@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import app.decorait.core.sell.Gate
+import app.decorait.core.sell.StoreFront
 import kotlinx.serialization.json.decodeFromJsonElement
 import okio.FileSystem
 import okio.Path
@@ -32,7 +34,7 @@ import kotlin.time.ExperimentalTime
 
 /**
  * Everything the two apps share, made once when the app starts. The apps draw
- * the ten models' state and call their functions; they hold no logic of their own.
+ * the models' state and call their functions; they hold no logic of their own.
  *
  * @param baseUrl the DecorAIt server, no trailing slash
  * @param dataDir a folder of the app's own that isn't backed up
@@ -54,6 +56,8 @@ class Decorait internal constructor(
     worker: CoroutineDispatcher = Dispatchers.Default,
     /** A style's photo, by its id: they come with the app. */
     stylePhotos: (String) -> ByteArray? = { null },
+    /** The phone's own store. */
+    store: StoreFront? = null,
     now: () -> Long = { Clock.System.now().toEpochMilliseconds() },
 ) {
     private val http = Http(engine)
@@ -76,17 +80,19 @@ class Decorait internal constructor(
     internal val redesigns = RedesignStore(fileSystem, dataDir / "redesign", now)
     val account = AccountModel(scope, auth, api, ::config, JsonFile(fileSystem, dataDir / "account.json", AccountDetails.serializer()), { outliner.forget(); redesign.forget(); shop.forget(); fengShui.forget(); plans.forget(); builds.forget(); rooms.forget(); library.forget(); share.forget() })
     private val words = Words(phone, now)
-    val redesign: RedesignModel = RedesignModel(scope, worker, auth.session, api, redesigns, images, ::config, words) { account.refresh() }
+    /** Tokens and the monthly plan. */
+    val purchases: PurchaseModel = PurchaseModel(scope, auth.session, account.state, api, ::config, words, store, baseUrl) { account.refresh() }
+    val redesign: RedesignModel = RedesignModel(scope, worker, auth.session, api, redesigns, images, ::config, words, { purchases.outOfPremium() }) { account.refresh() }
     private val outliner = Outliner(api, images, worker)
     init { RoomChecker(scope, worker, api, redesign, outliner, images) }
     val area: AreaModel = AreaModel(scope, worker, auth.session, api, images, redesign, outliner)
-    val arrange: ArrangeModel = ArrangeModel(scope, worker, auth.session, api, images, redesign, outliner, ::config, { account.state.value.premiumLeft }, previews)
+    val arrange: ArrangeModel = ArrangeModel(scope, worker, auth.session, api, images, redesign, outliner, ::config, { account.state.value.premiumLeft }, { purchases.outOfPremium() }, previews)
     val shop: ShopModel = ShopModel(scope, worker, api, redesign, outliner, images, ::config)
     val fengShui: FengShuiModel = FengShuiModel(scope, worker, api, redesign, outliner, images)
-    val plans: PlanModel = PlanModel(scope, worker, account.state, api, images, words, fileSystem, JsonFile(fileSystem, dataDir / "plan.json", StoredPlan.serializer()), cacheDir / "share" / "plans")
+    val plans: PlanModel = PlanModel(scope, worker, account.state, { purchases.open(Gate.FLOOR_PLAN) }, api, images, words, fileSystem, JsonFile(fileSystem, dataDir / "plan.json", StoredPlan.serializer()), cacheDir / "share" / "plans")
     val builds: WoodModel = WoodModel(scope, worker, account.state, api, images, words, fileSystem, JsonFile(fileSystem, dataDir / "wood.json", StoredPlan.serializer()), cacheDir / "share" / "builds")
     /** Pictures of a plan's rooms. */
-    val rooms: RoomModel = RoomModel(scope, worker, plans, api, images, fileSystem, cacheDir / "share" / "renders", { account.state.value.premiumLeft }) { account.refresh() }
+    val rooms: RoomModel = RoomModel(scope, worker, plans, api, images, fileSystem, cacheDir / "share" / "renders", { account.state.value.premiumLeft }, { purchases.outOfPremium() }) { account.refresh() }
     private val pictures = Pictures(fileSystem, cacheDir / "pictures", http)
     val library: LibraryModel = LibraryModel(scope, worker, auth.session, api, pictures, redesign, ::config, words)
     val share: ShareModel = ShareModel(scope, worker, auth.session, api, redesign, images, fileSystem, cacheDir / "share", baseUrl, ::config, words, stylePhotos)
@@ -99,6 +105,10 @@ class Watch internal constructor(private val job: Job) {
 
 /** Swift can't read a StateFlow's value as its own type either. */
 fun AccountModel.current(): AccountState = state.value
+
+fun PurchaseModel.current(): PurchaseState = state.value
+
+fun PurchaseModel.watch(onChange: (PurchaseState) -> Unit): Watch = state.watch(onChange)
 
 fun AccountModel.watch(onChange: (AccountState) -> Unit): Watch = state.watch(onChange)
 

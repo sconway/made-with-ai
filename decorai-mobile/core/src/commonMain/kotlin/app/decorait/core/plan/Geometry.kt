@@ -28,14 +28,14 @@ internal fun rotated(p: At, about: At, degrees: Double): Pt {
 /** A place on a wall, and how far along it that is, from 0 to 1. */
 internal class OnWall(override val x: Double, override val y: Double, val t: Double) : At
 
-/** Straight across from [p], or null near the wall's ends: those are its corners'. */
+/** Straight across from [p], or null off the end of the wall. */
 internal fun onWall(wall: Wall, p: At): OnWall? {
     val dx = wall.end.x - wall.start.x
     val dy = wall.end.y - wall.start.y
     val square = dx * dx + dy * dy
     if (square == 0.0) return null
     val t = ((p.x - wall.start.x) * dx + (p.y - wall.start.y) * dy) / square
-    return if (t <= 0.05 || t >= 0.95) null else OnWall(wall.start.x + t * dx, wall.start.y + t * dy, t)
+    return if (t <= 0 || t >= 1) null else OnWall(wall.start.x + t * dx, wall.start.y + t * dy, t)
 }
 
 /** The nearest place on the wall. */
@@ -54,6 +54,32 @@ internal fun toLine(p: At, a: At, b: At): Double {
     val square = dx * dx + dy * dy
     val t = if (square == 0.0) 0.0 else (((p.x - a.x) * dx + (p.y - a.y) * dy) / square).coerceIn(0.0, 1.0)
     return distance(p.x, p.y, a.x + t * dx, a.y + t * dy)
+}
+
+/** Closer than this, a quarter of an inch, is the same point. */
+internal const val TOUCH = 1.0
+
+/** How far along [a] to [b] [p] is, from 0 to 1, or null when it isn't on that line. */
+internal fun along(p: At, a: At, b: At): Double? {
+    val dx = b.x - a.x
+    val dy = b.y - a.y
+    val square = dx * dx + dy * dy
+    if (square == 0.0) return null
+    val t = (((p.x - a.x) * dx + (p.y - a.y) * dy) / square).coerceIn(0.0, 1.0)
+    return if (distance(p.x, p.y, a.x + t * dx, a.y + t * dy) <= TOUCH) t else null
+}
+
+/** How far along each of two lines they cross, or null. Parallel ones never do. */
+internal fun crossing(a: At, b: At, c: At, d: At): Pair<Double, Double>? {
+    val rx = b.x - a.x
+    val ry = b.y - a.y
+    val sx = d.x - c.x
+    val sy = d.y - c.y
+    val den = rx * sy - ry * sx
+    if (den == 0.0 || abs(den) < 1e-9 * distance(a, b) * distance(c, d)) return null
+    val t = ((c.x - a.x) * sy - (c.y - a.y) * sx) / den
+    val u = ((c.x - a.x) * ry - (c.y - a.y) * rx) / den
+    return if (t in 0.0..1.0 && u in 0.0..1.0) t to u else null
 }
 
 /** Points along a wall: two, or many when it bends. */
@@ -115,18 +141,15 @@ private fun cross(a: At, b: At, c: At, d: At): Boolean {
 /** The web's snapping. Everything here is in the plan's units. */
 internal class Snapping(private val plan: Plan) {
     var on = true
-    /** The "Snap threshold" they set, from 8 to 50. */
-    var threshold = 30.0
-        set(v) { field = v; release = min(60.0, max(v + 15, 40.0)); axis = max(14.0, jsRound(v * 0.9)) }
-    private var release = 45.0
-    private var axis = 25.0
-    /** What a finger covers. A screen this small is seldom zoomed in enough for the web's distances. */
-    var finger = 0.0
-    var usualWall = 8.0
+    /** How near a finger has to come to snap, in points on the screen: zooming in makes it finer. */
+    var threshold = 14.0
+    var zoom = 1.0
 
-    val reach get() = max(threshold, finger)
-    private val releaseNow get() = max(release, finger * 1.4)
-    private val axisNow get() = max(axis, finger * 0.7)
+    /** The same on the plan. It doesn't grow past two feet, however far out it's zoomed. */
+    val reach get() = min(threshold / zoom, FURTHEST)
+    /** How far to go to be let go again. */
+    private val release get() = reach * 1.5
+    private val axis get() = reach * 0.9
 
     /** Lines to show from corners the point is level with. Upright if [upright]. */
     class Guide(val corner: Corner, val upright: Boolean)
@@ -135,7 +158,7 @@ internal class Snapping(private val plan: Plan) {
     class Held(override val x: Double, override val y: Double, val corner: Corner? = null, val wall: Wall? = null) : At
     var held: Held? = null
 
-    fun corner(p: At, except: Corner? = null) = plan.corners.find { it !== except && distance(it, p) < reach }
+    fun corner(p: At, except: At? = null) = plan.corners.filter { it !== except }.minByOrNull { distance(it, p) }?.takeIf { distance(it, p) < reach }
 
     fun wall(p: At, /** Not the walls that meet here. */ except: Corner? = null): Pair<Wall, OnWall>? {
         var best: Pair<Wall, OnWall>? = null
@@ -154,43 +177,68 @@ internal class Snapping(private val plan: Plan) {
     fun onPicture(p: At) = Snaps.nearest(plan.pictures, p, reach)
 
     /** Where [p] is held while a wall is drawn from [from], or null. Holds until it's well away. */
-    fun magnet(p: At, from: Corner?): Held? {
+    fun magnet(p: At, from: At?): Held? {
         held?.let { h ->
             if (h.wall != null) {
-                if (toLine(p, h.wall.start, h.wall.end) < releaseNow) {
-                    val at = nearestOnWall(h.wall, p)
+                if (toLine(p, h.wall.start, h.wall.end) < release) {
+                    val at = alongWall(h.wall, nearestOnWall(h.wall, p), from)
                     return Held(at.x, at.y, wall = h.wall).also { held = it }
                 }
-            } else if (distance(p, h) < releaseNow) return h
+            } else if (distance(p, h) < release) return h
         }
         val corner = corner(p)
         held = if (corner != null && corner !== from) Held(corner.x, corner.y, corner)
-        else wall(p, from)?.let { (wall, at) -> Held(at.x, at.y, wall = wall) } ?: onPicture(p)?.let { Held(it.x, it.y) }
+        else wall(p, from as? Corner)?.let { (wall, on) -> alongWall(wall, on, from).let { Held(it.x, it.y, wall = wall) } } ?: onPicture(p)?.let { Held(it.x, it.y) }
         return held
     }
 
-    /** Level or upright from [from], in line with other corners, and square to a wall that ends there. */
+    /** On a level or upright wall: straight across from where the wall being drawn starts, or on the grid. */
+    private fun alongWall(wall: Wall, at: At, from: At?): Pt {
+        fun on(v: Double, start: Double?, a: Double, b: Double) = (if (start != null && abs(start - v) <= axis) start else onGrid(v)).coerceIn(min(a, b), max(a, b))
+        return when {
+            abs(wall.end.y - wall.start.y) < 1 -> Pt(on(at.x, from?.x, wall.start.x, wall.end.x), at.y)
+            abs(wall.end.x - wall.start.x) < 1 -> Pt(at.x, on(at.y, from?.y, wall.start.y, wall.end.y))
+            else -> Pt(at.x, at.y)
+        }
+    }
+
+    /** Level or upright from [from], in line with other corners, square to a wall that ends there, or on the grid. */
     fun line(from: At, to: At): Pt {
         var x = to.x
         var y = to.y
         val dx = x - from.x
         val dy = y - from.y
-        if (abs(dy) <= axisNow && abs(dx) > abs(dy)) y = from.y else if (abs(dx) <= axisNow && abs(dy) > abs(dx)) x = from.x
+        if (abs(dy) <= axis && abs(dx) > abs(dy)) y = from.y else if (abs(dx) <= axis && abs(dy) > abs(dx)) x = from.x
         val level = align(Pt(x, y), from)
         x = level.x
         y = level.y
-        val wall = (from as? Corner)?.walls?.firstOrNull() ?: return level
+        val wall = (from as? Corner)?.walls?.firstOrNull() ?: return unlessHeld(level, from)
         val other = if (wall.start === from) wall.end else wall.start
         val base = atan2(other.y - from.y, other.x - from.x)
         val length = distance(x, y, from.x, from.y)
-        if (length < 2) return level
+        if (length < 2) return unlessHeld(level, from)
         var angle = atan2(y - from.y, x - from.x) - base
         while (angle > PI) angle -= 2 * PI
         while (angle < -PI) angle += 2 * PI
         val best = listOf(0.0, PI / 2, PI, -PI / 2).map { it to abs(angle - it).let { d -> if (d > PI) 2 * PI - d else d } }.filter { it.second <= SQUARE * PI / 180 }.minByOrNull { it.second }
-            ?: return level
-        return Pt(from.x + length * cos(base + best.first), from.y + length * sin(base + best.first))
+            ?.takeIf { it.second > 1e-6 } ?: return unlessHeld(level, from)
+        // In line with a slanted wall, or square to it: the angle is kept, and the length goes in steps.
+        val step = Measure.gridStep(plan.unit)
+        val stepped = max(step, jsRound(length / step) * step)
+        return Pt(from.x + stepped * cos(base + best.first), from.y + stepped * sin(base + best.first))
     }
+
+    /** A corner of a rectangle being dragged out from [from]: in line with other corners, or on the grid. */
+    fun rectangle(to: At, from: At?): Pt {
+        guides = emptyList()
+        return if (on) unlessHeld(align(to, from), from) else Pt(to.x, to.y)
+    }
+
+    /** Each way goes on the grid, unless it's level with the start or another corner. */
+    private fun unlessHeld(p: Pt, from: At?) = Pt(
+        if (p.x == from?.x || guides.any { it.upright }) p.x else onGrid(p.x),
+        if (p.y == from?.y || guides.any { !it.upright }) p.y else onGrid(p.y),
+    )
 
     /** In line with the nearest corner across and down. */
     fun align(to: At, from: At?): Pt {
@@ -204,19 +252,19 @@ internal class Snapping(private val plan: Plan) {
         return Pt(x, y)
     }
 
-    private fun level(corners: List<Corner>, v: Double, of: (Corner) -> Double) = corners.minByOrNull { abs(v - of(it)) }?.takeIf { abs(v - of(it)) <= axisNow }
+    private fun level(corners: List<Corner>, v: Double, of: (Corner) -> Double) = corners.minByOrNull { abs(v - of(it)) }?.takeIf { abs(v - of(it)) <= axis }
 
-    /** Where a corner being dragged goes: another corner, a wall, or a square or straight angle. */
+    /** Where a corner being dragged goes: another corner, a wall, a square or straight angle, or the grid. */
     fun drag(corner: Corner, to: At): Pt {
         corner(to, corner)?.let { return Pt(it.x, it.y) }
         wall(to, corner)?.let { (_, at) -> return Pt(at.x, at.y) }
-        return square(corner, to) ?: Pt(to.x, to.y)
+        return square(corner, to) ?: grid(to)
     }
 
     internal fun square(corner: Corner, to: At): Pt? {
         val others = corner.walls.map { if (it.start === corner) it.end else it.start }
         var best: Pt? = null
-        var near = max(CORNER_ANGLE, finger * 0.7)
+        var near = reach * 0.8
         fun consider(x: Double, y: Double) { val d = distance(to.x, to.y, x, y); if (d < near) { near = d; best = Pt(x, y) } }
         for (i in others.indices) for (j in i + 1 until others.size) {
             val a = others[i]
@@ -248,7 +296,8 @@ internal class Snapping(private val plan: Plan) {
         for (was in from.values) {
             val at = Pt(was.x + dx, was.y + dy)
             for (c in plan.corners) if (c !in from) consider(at, c)
-            for (w in plan.walls) if (w !in moving && w.control == null && distance(w.start, w.end) > 0) consider(at, nearestOnWall(w, at))
+            // A wall joined to one being dragged stretches with it: held to that, it couldn't move.
+            for (w in plan.walls) if (w !in moving && w.start !in from && w.end !in from && w.control == null && distance(w.start, w.end) > 0) consider(at, nearestOnWall(w, at))
         }
         pull?.let { x += it.x; y += it.y }
         val still = plan.corners.filter { it !in from }
@@ -257,6 +306,13 @@ internal class Snapping(private val plan: Plan) {
         across?.let { x += it.second }
         down?.let { y += it.second }
         guides = listOfNotNull(across?.let { Guide(it.first, true) }, down?.let { Guide(it.first, false) })
+        val first = from.values.firstOrNull()
+        if (first != null && pull == null) {
+            // Barely dragged one way, it stays put that way: a wall off the grid doesn't jump sideways.
+            val step = Measure.gridStep(plan.unit)
+            if (across == null) x = if (abs(dx) < step) 0.0 else onGrid(first.x + x) - first.x
+            if (down == null) y = if (abs(dy) < step) 0.0 else onGrid(first.y + y) - first.y
+        }
         return Pt(x, y)
     }
 
@@ -268,24 +324,26 @@ internal class Snapping(private val plan: Plan) {
     }
 
     /** An end of one that's on no wall. */
-    fun freeOpening(p: At): Pt = corner(p)?.let { Pt(it.x, it.y) } ?: if (on) grid(p, SCALE) else Pt(p.x, p.y)
+    fun freeOpening(p: At): Pt = corner(p)?.let { Pt(it.x, it.y) } ?: grid(p)
 
-    fun grid(p: At, step: Double) = if (on) Pt(jsRound(p.x / step) * step, jsRound(p.y / step) * step) else Pt(p.x, p.y)
+    private fun onGrid(v: Double) = Measure.gridStep(plan.unit).let { jsRound(v / it) * it }
+    fun grid(p: At) = if (on) Pt(onGrid(p.x), onGrid(p.y)) else Pt(p.x, p.y)
 
-    /** Furniture goes by quarter feet, and flat against a wall that's near. */
+    /** Furniture goes on the grid, and flat against the face of a wall that's near. */
     fun furniture(item: Item, to: At): Pt {
-        val at = grid(to, SCALE / 4)
+        val at = grid(to)
         val moved = Item(item.id, item.typeId, item.name, at.x, at.y, item.width, item.height, item.rotation)
-        var near = FURNITURE_WALL
+        var near = Double.POSITIVE_INFINITY
         var best: Pair<Pt, OnWall>? = null
+        var half = 0.0
         for (wall in plan.walls) for (c in moved.cornersAround()) {
             val on = nearestOnWall(wall, c)
             val d = distance(on, c)
-            if (d < near) { near = d; best = c to on }
+            if (d < near) { near = d; best = c to on; half = (wall.thickness ?: plan.wallThickness) / 2 }
         }
         val (corner, wall) = best ?: return at
-        if (near < 1e-9) return at
-        val shift = (usualWall / 2 - near) / near
+        if (near - half >= reach || near < 1e-9) return at
+        val shift = (half - near) / near
         return Pt(at.x + (corner.x - wall.x) * shift, at.y + (corner.y - wall.y) * shift)
     }
 
@@ -299,7 +357,6 @@ internal class Snapping(private val plan: Plan) {
 
     companion object {
         private const val SQUARE = 2.5
-        private const val CORNER_ANGLE = 25.0
-        private const val FURNITURE_WALL = 25.0
+        private const val FURTHEST = 100.0
     }
 }

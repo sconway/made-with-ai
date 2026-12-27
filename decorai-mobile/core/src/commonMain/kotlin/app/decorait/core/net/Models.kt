@@ -20,7 +20,18 @@ data class AppConfig(
     /** Moving furniture on the picture: "on", "preview" (only for trying it out) or "off". */
     val rearrange: String = "off",
     val shop: ShopConfig = ShopConfig(),
+    /** The stores whose purchases this server can check: "apple", "google". The apps sell nothing before then. */
+    val storePurchases: List<String> = emptyList(),
+    val subscription: PlanTerms = PlanTerms(),
+    val savedDesigns: KeptDesigns = KeptDesigns(),
 )
+
+@Serializable
+data class PlanTerms(val monthlyLimit: Int = 50)
+
+/** How many designs each kind of account keeps. */
+@Serializable
+data class KeptDesigns(val free: Int = 10, val subscriber: Int = 200)
 
 @Serializable
 data class Credits(val credits: Int = 0)

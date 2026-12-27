@@ -479,15 +479,16 @@ private fun Items(state: RedesignState, redesign: RedesignModel) {
 
 @Composable
 internal fun Premium(on: Boolean, onChange: (Boolean) -> Unit, signedIn: Boolean, left: Int) {
-    val enabled = left > 0 || on
+    val buy = LocalBuyPremium.current?.takeIf { signedIn && left == 0 && !on }
+    val enabled = left > 0 || on || buy != null
     Row(
-        Modifier.fillMaxWidth().toggleable(on, enabled, Role.Switch, onValueChange = onChange).padding(vertical = T.space3.dp),
+        Modifier.fillMaxWidth().toggleable(on, enabled, Role.Switch) { if (buy != null) buy { onChange(true) } else onChange(it) }.padding(vertical = T.space3.dp),
         Arrangement.spacedBy(T.space3.dp), Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Text("Use premium model", style = MaterialTheme.typography.titleMedium)
             Text(
-                "Higher fidelity." + if (!signedIn) "" else " You have ${if (left > 0) left else "none"} left.",
+                "Higher fidelity." + if (!signedIn) "" else " You have ${if (left > 0) left else "none"} left." + if (buy == null) "" else " Tap to get more.",
                 color = Color(T.textSecondary), style = MaterialTheme.typography.bodyMedium,
             )
         }

@@ -59,7 +59,7 @@ import app.decorait.core.RedesignState
 import app.decorait.core.design.Tokens as T
 
 @Composable
-fun LibraryScreen(state: LibraryState, library: LibraryModel, room: RedesignState, onSignIn: () -> Unit, onNew: () -> Unit) {
+fun LibraryScreen(state: LibraryState, library: LibraryModel, room: RedesignState, onSignIn: () -> Unit, onNew: () -> Unit, onKeepMore: (() -> Unit)?) {
     LaunchedEffect(state.signedIn) { library.refresh() }
     var opening by remember { mutableStateOf<KeptItem?>(null) }
     var deleting by remember { mutableStateOf<KeptItem?>(null) }
@@ -81,6 +81,7 @@ fun LibraryScreen(state: LibraryState, library: LibraryModel, room: RedesignStat
                         LibraryTab.entries.forEach { FilterChip(state.tab == it, { library.show(it) }, { Text(it.label) }) }
                     }
                     state.status?.let { Text(it, color = Color(T.textSecondary), style = MaterialTheme.typography.bodyMedium) }
+                    if (state.status != null) onKeepMore?.let { TextButton(it) { Text("Keep more") } }
                     if (state.offersSearch) Search(state, library)
                     Problem(state.error)
                 }

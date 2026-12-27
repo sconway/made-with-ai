@@ -117,6 +117,8 @@ class ArrangeModel internal constructor(
     private val outliner: Outliner,
     private val config: suspend () -> AppConfig,
     private val premiumLeft: () -> Int,
+    /** Offer more premium designs. false: none are on sale here. */
+    private val onOut: () -> Boolean,
     /** Offered while the server only has it in preview, too: for builds that aren't in a store. */
     private val previews: Boolean,
 ) {
@@ -238,7 +240,7 @@ class ArrangeModel internal constructor(
         redesign.clearProblem()
         // Clearing the room costs us before Apply costs them: only for someone who can go on to Apply.
         if (session.value == null) return redesign.problem("Sign in to move the furniture.")
-        if (premiumLeft() < 1) return redesign.problem("Moving the furniture takes 1 premium token, and you’re out of them.")
+        if (premiumLeft() < 1) return if (onOut()) Unit else redesign.problem("Moving the furniture takes 1 premium token, and you’re out of them.")
         drop()
         _state.update { ArrangeState(available = it.available, open = true, picture = picture, status = "Finding the furniture…", working = true) }
         opening = scope.launch {
@@ -890,7 +892,7 @@ class ArrangeModel internal constructor(
     fun apply() {
         val sheet = sheet ?: return
         if (!_state.value.canApply || redesign.state.value.busy) return
-        if (premiumLeft() < 1) { sheet.said = OUT_OF_TOKENS; return show(sheet) }
+        if (premiumLeft() < 1) { sheet.said = OUT_OF_TOKENS.takeUnless { onOut() }; return show(sheet) }
         sheet.clearSoon?.cancel()
         sheet.drag = null
         sheet.said = null
@@ -923,7 +925,7 @@ class ArrangeModel internal constructor(
             } catch (e: ApiException) {
                 sheet.said = when {
                     e.status == 429 || e.status == 403 -> e.message
-                    e.status == 402 -> OUT_OF_TOKENS
+                    e.status == 402 -> OUT_OF_TOKENS.takeUnless { onOut() }
                     came -> "The new versions couldn’t be put together. Please try again."
                     // No answer: the server may have finished without us.
                     sent && e.isOffline -> "The connection was lost, so a token may have been used. Your layout is still here: try Apply again."

@@ -9,6 +9,7 @@ composeBom = "2026.12.00"
 activity = "1.13.1"
 lifecycle = "2.11.1"
 browser = "1.10.0"
+billing = "9.2.1"
 
 [libraries]
 coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -28,6 +29,7 @@ compose-material3 = { module = "androidx.compose.material3:material3" }
 activity-compose = { module = "androidx.activity:activity-compose", version.ref = "activity" }
 lifecycle-compose = { module = "androidx.lifecycle:lifecycle-runtime-compose", version.ref = "lifecycle" }
 browser = { module = "androidx.browser:browser", version.ref = "browser" }
+billing = { module = "com.android.billingclient:billing", version.ref = "billing" }
 
 [plugins]
 kotlin-multiplatform = { id = "org.jetbrains.kotlin.multiplatform", version.ref = "kotlin" }

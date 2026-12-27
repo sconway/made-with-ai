@@ -72,6 +72,26 @@ class Api internal constructor(private val http: Http, private val baseUrl: Stri
     suspend fun credits(): Int = json.decodeFromJsonElement<Credits>(call(HttpMethod.Get, "/api/credits")).credits
     suspend fun planUsage(): PlanUsage = json.decodeFromJsonElement(call(HttpMethod.Get, "/api/subscription/usage"))
 
+    /**
+     * Something bought in the phone's store, for the server to check there and put on the account. Sent
+     * twice it counts once. 409: OTHER_ACCOUNT or NOT_PAID; 422: INVALID_PURCHASE.
+     */
+    internal suspend fun handOver(store: String, product: String, receipt: String) {
+        call(HttpMethod.Post, "/api/purchases") {
+            timeout { requestTimeoutMillis = 60_000 }
+            jsonBody(buildJsonObject { put("store", store); put("product", product); put("receipt", receipt) })
+        }
+    }
+
+    /**
+     * Delete the account and everything on it, for good. Safe to ask again if it stopped part way.
+     * @return the stores ("apple", "google") that go on billing for a plan: only the person can cancel those
+     */
+    internal suspend fun deleteAccount(): List<String> = call(HttpMethod.Delete, "/api/account") {
+        timeout { requestTimeoutMillis = 120_000 }
+        jsonBody(buildJsonObject { put("confirm", "DELETE") })
+    }.let { answer -> ((answer as? JsonObject)?.get("storeSubscriptions") as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull } }
+
     suspend fun designs(offset: Int = 0, limit: Int = 50): SavedDesigns =
         json.decodeFromJsonElement(call(HttpMethod.Get, "/api/designs") { parameter("offset", offset); parameter("limit", limit) })
 

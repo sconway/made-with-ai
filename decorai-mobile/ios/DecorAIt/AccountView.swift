@@ -3,9 +3,11 @@ import SwiftUI
 
 struct AccountView: View {
     let account: AccountStore
+    let onPlans: (() -> Void)?
     @State private var email = ""
     @State private var password = ""
     @State private var confirm = ""
+    @State private var deleting = false
     @FocusState private var focus: String?
 
     private var state: AccountState { account.state }
@@ -26,6 +28,7 @@ struct AccountView: View {
         .disabled(state.busy)
         .onAppear { model.refresh() }
         .onChange(of: state.signedIn) { password = ""; confirm = "" }
+        .onChange(of: state.deleted) { if state.deleted { email = "" } }
         .onChange(of: state.error) { _, new in if let new { AccessibilityNotification.Announcement(new).post() } }
         .onChange(of: state.notice) { _, new in if let new { AccessibilityNotification.Announcement(new).post() } }
     }
@@ -35,7 +38,15 @@ struct AccountView: View {
         Text(state.email ?? "").font(.headline)
         if let balance = state.balance { Text(balance).foregroundStyle(Color(token: T.shared.textSecondary)) }
         messages
+        if let onPlans { Button("Plans and pricing", action: onPlans).buttonStyle(WideButton()) }
         Button("Sign out") { model.signOut() }.buttonStyle(WideButton(primary: false))
+        Button("Delete account") { deleting = true }
+            .foregroundStyle(Color(token: T.shared.statusError))
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .alert("Delete your account?", isPresented: $deleting) {
+                Button("Delete account", role: .destructive) { model.deleteAccount() }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text(model.deleteWarning) }
     }
 
     @ViewBuilder private var signedOut: some View {
@@ -56,6 +67,13 @@ struct AccountView: View {
     }
 
     @ViewBuilder private func form(signUp: Bool) -> some View {
+        // Said first: they've just come from deleting their account.
+        if state.deleted {
+            messages
+            ForEach(state.stillBilled, id: \.url) { store in
+                if let url = URL(string: store.url) { Link("Cancel in \(store.name)", destination: url).buttonStyle(WideButton()) }
+            }
+        }
         title(signUp ? "Create account" : "Sign in")
         Text(signUp ? "Your account will work on decorait.app too." : "Use the same account as on decorait.app.").foregroundStyle(Color(token: T.shared.textSecondary))
         ForEach(state.providers, id: \.self) { provider in
@@ -72,7 +90,7 @@ struct AccountView: View {
         if signUp {
             field("Confirm password") { SecureField("Confirm password", text: $confirm).textContentType(.newPassword) }
         }
-        messages
+        if !state.deleted { messages }
         if state.canResend {
             Button("Resend verification email") { model.resendConfirmation() }.buttonStyle(WideButton(primary: false))
         }

@@ -3,6 +3,7 @@ import PhotosUI
 import SwiftUI
 
 struct DesignView: View {
+    let purchases: PurchaseStore
     let room: RoomStore
     let area: AreaStore
     let arrange: ArrangeStore
@@ -30,7 +31,7 @@ struct DesignView: View {
         .foregroundStyle(Color(token: T.shared.textPrimary))
         .background(Color(token: T.shared.bgPrimary))
         .sheet(isPresented: Binding { fengShui.state.open } set: { if !$0 { fengShui.model.close() } }) {
-            FengShuiView(feng: fengShui, room: room, premiumLeft: premiumLeft, onSignIn: onSignIn)
+            FengShuiView(feng: fengShui, room: room, premiumLeft: premiumLeft, onSignIn: onSignIn).sellsHere(purchases)
         }
     }
 }
@@ -442,13 +443,15 @@ struct PremiumSwitch: View {
     @Binding var isOn: Bool
     let signedIn: Bool
     let left: Int
+    @Environment(PurchaseStore.self) private var purchases
+    private var buys: Bool { signedIn && left == 0 && !isOn && purchases.state.sells }
 
     var body: some View {
-        Toggle(isOn: $isOn) {
+        Toggle(isOn: buys ? Binding { false } set: { _ in _ = purchases.model.outOfPremium { isOn = true } } : $isOn) {
             Text("Use premium model").font(.headline)
-            Text(signedIn ? "Higher fidelity. You have \(left > 0 ? "\(left)" : "none") left." : "Higher fidelity.").font(.subheadline).secondary()
+            Text(signedIn ? "Higher fidelity. You have \(left > 0 ? "\(left)" : "none") left.\(buys ? " Tap to get more." : "")" : "Higher fidelity.").font(.subheadline).secondary()
         }
-        .disabled(left == 0 && !isOn)
+        .disabled(left == 0 && !isOn && !buys)
         .padding(.vertical, T.shared.space3.pt)
     }
 }

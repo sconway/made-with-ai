@@ -9,6 +9,7 @@ struct LibraryView: View {
     let onNew: () -> Void
     @State private var opening: KeptItem?
     @State private var deleting: KeptItem?
+    @Environment(PurchaseStore.self) private var purchases
     private var state: LibraryState { library.state }
 
     var body: some View {
@@ -44,7 +45,10 @@ struct LibraryView: View {
                     }
                     .pickerStyle(.segmented)
                 }
-                if let status = state.status { Text(status).font(.subheadline).secondary() }
+                if let status = state.status {
+                    Text(status).font(.subheadline).secondary()
+                    if purchases.state.sells, !purchases.state.subscribed { Button("Keep more") { _ = purchases.model.open(gate: .library, then: nil) }.foregroundStyle(Color(token: T.shared.accentPrimary)).frame(minHeight: 44) }
+                }
                 if state.offersSearch { search }
                 Problem(text: state.error)
             }

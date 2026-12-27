@@ -9,20 +9,23 @@
 /* Begin PBXFileReference section */
 		A00000000000000000000001 /* DecorAIt.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DecorAIt.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A00000000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A00000000000000000000020 /* DecorAItTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DecorAItTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A00000000000000000000003 /* DecorAIt */ = {isa = PBXFileSystemSynchronizedRootGroup; path = DecorAIt; sourceTree = "<group>"; };
 		A00000000000000000000004 /* Config */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Config; sourceTree = "<group>"; };
+		A00000000000000000000021 /* Tests */ = {isa = PBXFileSystemSynchronizedRootGroup; path = Tests; sourceTree = "<group>"; };
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		A00000000000000000000005 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000025 /* Frameworks */ = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
-		A00000000000000000000006 = {isa = PBXGroup; children = (A00000000000000000000003 /* DecorAIt */, A00000000000000000000004 /* Config */, A00000000000000000000002 /* Info.plist */, A00000000000000000000007 /* Products */, ); sourceTree = "<group>"; };
-		A00000000000000000000007 /* Products */ = {isa = PBXGroup; children = (A00000000000000000000001 /* DecorAIt.app */, ); name = Products; sourceTree = "<group>"; };
+		A00000000000000000000006 = {isa = PBXGroup; children = (A00000000000000000000003 /* DecorAIt */, A00000000000000000000004 /* Config */, A00000000000000000000021 /* Tests */, A00000000000000000000002 /* Info.plist */, A00000000000000000000007 /* Products */, ); sourceTree = "<group>"; };
+		A00000000000000000000007 /* Products */ = {isa = PBXGroup; children = (A00000000000000000000001 /* DecorAIt.app */, A00000000000000000000020 /* DecorAItTests.xctest */, ); name = Products; sourceTree = "<group>"; };
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -37,6 +40,18 @@
 			productName = DecorAIt;
 			productReference = A00000000000000000000001 /* DecorAIt.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A00000000000000000000022 /* DecorAItTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A00000000000000000000023;
+			buildPhases = (A00000000000000000000024 /* Sources */, A00000000000000000000025 /* Frameworks */, A00000000000000000000026 /* Resources */, );
+			buildRules = ();
+			dependencies = (A00000000000000000000027 /* PBXTargetDependency */, );
+			fileSystemSynchronizedGroups = (A00000000000000000000021 /* Tests */, );
+			name = DecorAItTests;
+			productName = DecorAItTests;
+			productReference = A00000000000000000000020 /* DecorAItTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
 		};
 /* End PBXNativeTarget section */
 
@@ -53,12 +68,13 @@
 			productRefGroup = A00000000000000000000007 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
-			targets = (A00000000000000000000008 /* DecorAIt */, );
+			targets = (A00000000000000000000008 /* DecorAIt */, A00000000000000000000022 /* DecorAItTests */, );
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		A0000000000000000000000B /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000026 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
@@ -76,7 +92,16 @@
 
 /* Begin PBXSourcesBuildPhase section */
 		A0000000000000000000000A /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+		A00000000000000000000024 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXContainerItemProxy section */
+		A00000000000000000000028 /* PBXContainerItemProxy */ = {isa = PBXContainerItemProxy; containerPortal = A0000000000000000000000C /* Project object */; proxyType = 1; remoteGlobalIDString = A00000000000000000000008; remoteInfo = DecorAIt; };
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		A00000000000000000000027 /* PBXTargetDependency */ = {isa = PBXTargetDependency; target = A00000000000000000000008 /* DecorAIt */; targetProxy = A00000000000000000000028 /* PBXContainerItemProxy */; };
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A00000000000000000000011 /* Debug */ = {
@@ -165,11 +190,38 @@
 			};
 			name = Release;
 		};
+		A00000000000000000000029 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = app.decorait.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/DecorAIt.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/DecorAIt";
+			};
+			name = Debug;
+		};
+		A0000000000000000000002A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = app.decorait.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/DecorAIt.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/DecorAIt";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
 		A0000000000000000000000D = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000011 /* Debug */, A00000000000000000000012 /* Release */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 		A0000000000000000000000E = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000013 /* Debug */, A00000000000000000000014 /* Release */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+		A00000000000000000000023 = {isa = XCConfigurationList; buildConfigurations = (A00000000000000000000029 /* Debug */, A0000000000000000000002A /* Release */, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
 /* End XCConfigurationList section */
 	};
 	rootObject = A0000000000000000000000C /* Project object */;

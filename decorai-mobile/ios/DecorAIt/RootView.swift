@@ -4,6 +4,7 @@ import SwiftUI
 
 struct RootView: View {
     let account: AccountStore
+    let purchases: PurchaseStore
     let room: RoomStore
     let area: AreaStore
     let arrange: ArrangeStore
@@ -18,13 +19,14 @@ struct RootView: View {
     /// Sent to sign in from another screen: back to it once that's done.
     @State private var returnTo: Screen?
 
+    private var sells: Bool { purchases.state.sells }
     private enum Screen { case design, plans, build, library, account }
     @Environment(\.webAuthenticationSession) private var browser
 
     var body: some View {
         TabView(selection: $tab) {
             Tab("Design", systemImage: "house", value: Screen.design) {
-                DesignView(room: room, area: area, arrange: arrange, shop: shop, fengShui: fengShui, share: share, premiumLeft: Int(account.state.premiumLeft)) { signIn(from: .design) }
+                DesignView(purchases: purchases, room: room, area: area, arrange: arrange, shop: shop, fengShui: fengShui, share: share, premiumLeft: Int(account.state.premiumLeft)) { signIn(from: .design) }
             }
             Tab("Plans", systemImage: "square.split.bottomrightquarter", value: Screen.plans) {
                 PlanView(plans: plans, renders: renders) { signIn(from: .plans) }
@@ -33,8 +35,9 @@ struct RootView: View {
             Tab("Library", systemImage: "square.grid.2x2", value: Screen.library) {
                 LibraryView(library: library, room: room) { signIn(from: .library) } onNew: { tab = .design }
             }
-            Tab("Account", systemImage: "person", value: Screen.account) { AccountView(account: account) }
+            Tab("Account", systemImage: "person", value: Screen.account) { AccountView(account: account, onPlans: sells ? { _ = purchases.model.open(gate: .plans, then: nil) } : nil) }
         }
+        .sellsHere(purchases, when: !fengShui.state.open)
         .onChange(of: tab) { if tab != .account { returnTo = nil } }
         .onChange(of: account.state.signedIn) { _, signedIn in if signedIn, let returnTo { tab = returnTo } }
         .onChange(of: library.state.opened) { _, opened in

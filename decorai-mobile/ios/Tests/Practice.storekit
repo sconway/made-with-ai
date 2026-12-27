@@ -1,0 +1,86 @@
+{
+  "identifier": "DEC0A170",
+  "nonRenewingSubscriptions": [],
+  "products": [
+    {
+      "displayPrice": "4.99",
+      "familyShareable": false,
+      "internalID": "6D000010",
+      "localizations": [
+        {
+          "description": "10 premium designs",
+          "displayName": "10 tokens",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "app.decorait.tokens.10",
+      "referenceName": "10 tokens",
+      "type": "Consumable"
+    },
+    {
+      "displayPrice": "9.99",
+      "familyShareable": false,
+      "internalID": "6D000020",
+      "localizations": [
+        {
+          "description": "20 premium designs",
+          "displayName": "20 tokens",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "app.decorait.tokens.20",
+      "referenceName": "20 tokens",
+      "type": "Consumable"
+    },
+    {
+      "displayPrice": "19.99",
+      "familyShareable": false,
+      "internalID": "6D000050",
+      "localizations": [
+        {
+          "description": "50 premium designs",
+          "displayName": "50 tokens",
+          "locale": "en_US"
+        }
+      ],
+      "productID": "app.decorait.tokens.50",
+      "referenceName": "50 tokens",
+      "type": "Consumable"
+    }
+  ],
+  "settings": {},
+  "subscriptionGroups": [
+    {
+      "id": "21000001",
+      "localizations": [],
+      "name": "DecorAIt",
+      "subscriptions": [
+        {
+          "adHocOffers": [],
+          "codeOffers": [],
+          "displayPrice": "19.99",
+          "familyShareable": false,
+          "groupNumber": 1,
+          "internalID": "6D000001",
+          "introductoryOffer": null,
+          "localizations": [
+            {
+              "description": "50 premium designs a month",
+              "displayName": "Monthly plan",
+              "locale": "en_US"
+            }
+          ],
+          "productID": "app.decorait.plan.monthly",
+          "recurringSubscriptionPeriod": "P1M",
+          "referenceName": "Monthly plan",
+          "subscriptionGroupID": "21000001",
+          "type": "RecurringSubscription"
+        }
+      ]
+    }
+  ],
+  "version": {
+    "major": 3,
+    "minor": 0
+  }
+}

@@ -4,6 +4,7 @@ import app.decorait.core.area.*
 import app.decorait.core.arrange.*
 import app.decorait.core.design.*
 import app.decorait.core.image.*
+import app.decorait.core.sell.*
 import kotlinx.serialization.json.*
 import okio.Buffer
 import okio.ByteString.Companion.decodeBase64
@@ -190,6 +191,17 @@ class WebParityTest {
             assertEquals(it.getValue("rows").jsonArray.map { r -> r.jsonObject.str("label") to r.jsonObject.str("value") }, LibraryText.details(design, design.createdAt?.let { "12/4/2026" }).map { r -> r.label to r.value })
         }
         rows("jobModels").forEach { assertEquals(it.str("out"), LibraryText.modelId(it.str("in"))) }
+    }
+
+    @Test fun theReasonsToBuyAreGivenAlike() = rows("gates").forEach {
+        val subscriber = it.getValue("isSubscriber").jsonPrimitive.boolean
+        val words = GateWords.of(Gate.entries.first { g -> g.id == it.str("gate") }, "39¢", "$24.99", 80, 12, 300, subscriber, it.getValue("month").jsonPrimitive.content)
+        assertEquals(it.str("title"), words.title)
+        assertEquals(it.getValue("blocked").jsonPrimitive.contentOrNull, words.blocked)
+        assertEquals(it.str("cost"), words.cost)
+        assertEquals(it.getValue("points").jsonArray.map { p -> p.jsonPrimitive.content }, words.planPoints)
+        fun flag(name: String) = it.getValue(name).jsonPrimitive.boolean
+        assertEquals(listOf(flag("tokensFirst"), flag("showTokens"), flag("showPlan")), listOf(words.tokensFirst, words.showTokens, words.showPlan))
     }
 
     @Test fun aChangedRoomIsDescribedAlike() = rows("roomAnswers").forEach {
