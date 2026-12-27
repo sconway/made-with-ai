@@ -3,6 +3,7 @@
 // inside ONE room. Neighboring rooms show through doorways, windows read as daylight, and the
 // image model gets an accurate blockout of the room to turn into a photograph.
 import * as THREE from 'three';
+import { furnitureParts } from './furniture.js';
 
 const CEILING_FT = 8.5;
 const DOOR_HEAD_FT = 6.8;
@@ -250,17 +251,28 @@ function signedArea(pts) {
 
 // ── scene ─────────────────────────────────────────────────────────────────────
 
-/** Render the guide for `room` seen from `view`. Returns a PNG data URL (GUIDE_W × GUIDE_H). */
-export function renderGuide(plan, room, view) {
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xdde6ee); // daylight outside the windows
+/** What a wall shows of itself while it's cut away, so the room still has an edge. */
+const LOW_WALL_FT = 0.4;
+
+/**
+ * The floor in 3D, in feet: X = plan x, Z = -plan y. The live view turns z over; the guide flips its picture.
+ * @param {object} [options]
+ * @param {object} [options.room] gets the warmer floor
+ * @param {boolean} [options.open] for looking in from above: no ceilings, detailed furniture, and walls that can be cut away
+ * @returns {{ root: THREE.Group, walls: Array<{ wall: object, full: THREE.Group, low: THREE.Group }>, dispose: () => void }}
+ */
+export function buildFloor(plan, { room = null, open = false } = {}) {
+    const root = new THREE.Group();
     const disposables = [];
     const mat = (color, extra = {}) => { const m = new THREE.MeshStandardMaterial({ color, roughness: 0.92, ...extra }); disposables.push(m); return m; };
     const wallMat = mat(0xece7dd, { side: THREE.DoubleSide });
     const glassMat = mat(0xf4f8fb, { emissive: 0xe9f1f7, emissiveIntensity: 0.9, roughness: 0.2 });
     const frameMat = mat(0xffffff);
 
-    // A box between two plan points, from y0 to y1 (feet). World: X = plan x, Z = -plan y.
+    const capMat = open && mat(0x5d564c);
+    let into = root;
+
+    // A box between two plan points, from y0 to y1 (feet).
     const slab = (p, q, y0, y1, thick, material) => {
         const dx = q.x - p.x, dz = -(q.y - p.y), len = Math.hypot(dx, dz);
         if (len < 0.02 || y1 - y0 < 0.01) return;
@@ -269,20 +281,29 @@ export function renderGuide(plan, room, view) {
         const mesh = new THREE.Mesh(geo, material);
         mesh.position.set((p.x + q.x) / 2, (y0 + y1) / 2, -(p.y + q.y) / 2);
         mesh.rotation.y = Math.atan2(-dz, dx);
-        scene.add(mesh);
+        into.add(mesh);
     };
 
     // Walls with door and window openings cut out
+    const walls = [];
     for (const wall of plan.walls) {
         const dx = wall.b.x - wall.a.x, dy = wall.b.y - wall.a.y, L = Math.hypot(dx, dy);
         if (L < 0.05) continue;
         const at = (t) => ({ x: wall.a.x + (dx / L) * t, y: wall.a.y + (dy / L) * t });
         const t = Math.max(0.25, wall.thickness);
+        // From outside, corners show: each wall runs on to the far face of the next
+        const reach = open ? t / 2 : 0;
+        const full = new THREE.Group(), low = new THREE.Group();
+        if (open) { root.add(full, low); walls.push({ wall, full, low }); into = full; }
         const ops = (wall.openings || []).map(o => ({ ...o, s: Math.max(0, o.position * L - o.width / 2), e: Math.min(L, o.position * L + o.width / 2) }))
             .filter(o => o.e > o.s).sort((a, b) => a.s - b.s);
-        let cursor = 0;
+        const solid = (s, e) => {
+            slab(at(s), at(e), 0, CEILING_FT, t, wallMat);
+            if (open) { into = low; slab(at(s), at(e), 0, LOW_WALL_FT, t, capMat); into = full; }
+        };
+        let cursor = -reach;
         for (const o of ops) {
-            if (o.s > cursor) slab(at(cursor), at(o.s), 0, CEILING_FT, t, wallMat);
+            if (o.s > cursor) solid(cursor, o.s);
             if (o.type === 'window') {
                 slab(at(o.s), at(o.e), 0, SILL_FT, t, wallMat);
                 slab(at(o.s), at(o.e), WINDOW_HEAD_FT, CEILING_FT, t, wallMat);
@@ -296,7 +317,9 @@ export function renderGuide(plan, room, view) {
             }
             cursor = Math.max(cursor, o.e);
         }
-        if (cursor < L) slab(at(cursor), at(L), 0, CEILING_FT, t, wallMat);
+        if (cursor < L + reach) solid(cursor, L + reach);
+        if (open) slab(at(-reach), at(L + reach), CEILING_FT, CEILING_FT + 0.04, t, capMat);
+        into = root;
     }
 
     // Floors and ceilings for every room; the chosen room gets the warmer floor
@@ -310,8 +333,8 @@ export function renderGuide(plan, room, view) {
         const ceilGeo = floorGeo.clone();
         ceilGeo.translate(0, CEILING_FT, 0);
         disposables.push(floorGeo, ceilGeo);
-        scene.add(new THREE.Mesh(floorGeo, mat(r === room ? 0xb89576 : 0xc4a888, { side: THREE.DoubleSide })));
-        scene.add(new THREE.Mesh(ceilGeo, mat(0xf5f3ef, { side: THREE.DoubleSide })));
+        root.add(new THREE.Mesh(floorGeo, mat(r === room ? 0xb89576 : 0xc4a888, { side: THREE.DoubleSide })));
+        if (!open) root.add(new THREE.Mesh(ceilGeo, mat(0xf5f3ef, { side: THREE.DoubleSide })));
     }
 
     // Furniture in every room (stairs as real steps)
@@ -333,7 +356,23 @@ export function renderGuide(plan, room, view) {
             }
             group.position.set(f.cx, 0, -f.cy);
             group.rotation.y = rot;
-            scene.add(group);
+            root.add(group);
+            continue;
+        }
+        if (open) {
+            const group = new THREE.Group();
+            for (const part of furnitureParts(f.typeId, Math.max(f.w, 0.2), Math.max(f.h, 0.2))) {
+                const tall = part.z1 - part.z0;
+                const geo = part.round === 'ball' ? new THREE.SphereGeometry(0.5, 14, 10) : part.round ? new THREE.CylinderGeometry(0.5, 0.5, 1, 20) : new THREE.BoxGeometry(1, 1, 1);
+                disposables.push(geo);
+                const m = new THREE.Mesh(geo, mat(part.color, part.clear ? { transparent: true, opacity: 0.35 } : {}));
+                m.scale.set(part.w, tall, part.d);
+                m.position.set(part.x, part.z0 + tall / 2, -part.y);
+                group.add(m);
+            }
+            group.position.set(f.cx, 0, -f.cy);
+            group.rotation.y = rot;
+            root.add(group);
             continue;
         }
         const h = furnitureHeight(f.typeId);
@@ -342,8 +381,18 @@ export function renderGuide(plan, room, view) {
         const m = new THREE.Mesh(geo, mat(furnitureColor(f.typeId)));
         m.position.set(f.cx, h / 2, -f.cy);
         m.rotation.y = rot;
-        scene.add(m);
+        root.add(m);
     }
+
+    return { root, walls, dispose: () => disposables.forEach(d => d.dispose()) };
+}
+
+/** Render the guide for `room` seen from `view`. Returns a PNG data URL (GUIDE_W × GUIDE_H). */
+export function renderGuide(plan, room, view) {
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0xdde6ee); // daylight outside the windows
+    const floor = buildFloor(plan, { room });
+    scene.add(floor.root);
 
     // Light: soft sky fill, daylight through the windows, a ceiling light in the chosen room
     scene.add(new THREE.HemisphereLight(0xffffff, 0xb7b2a8, 1.35));
@@ -378,7 +427,7 @@ export function renderGuide(plan, room, view) {
     ctx.drawImage(renderer.domElement, 0, 0);
     const dataUrl = out.toDataURL('image/png');
 
-    disposables.forEach(d => d.dispose && d.dispose());
+    floor.dispose();
     renderer.dispose();
     renderer.forceContextLoss && renderer.forceContextLoss();
     return dataUrl;

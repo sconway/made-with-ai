@@ -1020,6 +1020,7 @@
                             <span id="zoom-level">100%</span>
                             <button type="button" id="zoom-in-btn" class="canvas-zoom-btn" aria-label="Zoom in" data-tooltip="Zoom in">+</button>
                             <button type="button" id="zoom-fit-btn" class="canvas-zoom-btn canvas-zoom-fit" aria-label="Fit to screen" data-tooltip="Fit to screen">Fit</button>
+                            <button type="button" id="plan-3d-btn" class="canvas-zoom-btn canvas-zoom-fit" aria-pressed="false" aria-label="3D view beside the plan" data-tooltip="3D view">3D</button>
                         </div>
                         <span id="mouse-coords">0' 0" × 0' 0"</span>
                     </div>
@@ -1038,6 +1039,18 @@
                 </div>
             </div>
             
+            <!-- The plan in 3D, beside it (src/room3d/live.js) -->
+            <section class="plan-3d" id="plan-3d" aria-label="3D view" hidden>
+                <div class="plan-3d-bar">
+                    <h3>3D view</h3>
+                    <button type="button" id="plan-3d-reset" class="canvas-zoom-btn">Reset view</button>
+                    <button type="button" id="plan-3d-render" class="canvas-zoom-btn">Render a room</button>
+                    <button type="button" id="plan-3d-close" class="canvas-zoom-btn" aria-label="Close 3D view"><i data-feather="x" aria-hidden="true"></i></button>
+                </div>
+                <div class="plan-3d-stage" id="plan-3d-stage"></div>
+                <p class="plan-3d-note" id="plan-3d-note" role="status" hidden></p>
+            </section>
+
             <!-- Right Panel - Furniture Library -->
             <div class="furniture-panel layout-sidebar" id="furniture-panel">
                 <!-- Phones: the panel is a sheet along the bottom; this opens and closes it. -->

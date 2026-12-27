@@ -382,6 +382,17 @@ const FloorPlanEditor = (() => {
         document.getElementById('zoom-in-btn')?.addEventListener('click', () => setZoom(zoom + 0.1));
         document.getElementById('zoom-out-btn')?.addEventListener('click', () => setZoom(zoom - 0.1));
         document.getElementById('zoom-fit-btn')?.addEventListener('click', fitToContent);
+        document.getElementById('plan-3d-btn')?.addEventListener('click', () => toggleLive3D());
+        document.getElementById('plan-3d-close')?.addEventListener('click', () => {
+            toggleLive3D(false);
+            document.getElementById('plan-3d-btn').focus();
+        });
+        document.getElementById('plan-3d-reset')?.addEventListener('click', () => live3D?.reset());
+        document.getElementById('plan-3d-render')?.addEventListener('click', () => {
+            // The same window as in the Export menu, so the same rule
+            if (document.getElementById('layout-export-btn').getAttribute('data-subscription-locked') === '1') window.__decoraitShowSubscribeModal?.();
+            else openRoom3DModal();
+        });
 
         // Import floor plan from image
         const importBtn = document.getElementById('import-floor-plan-btn');
@@ -711,6 +722,7 @@ const FloorPlanEditor = (() => {
         { keys: 'Two fingers, pinch', desc: 'Zoom' },
         { keys: 'Two fingers, drag', desc: 'Pan' },
         { keys: '− + Fit', desc: 'Zoom buttons under the plan' },
+        { keys: '3D', desc: 'See the plan in 3D beside it; drag to turn it' },
     ];
 
     /** A tool hint in touch words: tap, not click; no Shift. */
@@ -7446,6 +7458,51 @@ const FloorPlanEditor = (() => {
             onQuota: () => window.__decoraitShowSubscribeModal?.(),
             onRedesign: (url, opts) => window.__decoraitRedesignRender(url, opts)
         });
+    }
+
+    // ── Live 3D view ──────────────────────────────────────────────────────
+    let live3D = null;
+    let watch3D = null;
+    /** Raised by every open and close, so a slow download can't open a view that was closed meanwhile. */
+    let live3DTurn = 0;
+
+    async function toggleLive3D(open = document.getElementById('plan-3d').hidden) {
+        const panel = document.getElementById('plan-3d');
+        const note = document.getElementById('plan-3d-note');
+        if (open !== panel.hidden) return;
+        const turn = ++live3DTurn;
+        panel.hidden = !open;
+        document.getElementById('plan-3d-btn').setAttribute('aria-pressed', String(open));
+        // The plan has less room now, or more
+        requestAnimationFrame(fitToContent);
+        if (!open) {
+            watch3D?.disconnect();
+            live3D?.destroy();
+            live3D = watch3D = null;
+            return;
+        }
+        const say = (text) => { note.textContent = text; note.hidden = !text; };
+        say('Opening the 3D view…');
+        try {
+            const { openLiveView } = await import('./room3d/live.js');
+            if (turn !== live3DTurn) return;
+            live3D = openLiveView(document.getElementById('plan-3d-stage'), () => buildRenderPlan(() => ''), {
+                onContent: (any) => say(any ? '' : 'Draw a room and it appears here.'),
+            });
+        } catch (err) {
+            if (turn !== live3DTurn) return;
+            console.error('The 3D view did not open:', err);
+            say('The 3D view didn’t open. Close it and try again, or check that your browser allows 3D graphics.');
+            return;
+        }
+        // Whatever changes the plan redraws it: a drag, an undo, a plan just opened
+        let due = 0;
+        watch3D = new MutationObserver(() => {
+            due ||= requestAnimationFrame(() => { due = 0; live3D?.refresh(); });
+        });
+        for (const layer of [wallsLayer, furnitureLayer, roomsLayer]) {
+            watch3D.observe(layer, { childList: true, subtree: true, attributes: true, attributeFilter: ['transform', 'd', 'x1', 'y1', 'x2', 'y2', 'points'] });
+        }
     }
 
     function handleCanvasDoubleClick(e) {

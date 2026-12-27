@@ -5444,6 +5444,79 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   gap: 4px;
 }
 
+/* The plan in 3D, beside it */
+.layout-canvas-container { container: plan-area / inline-size; }
+@container plan-area (max-width: 680px) {
+  .canvas-status { min-width: 0; gap: 8px; padding: 8px; }
+  .canvas-status #mouse-coords,
+  .canvas-status .my-layouts-toggle span { display: none; }
+}
+@container plan-area (max-width: 400px) {
+  .canvas-status { grid-template-columns: auto auto auto; justify-content: space-between; gap: 6px; }
+  .canvas-status-left,
+  .canvas-status .canvas-zoom-controls { gap: 4px; }
+  .canvas-status-start,
+  .canvas-status-end { gap: 0; }
+  .canvas-status #zoom-level { display: none; }
+}
+@media (pointer: coarse) {
+  .canvas-status .my-layouts-toggle,
+  .plan-3d-bar .canvas-zoom-btn { min-width: 44px; min-height: 44px; justify-content: center; }
+}
+.plan-3d {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--color-border-subtle);
+  background: linear-gradient(#e9edf1, #f8f6f2);
+}
+.plan-3d[hidden] { display: none; }
+.plan-3d-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: var(--color-bg-primary);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+.plan-3d-bar h3 {
+  flex: 1;
+  margin: 0;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+}
+.plan-3d-bar .canvas-zoom-btn { font-size: 13px; white-space: nowrap; }
+.plan-3d-bar svg { width: 16px; height: 16px; }
+.plan-3d-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; }
+.plan-3d-stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+.plan-3d-stage canvas:active { cursor: grabbing; }
+.plan-3d-stage canvas:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: -2px; }
+.plan-3d-note {
+  position: absolute;
+  inset: 50% 24px auto;
+  margin: 0;
+  text-align: center;
+  font-size: 0.875rem;
+  color: var(--color-text-secondary);
+  pointer-events: none;
+}
+.canvas-zoom-btn[aria-pressed="true"] {
+  border-color: var(--primary-color);
+  color: var(--primary-color);
+}
+
 /* Right Panel - Furniture Library */
 .furniture-panel {
   width: 260px;
@@ -13001,7 +13074,17 @@ img.img-pending {
     min-height: 44px;
     justify-content: center;
   }
+  .canvas-status #zoom-level { display: none; }  /* so the bar stays one row */
   .layout-empty-hint-body { display: none; }  /* drag-and-drop is a desktop thing */
+
+  /* 3D: under the plan, and it clears the sheet's bar in the plan's place. */
+  .layout-canvas-container:has(+ .plan-3d:not([hidden])) { flex-basis: 0; margin-bottom: 0; }
+  .plan-3d {
+    margin-bottom: 56px;
+    border-left: 0;
+    border-top: 1px solid var(--color-border-subtle);
+  }
+  .plan-3d-bar { padding: 4px 8px; }
 
   /* Furniture: a sheet, closed to a bar, opened to most of the plan. */
   .furniture-panel,

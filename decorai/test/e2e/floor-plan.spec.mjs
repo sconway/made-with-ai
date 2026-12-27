@@ -9,7 +9,7 @@ const USER = {
 };
 
 /** The editor, open for a subscriber, with the server mocked. */
-async function openEditor(page, { layouts = {} } = {}) {
+async function openEditor(page, { layouts = {}, subscribed = true } = {}) {
   const seen = { saves: [], errors: [] };
   page.on('pageerror', (e) => seen.errors.push(String(e)));
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -23,7 +23,7 @@ async function openEditor(page, { layouts = {} } = {}) {
     if (pathname === '/health') return json({ ok: true });
     if (pathname === '/api/config') return json({ supabaseUrl: 'https://smoke-test.supabase.invalid', supabaseAnonKey: 'k', stripePublishableKey: '', tokenPacks: [], subscription: { amount: 1999, monthlyLimit: 50 }, gaMeasurementId: '', anonGenerationsEnabled: true, oauthProviders: [], shareLinksEnabled: true, roomsEnabled: true });
     if (pathname === '/api/credits') return json({ credits: 5 });
-    if (pathname === '/api/subscription') return json({ isActive: true });
+    if (pathname === '/api/subscription') return json({ isActive: subscribed });
     if (pathname === '/api/layout') return json({ state: null });
     const method = route.request().method();
     const id = pathname.split('/').pop();
@@ -45,12 +45,12 @@ async function openEditor(page, { layouts = {} } = {}) {
     return layout ? json(layout) : json({ error: 'not found' }, 404);
   });
   await page.goto('/plan');
-  await ready(page);
+  await ready(page, subscribed);
   return seen;
 }
 
-async function ready(page) {
-  await page.waitForFunction(() => window.__decoraitHasSubscription === true);
+async function ready(page, subscribed = true) {
+  await page.waitForFunction((is) => window.__decoraitHasSubscription === is, subscribed);
   await expect(page.locator('#layout-editor-screen')).toBeVisible();
   await expect(page.locator('#ruler-top')).toBeAttached();
 }
@@ -753,4 +753,144 @@ test('a render waits while a design is still being made, so the design cannot la
   await expect(page.locator('.rr-stage-error')).toContainText('A design is still being made');
   await expect(page.locator('#layout-editor-screen')).toBeVisible();
   expect(seen.errors).toEqual([]);
+});
+
+/** A furnished two-room home with doors and windows. */
+const HOME = {
+  corners: [[0, 0], [900, 0], [1500, 0], [1500, 700], [900, 700], [0, 700]].map(([x, y], i) => ({ id: `c${i}`, x: x + 500, y: y + 500, wallIds: [] })),
+  walls: [
+    [0, 1, [{ id: 'win1', type: 'window', position: 0.5, width: 300 }]], [1, 2, [{ id: 'win2', type: 'window', position: 0.5, width: 200 }]], [2, 3], [3, 4], [4, 5, [{ id: 'd1', type: 'door', position: 0.3, width: 150 }]],
+    [5, 0, [{ id: 'win3', type: 'window', position: 0.5, width: 250 }]], [1, 4, [{ id: 'd2', type: 'door', position: 0.75, width: 150 }]],
+  ].map(([a, b, openings = []], i) => ({ id: `w${i}`, startId: `c${a}`, endId: `c${b}`, openings })),
+  furniture: [
+    ['sofa', 700, 1000, 350, 150, 180], ['coffee-table', 780, 860, 200, 100, 0], ['tv-stand', 750, 520, 250, 75, 0], ['armchair', 540, 820, 150, 150, 270], ['floor-plant', 520, 520, 75, 75, 0], ['bookshelf', 1190, 520, 200, 50, 0],
+    ['queen-bed', 1570, 515, 250, 325, 0], ['nightstand', 1450, 520, 100, 100, 0], ['wardrobe', 1750, 1090, 200, 100, 180],
+  ].map(([typeId, x, y, width, height, rotation], i) => ({ id: `f${i}`, typeId, name: typeId, x, y, width, height, rotation })),
+  labels: [],
+};
+const live = (page) => page.locator('#plan-3d-stage canvas');
+/** The 3D view's picture, once it has settled. */
+async function livePicture(page) {
+  await page.waitForTimeout(250);
+  return (await live(page).screenshot()).toString('base64');
+}
+
+test('the 3D view opens beside the plan and follows every change: drawing, dragging, undo', async ({ page }) => {
+  const seen = await openEditor(page);
+  await page.locator('#plan-3d-btn').click();
+  await expect(page.locator('#plan-3d-note')).toHaveText('Draw a room and it appears here.');
+  const plan = await page.locator('.layout-canvas-container').boundingBox(), panel = await page.locator('#plan-3d').boundingBox();
+  expect(panel.x).toBeGreaterThanOrEqual(plan.x + plan.width - 1);
+  expect(Math.abs(panel.width - plan.width)).toBeLessThan(4);
+  const empty = await livePicture(page);
+  await room(page, 3, 3, 13, 13);
+  await expect(page.locator('#plan-3d-note')).toBeHidden();
+  const drawn = await livePicture(page);
+  expect(drawn).not.toBe(empty);
+
+  // While a wall is being dragged, before it's let go.
+  await tool(page, 'select');
+  await page.mouse.move(...await at(page, 13, 8));
+  await page.mouse.down();
+  await page.mouse.move(...await at(page, 16, 8), { steps: 6 });
+  expect(await livePicture(page)).not.toBe(drawn);
+  await page.mouse.up();
+  await undo(page);
+  expect(await livePicture(page)).toBe(drawn);
+  await page.locator('#plan-3d-close').click();
+  await expect(page.locator('#plan-3d')).toBeHidden();
+  await expect(live(page)).toHaveCount(0);
+  await expect(page.locator('#plan-3d-btn')).toBeFocused();
+  expect(seen.errors).toEqual([]);
+});
+
+test('the 3D view turns by mouse and keyboard without touching the plan, and Reset puts it back', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, HOME);
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  const start = await livePicture(page);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/live.png` });
+  const before = JSON.stringify(await state(page));
+  const box = await live(page).boundingBox();
+  await page.mouse.move(box.x + 200, box.y + 300);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 330, box.y + 260, { steps: 6 });
+  await page.mouse.up();
+  const turned = await livePicture(page);
+  expect(turned).not.toBe(start);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/live-turned.png` });
+  await page.locator('#plan-3d-reset').click();
+  expect(await livePicture(page)).toBe(start);
+  await live(page).focus();
+  for (const key of ['ArrowLeft', 'ArrowUp', '+']) await page.keyboard.press(key);
+  expect(await livePicture(page)).not.toBe(start);
+  expect(JSON.stringify(await state(page))).toBe(before);
+  expect(seen.errors).toEqual([]);
+});
+
+test('on a phone the 3D view shares the screen with the plan', async ({ page }) => {
+  await openEditor(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await load(page, HOME);
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  await page.waitForTimeout(400);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/live-phone.png` });
+  const plan = await page.locator('#layout-canvas-wrapper').boundingBox(), view = await live(page).boundingBox();
+  expect(plan.height).toBeGreaterThan(130);
+  expect(view.height).toBeGreaterThan(200);
+  expect(view.width).toBeGreaterThan(380);
+  expect(view.y).toBeGreaterThan(plan.y + plan.height);
+  for (const id of ['#plan-3d-close', '#plan-3d-render', '#plan-3d-btn']) await expect(page.locator(id)).toBeInViewport({ ratio: 1 });
+});
+
+test('without a subscription the 3D view is free, and Render a room in it asks to subscribe as Export does', async ({ page }) => {
+  await openEditor(page, { subscribed: false });
+  await load(page, HOME);
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  await expect(page.locator('#layout-export-btn')).toHaveAttribute('data-subscription-locked', '1');
+  await page.evaluate(() => { window.asked = 0; window.__decoraitShowSubscribeModal = () => { window.asked++; }; });
+  await page.locator('#plan-3d-render').click();
+  expect(await page.evaluate(() => window.asked)).toBe(1);
+  await expect(page.locator('.rr-btn')).toHaveCount(0);
+});
+
+test('the bar under a plan narrowed by the 3D view keeps its buttons apart', async ({ page }) => {
+  await openEditor(page);
+  await page.locator('#plan-3d-btn').click();
+  for (const width of [1440, 1100]) {
+    await page.setViewportSize({ width, height: 900 });
+    const boxes = await page.locator('.canvas-status button:visible').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.right]).sort((a, b) => a[0] - b[0]));
+    boxes.slice(1).forEach(([left], i) => expect(left).toBeGreaterThanOrEqual(boxes[i][1]));
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/bar-${width}.png` });
+    const plan = await page.locator('.layout-canvas-container').boundingBox();
+    expect(boxes.at(-1)[1]).toBeLessThanOrEqual(plan.x + plan.width);
+  }
+});
+
+test('on a phone held sideways the 3D view opens beside the plan, with finger-sized buttons', async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  await openEditor(page);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.reload();
+  await ready(page);
+  await load(page, HOME);
+  await page.locator('#plan-3d-btn').tap();
+  await expect(live(page)).toBeVisible();
+  await page.waitForTimeout(400);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/live-sideways.png` });
+  const plan = await page.locator('.layout-canvas-container').boundingBox(), view = await live(page).boundingBox();
+  expect(view.x).toBeGreaterThanOrEqual(plan.x + plan.width - 1);
+  expect(view.height).toBeGreaterThan(180);
+  for (const button of await page.locator('.plan-3d-bar button, .canvas-status .my-layouts-toggle, .canvas-status .canvas-zoom-btn').all()) {
+    const box = await button.boundingBox();
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+    expect(box.x + box.width).toBeLessThanOrEqual(844);
+  }
+  const bar = await page.locator('.canvas-status button:visible').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.right]).sort((a, b) => a[0] - b[0]));
+  bar.slice(1).forEach(([left], i) => expect(left).toBeGreaterThanOrEqual(bar[i][1]));
+  await context.close();
 });
