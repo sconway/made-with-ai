@@ -5,17 +5,15 @@ import { renderGuide, viewpointsFor, describeRoom, roomBrief } from './scene.js'
 import { finishBrief, finishLabel } from './finishes.js';
 import { formatArea, formatLength } from '../planGeometry.js';
 import { ROOM_STYLES } from '../homeStyles.js';
+import { memory, rendersFor, addRender, whileMaking, saveRender, windowKeys } from './renders.js';
 
 export { ROOM_STYLES };
 
 const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const r2 = (v) => Math.round(v * 100) / 100;
 
-// remembered between openings while the page is open
-const memory = { styleId: 'modern', renders: new Map() }; // key `${roomKey}` → [{ url, viewLabel, styleLabel }]
-
 /**
- * @param plan   { rooms: [{ id, key, name, points, finish }], walls, furniture } in feet (see scene.js)
+ * @param plan   { rooms: [{ id, key, renderKey, name, points, finish }], walls, furniture } in feet (see scene.js)
  * @param opts.generate  async (guideDataUrl, { stylePrompt, roomBrief, finishes, roomName }) => imageUrl
  * @param opts.onQuota   called when generation is refused for quota (dialog closes first)
  * @param opts.onRedesign  async (imageUrl, { signal }) => opens a render in the redesign flow, behind this dialog,
@@ -198,8 +196,6 @@ export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, init
     });
 
     // ── stage ───────────────────────────────────────────────────────────
-    const rendersFor = (room) => memory.renders.get(room.key) || [];
-
     function drawStage() {
         const list = rendersFor(state.room);
         const showRender = state.shown === 'render' && state.current;
@@ -285,10 +281,10 @@ export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, init
         modal.classList.add('is-busy');
         drawViews(); drawStyles(); drawStage();
         try {
-            const url = await generate(guide, { stylePrompt: style.prompt, roomBrief: roomBrief(plan, room, view), finishes: finishBrief(room.finish), roomName: room.name || '' });
+            const url = await whileMaking(room, () => generate(guide, { stylePrompt: style.prompt, roomBrief: roomBrief(plan, room, view), finishes: finishBrief(room.finish), roomName: room.name || '' }));
             if (!url) throw new Error('The render came back empty. Try again.');
             const entry = { url, viewLabel: view.label, styleLabel: style.label };
-            memory.renders.set(room.key, [...rendersFor(room), entry]);
+            addRender(room, entry);
             if (state.room === room) { state.current = entry; state.shown = 'render'; }
         } catch (err) {
             if (err && err.code === 'QUOTA_EXCEEDED') { close(); onQuota?.(); return; }
@@ -304,19 +300,7 @@ export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, init
         }
     }
 
-    async function download() {
-        if (!state.current) return;
-        const name = `${(state.room.name || 'room').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${state.current.styleLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.png`;
-        try {
-            const blob = await (await fetch(state.current.url)).blob();
-            const href = URL.createObjectURL(blob);
-            const a = Object.assign(document.createElement('a'), { href, download: name });
-            document.body.appendChild(a); a.click(); a.remove();
-            setTimeout(() => URL.revokeObjectURL(href), 1000);
-        } catch {
-            window.open(state.current.url, '_blank', 'noopener');
-        }
-    }
+    const download = () => state.current && saveRender(state.current, state.room.name);
 
     /** Hand the render on screen to the redesign flow, where every style is. */
     async function redesign() {
@@ -346,14 +330,7 @@ export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, init
         document.body.classList.remove('rr-open');
         prevFocus?.focus?.();
     }
-    function onKey(e) {
-        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
-        if (e.key !== 'Tab') return;
-        const els = [...modal.querySelectorAll('button, input, [tabindex="0"]')].filter(el => !el.disabled && el.offsetParent !== null);
-        if (!els.length) return;
-        if (e.shiftKey && document.activeElement === els[0]) { e.preventDefault(); els[els.length - 1].focus(); }
-        else if (!e.shiftKey && document.activeElement === els[els.length - 1]) { e.preventDefault(); els[0].focus(); }
-    }
+    const onKey = windowKeys(modal, close);
     document.addEventListener('keydown', onKey, true);
     modal.addEventListener('click', (e) => {
         const action = e.target.closest('[data-action]')?.dataset.action;

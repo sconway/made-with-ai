@@ -5523,3 +5523,211 @@ test('on a phone, a home style is picked from the options and the plan is in vie
   expect(looks(await state(page))).toEqual(['light-oak light-gray', 'light-oak white', 'light-oak white']);
   await context.close();
 });
+
+// ── Render every room ──────────────────────────────────────────────────────
+const gallery = (page) => page.locator('.rg-modal');
+const galleryCard = (page, name) => gallery(page).locator('.rg-card', { has: page.locator('strong', { hasText: new RegExp(`^${name}$`) }) });
+const galleryGo = (page) => gallery(page).locator('[data-action="render"]');
+const galleryNote = (page) => gallery(page).locator('.rr-note');
+const openGallery = async (page) => { await page.locator('#render-all-btn').evaluate((el) => el.click()); await expect(gallery(page)).toBeVisible(); };
+/** Answer renders by hand, with `left` generations to use. `asked`: each one's prompt and a way to answer it. */
+async function renders(page, left = 40) {
+  const asked = [], usage = { left };
+  await page.route('**/api/credits', (r) => r.fulfill({ json: { credits: 0 } }));
+  await page.route('**/api/subscription/usage', (r) => r.fulfill({ json: { used: 50 - usage.left, limit: 50, remaining: usage.left } }));
+  await page.route(/\/openai\/image-edit/, (route) => {
+    const { prompt, imageBase64 } = route.request().postDataJSON();
+    asked.push({
+      prompt,
+      done: () => { usage.left--; return route.fulfill({ json: { imageUrls: [imageBase64], savedDesignId: null } }); },
+      fail: (status = 500, json = { error: 'No luck' }) => route.fulfill({ status, json }),
+    });
+  });
+  return { asked, usage };
+}
+
+test('every room is rendered in the home’s style, two at a time, once the cost is said, into a gallery', async ({ page }) => {
+  const seen = await openEditor(page);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR);
+  await useStyle(page, 'Farmhouse');
+  const before = await state(page);
+  await openGallery(page);
+  await expect(gallery(page).locator('.rg-card')).toHaveCount(3);
+  await expect(gallery(page).locator('#rg-style')).toHaveValue('farmhouse');
+  await expect(galleryCard(page, 'Hall').locator('input')).not.toBeChecked(); // nobody asked for it
+  await expect(galleryNote(page)).toHaveText('This uses 2 premium generations of the 40 you have left and takes about 1 minute.');
+  await galleryCard(page, 'Hall').locator('input').check();
+  await expect(galleryNote(page)).toHaveText('This uses 3 premium generations of the 40 you have left and takes about 2 minutes.');
+  await expect(galleryGo(page)).toBeEnabled();
+  expect(asked).toHaveLength(0); // not before the button
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/gallery-before.png` });
+
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(2);
+  await page.waitForTimeout(200);
+  expect(asked).toHaveLength(2);
+  await expect(gallery(page).locator('[data-state="making"]')).toHaveCount(2);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/gallery-making.png` });
+  await page.keyboard.press('Escape'); // nor is a click beside it the end of it
+  await gallery(page).click({ position: { x: 3, y: 3 } });
+  await expect(gallery(page)).toBeVisible();
+  await asked[0].done();
+  await expect.poll(() => asked.length).toBe(3);
+  await expect(galleryNote(page)).toHaveText('1 of 3 done. Keep this tab open.');
+  await asked[1].done(); await asked[2].done();
+  await expect(gallery(page).locator('[data-state="done"]')).toHaveCount(3);
+  for (const { prompt } of asked) expect(prompt).toContain('modern farmhouse interior');
+  expect(asked.filter(({ prompt }) => prompt.includes('Bedroom, about'))).toHaveLength(1);
+  await expect(galleryNote(page)).toContainText('kept only until you close or reload this tab');
+  await expect(galleryGo(page)).toBeDisabled();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/gallery-done.png` });
+
+  // One at a time, big
+  await galleryCard(page, 'Bedroom').locator('.rg-picture').click();
+  await expect(page.locator('.rg-big-name')).toHaveText('Bedroom, Farmhouse');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/gallery-big.png` });
+  await gallery(page).locator('[data-action="next"]').click();
+  await expect(page.locator('.rg-big-name')).not.toHaveText('Bedroom, Farmhouse');
+  await gallery(page).locator('[data-action="previous"]').click();
+  let file = page.waitForEvent('download');
+  await gallery(page).locator('[data-action="download"]').click();
+  expect((await file).suggestedFilename()).toBe('bedroom-farmhouse.png');
+  await page.keyboard.press('Escape'); // back to all of them, not out
+  await expect(gallery(page).locator('.rg-grid')).toBeVisible();
+  const files = []; page.on('download', (d) => files.push(d.suggestedFilename()));
+  await gallery(page).locator('[data-action="download-all"]').click();
+  await expect.poll(() => files.sort()).toEqual(['bedroom-farmhouse.png', 'hall-farmhouse.png', 'living-room-farmhouse.png']);
+
+  // Another style has none yet; the one that has them still does, here and in Render a room
+  await gallery(page).locator('#rg-style').selectOption('coastal');
+  await expect(galleryGo(page)).toHaveText('Render 2 rooms');
+  await expect(galleryNote(page)).toContainText('of the 37 you have left');
+  await page.keyboard.press('Escape');
+  await expect(gallery(page)).toHaveCount(0);
+  await openGallery(page);
+  await expect(gallery(page).locator('[data-state="done"]')).toHaveCount(3);
+  await page.keyboard.press('Escape');
+  await page.locator('#generate-3d-room-btn').evaluate((el) => el.click());
+  await expect(page.locator('.rr-history button')).toHaveCount(1);
+  await page.keyboard.press('Escape');
+  expect(await state(page)).toEqual(before);
+  // The same rooms in another plan aren't these
+  await load(page, NAMED_PAIR);
+  await openGallery(page);
+  await expect(gallery(page).locator('[data-state="done"]')).toHaveCount(0);
+  expect(asked).toHaveLength(3);
+  expect(seen.errors).toEqual([]);
+});
+
+test('rendering every room can be stopped, and closing it starts no more but keeps those being made', async ({ page }) => {
+  await openEditor(page);
+  const { asked } = await renders(page);
+  await load(page, HOUSE);
+  await openGallery(page);
+  await expect(gallery(page).locator('.rg-room-said', { hasText: '2nd floor' }).first()).toBeVisible();
+  const rooms = await gallery(page).locator('.rg-card').count();
+  for (const box of await gallery(page).locator('.rg-card input').all()) await box.check();
+  expect(rooms).toBeGreaterThan(3);
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(2);
+  await galleryGo(page).click(); // now Stop
+  await expect(galleryNote(page)).toHaveText('Stopping once the ones being made are done.');
+  await asked[0].done(); await asked[1].done();
+  await expect(gallery(page).locator('[data-state="done"]')).toHaveCount(2); // each floor's rooms are its own
+  await expect(galleryGo(page)).toHaveText(`Render ${rooms - 2} rooms`);
+  expect(asked).toHaveLength(2);
+
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(4);
+  await gallery(page).locator('.rr-close').click();
+  await expect(gallery(page)).toHaveCount(0);
+  await openGallery(page);
+  await expect(gallery(page).locator('[data-state="making"]')).toHaveCount(2); // so it isn't paid for twice
+  await expect(gallery(page).locator('[data-state="making"] input:checked')).toHaveCount(0);
+  await asked[2].done(); await asked[3].done();
+  await expect(gallery(page).locator('[data-state="done"]')).toHaveCount(4);
+  await page.waitForTimeout(200);
+  expect(asked).toHaveLength(4);
+});
+
+test('a render that fails can be tried again, two in a row stop the rest, and running out says so', async ({ page }) => {
+  await openEditor(page);
+  const { asked, usage } = await renders(page);
+  await load(page, HOUSE);
+  await openGallery(page);
+  for (const box of await gallery(page).locator('.rg-card input').all()) await box.check();
+  const rooms = await gallery(page).locator('.rg-card').count(), alert = gallery(page).locator('.rg-alert');
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(2);
+  await asked[0].fail();
+  await expect.poll(() => asked.length).toBe(3); // one failing doesn't stop the rest
+  await asked[1].fail();
+  await expect(alert).toContainText('Two renders in a row failed');
+  await expect(gallery(page).locator('[data-state="failed"]')).toHaveCount(2);
+  await asked[2].done();
+  await expect(galleryGo(page)).toHaveText(`Render ${rooms - 1} rooms`);
+  expect(asked).toHaveLength(3);
+
+  await galleryGo(page).click();
+  await expect(alert).toBeHidden();
+  await expect.poll(() => asked.length).toBe(5);
+  await asked[3].done();
+  await expect.poll(() => asked.length).toBe(6);
+  usage.left = 0;
+  const out = { error: 'Monthly generation limit reached', limit: 50, used: 50, remaining: 0 };
+  await asked[4].fail(429, out); await asked[5].fail(429, out);
+  await expect(alert).toContainText('You’ve used all your premium generations');
+  await expect(galleryNote(page)).toContainText('You have 0 premium generations left. Get more to render these.');
+  await expect(galleryGo(page)).toBeDisabled();
+  expect(await gallery(page).locator('[data-state="done"]').count()).toBeGreaterThan(0); // what was made is still here
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/gallery-out.png` });
+  await page.evaluate(() => { window.asked = 0; window.__decoraitShowSubscribeModal = () => { window.asked++; }; });
+  await gallery(page).locator('[data-action="more"]').click();
+  expect(await page.evaluate(() => window.asked)).toBe(1);
+  await expect(gallery(page)).toHaveCount(0);
+});
+
+test('with too few generations left, it won’t start more than there are', async ({ page }) => {
+  await openEditor(page);
+  const { asked } = await renders(page, 1);
+  await load(page, NAMED_PAIR);
+  await openGallery(page);
+  await expect(galleryNote(page)).toHaveText('You have 1 premium generation left. Untick 1 room, or get more.');
+  await expect(galleryGo(page)).toBeDisabled();
+  await galleryCard(page, 'Bedroom').locator('input').uncheck();
+  await expect(galleryGo(page)).toHaveText('Render 1 room');
+  await expect(galleryGo(page)).toBeEnabled();
+  expect(asked).toHaveLength(0);
+  // Refused for going too fast, which isn't running out
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(1);
+  await asked[0].fail(429, { error: 'Generation rate limit reached for your account. Please try again later.' });
+  await expect(gallery(page).locator('.rg-alert')).toHaveText('Generation rate limit reached for your account. Please try again later.');
+  await expect(gallery(page).locator('[data-action="more"]')).toBeHidden();
+  await expect(galleryGo(page)).toHaveText('Render 1 room');
+  // No rooms, no window
+  await page.keyboard.press('Escape');
+  await load(page, { corners: [], walls: [] });
+  await page.locator('#render-all-btn').evaluate((el) => el.click());
+  await expect(page.locator('#layout-file-message')).toContainText('Draw an enclosed room first');
+});
+
+test('on a phone the gallery says what it costs and its buttons fit', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR);
+  await openGallery(page);
+  await expect(galleryNote(page)).toBeVisible();
+  await expect(galleryNote(page)).toContainText('2 premium generations of the 40');
+  await expect(galleryGo(page)).toBeEnabled();
+  await page.screenshot({ path: `${process.env.SHOTS || test.info().outputDir}/gallery-phone.png` });
+  await galleryGo(page).tap();
+  await expect.poll(() => asked.length).toBe(2);
+  await asked[0].done(); await asked[1].done();
+  await galleryCard(page, 'Bedroom').locator('.rg-picture').tap();
+  const width = page.viewportSize().width;
+  for (const b of await gallery(page).locator('button:visible').all()) { const box = await b.boundingBox(); expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x + box.width).toBeLessThanOrEqual(width); }
+  await page.screenshot({ path: `${process.env.SHOTS || test.info().outputDir}/gallery-phone-big.png` });
+  await context.close();
+});

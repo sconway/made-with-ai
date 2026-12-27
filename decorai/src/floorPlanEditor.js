@@ -414,6 +414,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('export-svg-btn')?.addEventListener('click', () => exportAs('svg'));
         document.getElementById('export-layout-file-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); downloadLayoutFile(); });
         document.getElementById('generate-3d-room-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); openRoom3DModal(); });
+        document.getElementById('render-all-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); openRenderAll(); });
 
         // Close export menu when clicking outside
         document.addEventListener('click', (e) => {
@@ -8956,6 +8957,10 @@ const FloorPlanEditor = (() => {
     /** Nothing drawn, and not a plan from the account. */
     const isBlank = () => !plan.id && floors.length < 2 && [corners, walls, furniture, labels, freeformOpenings, referenceImages, importedElements].every((items) => !items.length);
 
+    /** Which plan the renders made here are of. Two from the same ready-made plan have the same rooms' keys. */
+    let rendersOf = 'first';
+    const renderKeyOf = (floor, room) => `${rendersOf} ${floor.id} ${room.key}`;
+
     /** Show a plan as just opened: nothing to undo, nothing unsaved. `saved`: its { id, name } in the account. */
     function openPlan(state, saved) {
         if (!state || !state.corners || !state.walls) return;
@@ -8965,6 +8970,7 @@ const FloorPlanEditor = (() => {
         restoreState({ wallThickness: DEFAULT_WALL_THICKNESS, ...state });
         materials = materialsIn(state);
         plan = { ...UNSAVED, ...saved };
+        rendersOf = saved?.id || newId('plan');
         undoStack = [];
         redoStack = [];
         hasUnsavedChanges = false;
@@ -9244,6 +9250,7 @@ const FloorPlanEditor = (() => {
             const area = (r) => Math.abs(r.points.reduce((s, p, i) => { const q = r.points[(i + 1) % r.points.length]; return s + p.x * q.y - q.x * p.y; }, 0));
             return area(b) - area(a);
         });
+        for (const r of plan.rooms) r.renderKey = renderKeyOf(currentFloor(), r);
         const seen = own && plan.rooms.find(r => r.key === own.roomKey);
         openRoomRenderDialog(plan, {
             ...(seen ? { initialRoomId: seen.id, initialView: own.view } : {}),
@@ -9252,6 +9259,33 @@ const FloorPlanEditor = (() => {
                 if (typeof window.__decoraitGenerateRoomRender !== 'function') throw new Error('Image generation is unavailable right now.');
                 return window.__decoraitGenerateRoomRender(guide, opts);
             },
+            onQuota: () => window.__decoraitShowSubscribeModal?.(),
+            onRedesign: (url, opts) => window.__decoraitRedesignRender(url, opts)
+        });
+    }
+
+    /** Renders of the whole home, every floor of it (see room3d/gallery.js). */
+    async function openRenderAll() {
+        const owner = shownTo;
+        const [{ openRenderGallery, roomsToRender }, { inferRoomName }] = await Promise.all([import('./room3d/gallery.js'), import('./room3d/scene.js')]);
+        if (shownTo !== owner || document.querySelector('.rr-modal')) return;
+        const all = floors.map(f => {
+            const built = f.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(f);
+            // Copies: a floor put away is built once, and kept
+            const rooms = built.rooms.map(r => ({ ...r, name: r.name || inferRoomName(built, r), renderKey: renderKeyOf(f, r) }));
+            return { name: f.name, plan: { ...built, rooms }, upstairs: isUpstairs(f) };
+        });
+        if (!roomsToRender(all).length) {
+            showLayoutFileMessage('Draw an enclosed room first to render it in 3D.');
+            return;
+        }
+        openRenderGallery(all, {
+            styleId: homeStyle,
+            generate: async (guide, opts) => {
+                if (typeof window.__decoraitGenerateRoomRender !== 'function') throw new Error('Image generation is unavailable right now.');
+                return window.__decoraitGenerateRoomRender(guide, opts);
+            },
+            left: async () => (await window.__decoraitPremiumLeft?.()) ?? null,
             onQuota: () => window.__decoraitShowSubscribeModal?.(),
             onRedesign: (url, opts) => window.__decoraitRedesignRender(url, opts)
         });

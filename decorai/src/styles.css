@@ -11729,6 +11729,7 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
 .rr-sub { margin: 0.375rem 0 0; font-size: 0.875rem; color: var(--color-text-secondary); }
 .rr-close {
   display: grid;
+  flex: none;
   place-items: center;
   width: 40px;
   height: 40px;
@@ -15523,3 +15524,42 @@ html.combined-composer #results-section.has-selection .results-live-hint { displ
 .home-style-floor { height: 32px; border: 1px solid var(--border-default); border-radius: 0 0 6px 6px; background-position: center; }
 .home-style-look small { margin-top: 4px; font-size: 0.75rem; color: var(--color-text-secondary); }
 .home-style-card[aria-pressed="true"] { border-color: var(--color-accent-primary); box-shadow: 0 0 0 1px var(--color-accent-primary); }
+
+/* Render every room (src/room3d/gallery.js) */
+.rg-body { overflow-y: auto; min-height: 0; padding: 1rem 1.5rem 1.5rem; }
+.rg-pick { display: flex; align-items: center; gap: 8px; margin-bottom: 1rem; font-size: 0.875rem; font-weight: 600; }
+.rg-pick select { min-height: 36px; padding: 6px 8px; border: 1px solid var(--warm-300); border-radius: 8px; background: var(--color-bg-primary); color: inherit; font: inherit; font-weight: 400; }
+.rg-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 1rem; margin: 0; padding: 0; list-style: none; }
+.rg-pick[hidden], .rg-grid[hidden], .rg-big[hidden], .rg-alert[hidden], .rg-modal .rr-btn[hidden] { display: none; }
+.rg-card { border: 1px solid var(--warm-200); border-radius: 12px; overflow: hidden; }
+.rg-card[data-state="failed"] { border-color: var(--color-error, #b3261e); }
+.rg-picture { display: block; width: 100%; aspect-ratio: 3 / 2; padding: 0; border: 0; background: var(--warm-100); cursor: pointer; }
+.rg-picture:disabled { cursor: default; }
+.rg-picture img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.rg-picture img:not([src]) { visibility: hidden; }
+.rg-card[data-state=""] img, .rg-card[data-state="failed"] img { opacity: 0.75; }
+.rg-card[data-state="making"] img { animation: rg-pulse 1.6s ease-in-out infinite alternate; }
+@keyframes rg-pulse { from { opacity: 0.75; } to { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .rg-card[data-state="making"] img { animation: none; opacity: 0.45; } }
+.rg-room { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 8px 12px; font-size: 0.875rem; cursor: pointer; }
+.rg-room input { flex: none; width: 18px; height: 18px; margin: 0; }
+.rg-room strong { display: block; font-weight: 600; }
+.rg-room-said { font-size: 0.8125rem; color: var(--color-text-secondary); }
+.rg-picture:focus-visible, .rg-pick select:focus-visible { outline: 2px solid var(--indigo-600); outline-offset: -2px; }
+.rg-big { display: grid; gap: 0.75rem; }
+.rg-big-image { display: block; width: 100%; max-height: calc(min(780px, 100dvh - 2rem) - 276px); object-fit: contain; border-radius: 12px; background: var(--warm-900, #201e1a); }
+.rg-big-bar { display: flex; align-items: center; gap: 0.5rem; }
+.rg-big-name { flex: 1; margin: 0; font-size: 0.875rem; text-align: center; }
+.rg-alert { margin: 0 0 4px; font-size: 0.875rem; font-weight: 600; }
+.rg-footer .rr-actions { flex: none; }
+@media (max-width: 860px) {
+  .rg-body { padding: 1rem; }
+  .rg-footer { flex-direction: column; align-items: stretch; gap: 0.75rem; }
+  .rg-footer .rr-note { display: block; } /* what it costs */
+  .rg-footer .rr-btn, .rg-big-bar .rr-btn, .rg-pick select { min-height: 44px; }
+  .rg-pick select { font-size: 16px; }
+  .rg-big-name { order: -1; flex-basis: 100%; }
+  .rg-big-bar { flex-wrap: wrap; }
+  .rg-big-bar .rr-btn { flex: 1; padding: 0 8px; }
+}
+@media (max-width: 480px) { .rg-grid { grid-template-columns: 1fr 1fr; gap: 0.625rem; } .rg-room { padding: 8px; } }

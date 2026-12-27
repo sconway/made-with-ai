@@ -7876,6 +7876,14 @@ window.__decoraitGenerateRoomRender = async function (guideBase64, opts = {}) {
     return result.imageUrl;
 };
 
+/** How many premium generations there are to use, asked of the server, or null if it can't be told. */
+window.__decoraitPremiumLeft = async function () {
+    const before = subscriptionUsage;
+    await Promise.all([fetchUserTokens(), userHasSubscription ? fetchSubscriptionUsage() : null]);
+    if (!userHasSubscription) return userTokens;
+    return subscriptionUsage === before ? null : subscriptionUsage.remaining + userTokens;
+};
+
 /**
  * Open a floor plan render in the redesign flow, as if its picture had been
  * uploaded. The plan stays as it was in its editor, so Back returns to it.
