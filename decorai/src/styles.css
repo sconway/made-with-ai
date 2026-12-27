@@ -5302,7 +5302,12 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 
 .room-fill.room-fill-interactive {
   pointer-events: auto;
-  cursor: text;
+  cursor: pointer;
+}
+.room-fill.is-chosen {
+  stroke: var(--primary-color);
+  stroke-width: 3;
+  vector-effect: non-scaling-stroke;
 }
 
 .tool-hint-popover {
@@ -5708,6 +5713,50 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   font-size: 0.875rem;
   color: var(--color-text-secondary);
   text-align: center;
+}
+
+/* A room's floor and walls */
+.finish-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+.finish-picked { font-weight: 400; color: var(--color-text-tertiary); }
+.finish-swatches {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  margin-bottom: 14px;
+}
+.finish-swatch {
+  aspect-ratio: 1;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--color-border-primary);
+  border-radius: 6px;
+  background-size: cover;
+  cursor: pointer;
+}
+.finish-swatch--none { background: linear-gradient(to top right, transparent 47%, var(--color-status-error) 47% 53%, transparent 53%) var(--color-bg-primary); }
+.finish-swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--color-bg-secondary), 0 0 0 4px var(--primary-color); }
+.finish-swatch:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: 3px; }
+.finish-custom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+  font-size: 0.8125rem;
+  color: var(--color-text-secondary);
+}
+.finish-custom input { width: 44px; height: 28px; padding: 2px; border: 1px solid var(--color-border-primary); border-radius: 6px; background: none; cursor: pointer; }
+.finish-everywhere { width: 100%; justify-content: center; }
+@media (pointer: coarse) {
+  .finish-swatches { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); }
+  .finish-custom input { height: 44px; }
 }
 
 /* Properties Panel */

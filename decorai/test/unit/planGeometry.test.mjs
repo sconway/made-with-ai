@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls,
+  carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
 
@@ -107,6 +107,25 @@ test('a loaded plan matches names by where the room was; a removed room takes it
   const corners = (n) => [0, 1, 2, 3].slice(0, n).map((i) => ({ id: `c${i}` }));
   assert.deepEqual(dropLostRoomNames(names, rooms, corners(4)), names, 'a missing wall keeps the name');
   assert.deepEqual(dropLostRoomNames(names, rooms, corners(2)), {}, 'a deleted room does not');
+});
+
+test('a split room keeps its finish in both halves, and a finish never spreads to a neighbor', () => {
+  const p = plan(box(0, 0, 200, 100), loop());
+  const [whole] = findRooms(p.walls);
+  const halves = findRooms(plan([[0, 0], [80, 0], [200, 0], [200, 100], [80, 100], [0, 100]].map((c) => c), [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0], [1, 4]]).walls);
+  // The new corners get new names, as they do in the editor
+  const ids = { c0: 'c0', c1: 'n1', c2: 'c1', c3: 'c2', c4: 'n2', c5: 'c3' };
+  const renamed = halves.map((r) => ({ ...r, cornerIds: r.cornerIds.map((id) => ids[id]) }));
+  const oak = { floor: 'oak' };
+  assert.deepEqual(renamed.map((r) => carryRoomFinishes({ [whole.key]: oak }, [whole], renamed)[r.key]), [oak, oak]);
+
+  // Two rooms, one finished; the wall between them moves far into the finished one.
+  const q = plan([[0, 0], [100, 0], [300, 0], [300, 100], [100, 100], [0, 100]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0], [1, 4]]);
+  const before = findRooms(q.walls), big = before.find((r) => r.areaPx === 20000);
+  q.corners[1].x = 270;
+  q.corners[4].x = 270;
+  const after = findRooms(q.walls), finishes = carryRoomFinishes({ [big.key]: oak }, before, after);
+  assert.deepEqual(after.map((r) => [Math.round(r.areaPx), finishes[r.key]]).sort((a, b) => a[0] - b[0]), [[3000, oak], [27000, undefined]]);
 });
 
 // ── Joining walls ──

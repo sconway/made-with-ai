@@ -286,6 +286,24 @@ export function carryRoomNames(names, before, rooms) {
     return out;
 }
 
+/**
+ * The same for floor and wall finishes. A room split in two keeps its finish
+ * in both halves, unlike its name.
+ */
+export function carryRoomFinishes(finishes, before, rooms) {
+    const out = carryRoomNames(finishes, before, rooms);
+    const known = new Set(before.map((r) => r.key));
+    for (const room of rooms) {
+        if (out[room.key] || known.has(room.key)) continue;
+        const at = interiorPoint(room.points);
+        const from = before.find((r) => finishes[r.key] && pointInPolygon(at.x, at.y, r.points));
+        // Not if it's another room that has grown into the finished one
+        const wasOther = before.some((r) => r !== from && new Set(r.cornerIds.filter((id) => room.cornerIds.includes(id))).size > 2);
+        if (from && !wasOther) out[room.key] = { ...finishes[from.key] };
+    }
+    return out;
+}
+
 function roomAnchor(key, room) {
     if (room) return interiorPoint(room.points);
     const m = key.match(/^room-(-?\d+)-(-?\d+)$/);

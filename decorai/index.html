@@ -1112,6 +1112,17 @@
                     </div>
                 </div>
                 
+                <!-- A room's floor and walls (shown when a room is clicked) -->
+                <div class="properties-panel room-panel hidden" id="room-panel" role="group" aria-labelledby="room-panel-name">
+                    <h4 id="room-panel-name">Room</h4>
+                    <div class="finish-head"><span id="finish-floor-label">Floor</span><span class="finish-picked" id="finish-floor-picked"></span></div>
+                    <div class="finish-swatches" id="finish-floors" role="group" aria-labelledby="finish-floor-label"></div>
+                    <div class="finish-head"><span id="finish-wall-label">Walls</span><span class="finish-picked" id="finish-wall-picked"></span></div>
+                    <div class="finish-swatches" id="finish-walls" role="group" aria-labelledby="finish-wall-label"></div>
+                    <label class="finish-custom">Your own color <input type="color" id="finish-wall-custom" value="#a3b18f"></label>
+                    <button type="button" class="secondary-btn finish-everywhere" id="finish-everywhere">Use in every room</button>
+                </div>
+
                 <!-- Properties Panel (shown when item selected) -->
                 <div class="properties-panel hidden" id="properties-panel">
                     <h4>Properties</h4>

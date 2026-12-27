@@ -292,16 +292,20 @@ export function buildFengShuiGenerationPrompt(result) {
 
 // ── A room rendered from the floor plan ────────────────────────────────────
 
-/** Turn the 3D blockout of a room (room3d/scene.js) into a photograph. */
-export function roomRenderPrompt({ stylePrompt = '', roomBrief = '' } = {}) {
+/**
+ * Turn the 3D blockout of a room (room3d/scene.js) into a photograph.
+ * `finishes` is what was picked for its floor and walls (finishBrief in room3d/finishes.js), if anything was.
+ */
+export function roomRenderPrompt({ stylePrompt = '', roomBrief = '', finishes = '' } = {}) {
     return [
-        'This image is a plain 3D blockout of one room in a home, seen at eye level: a wood-colored floor, blank walls and ceiling, openings for doors and windows, and colored boxes that mark where furniture goes.',
+        `This image is a plain 3D blockout of one room in a home, seen at eye level: ${finishes ? 'a floor, walls and a ceiling' : 'a wood-colored floor, blank walls and ceiling'}, openings for doors and windows, and colored boxes that mark where furniture goes.`,
         'Turn it into a photorealistic interior photograph of the same room from the same camera position, with the same wide-angle lens and framing.',
         'Keep everything that is in the blockout in the frame: do not crop, zoom in or move the camera closer.',
         roomBrief ? `The room: ${roomBrief}` : '',
         "Keep the room's shape, every wall, door and window opening, and the position, footprint and orientation of every furniture block — replace each colored box with a realistic, well-designed piece of the matching type standing in that exact spot.",
         'Bright panes in the walls are windows with natural daylight. Doorways can show glimpses of the neighboring rooms; keep them consistent with the same home but quieter than the main room.',
         `Style: ${stylePrompt || 'tasteful contemporary interior'}.`,
+        finishes ? `The owner has chosen finishes for this room: ${finishes}. Use exactly these, as they are in the blockout, even where the style suggests something else.` : '',
         'Realistic materials and textures, soft natural daylight, subtle shadows. Architectural interior photography, high detail, no people, no text or labels.'
     ].filter(Boolean).join(' ');
 }

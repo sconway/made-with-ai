@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { designPrompts, freeRouteAwayFromProplabs, regionInstructionKind, mapPromptToProplabsRoom, stagingInput, nanoInput, roomRenderPrompt } from '../../src/prompts.js';
+import { finishBrief, finishLabel } from '../../src/room3d/finishes.js';
 import { FURNISH_EMPTY_ROOM_PROMPT, findStyle } from '../../src/styleCatalog.js';
 
 test('an empty room with nothing picked is furnished, keeping its look unless a style is chosen', () => {
@@ -47,4 +48,25 @@ test('each model gets only the fields it takes', () => {
   });
   assert.equal(nanoInput(['i'], 'p').output_format, 'png');
   assert.match(roomRenderPrompt({}), /tasteful contemporary interior/);
+});
+
+test('finishes picked for a room are told to the model after the style; without any the prompt says nothing of them', () => {
+  const finishes = finishBrief({ floor: 'walnut', wall: 'sage' });
+  const prompt = roomRenderPrompt({ stylePrompt: 'light oak floors, white walls', finishes });
+  assert.match(finishes, /dark walnut planks and the walls are painted sage/);
+  assert.ok(prompt.indexOf(finishes) > prompt.indexOf('light oak floors'));
+  assert.doesNotMatch(prompt, /wood-colored floor|blank walls/);
+  assert.match(finishBrief({ wall: '#12ab9f' }), /exact color #12ab9f/);
+  const none = roomRenderPrompt({ finishes: finishBrief(null) });
+  assert.match(none, /wood-colored floor, blank walls/);
+  assert.doesNotMatch(none, /finishes/);
+});
+
+test('a finish this version does not know, or a color that is not one, counts as none', () => {
+  for (const finish of [{ floor: 'moon-dust', wall: 'plaid' }, { wall: '#12"><script>' }, { floor: 3, wall: {} }, null]) {
+    assert.equal(finishBrief(finish), '');
+    assert.equal(finishLabel(finish), '');
+  }
+  assert.equal(finishLabel({ floor: 'walnut', wall: 'sage' }), 'Walnut floor, sage walls');
+  assert.equal(finishLabel({ wall: 'sage' }), 'Sage walls');
 });

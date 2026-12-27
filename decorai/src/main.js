@@ -7719,7 +7719,7 @@ async function generateImageWithControlNet(imageBase64, prompt, negativePrompt, 
 window.__decoraitGenerateRoomRender = async function (guideBase64, opts = {}) {
     const stylePrompt = (opts && opts.stylePrompt) ? opts.stylePrompt.trim() : '';
     const roomBrief = (opts && opts.roomBrief) ? opts.roomBrief.trim() : '';
-    const prompt = roomRenderPrompt({ stylePrompt, roomBrief });
+    const prompt = roomRenderPrompt({ stylePrompt, roomBrief, finishes: opts?.finishes || '' });
     const result = await callPremiumImageEdit(guideBase64, prompt, {
         sourceType: 'room3d',
         metadata: { stylePrompt: stylePrompt || null, roomName: (opts && opts.roomName) || null },

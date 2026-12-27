@@ -4,6 +4,7 @@
 // image model gets an accurate blockout of the room to turn into a photograph.
 import * as THREE from 'three';
 import { furnitureParts } from './furniture.js';
+import { floorOf, floorPicture, paintOf } from './finishes.js';
 
 const CEILING_FT = 8.5;
 const DOOR_HEAD_FT = 6.8;
@@ -251,6 +252,28 @@ function signedArea(pts) {
 
 // ── scene ─────────────────────────────────────────────────────────────────────
 
+/** Floors already drawn, by finish and direction. Drawing one takes longer than a frame of a drag. */
+const floorTextures = new Map();
+
+function floorTexture(floor, turned) {
+    const key = `${floor.id} ${turned}`;
+    let texture = floorTextures.get(key);
+    if (!texture) {
+        texture = new THREE.CanvasTexture(floorPicture(floor, 64));
+        texture.colorSpace = THREE.SRGBColorSpace;
+        texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+        texture.anisotropy = 8;
+        // A floor's own coordinates are feet
+        texture.repeat.set(1 / floor.wide, 1 / floor.deep);
+        if (turned) texture.rotation = Math.PI / 2;
+        floorTextures.set(key, texture);
+    }
+    return texture;
+}
+
+/** Let go of a renderer that's done: the kept pictures would hold on to it. Another one just loads them again. */
+export function releaseFloors() { floorTextures.forEach((t) => t.dispose()); }
+
 /** What a wall shows of itself while it's cut away, so the room still has an edge. */
 const LOW_WALL_FT = 0.4;
 
@@ -284,6 +307,24 @@ export function buildFloor(plan, { room = null, open = false } = {}) {
         into.add(mesh);
     };
 
+    // Each face of a wall wears the paint of the room it's in
+    const painted = plan.rooms.filter(r => paintOf(r.finish));
+    const paints = new Map();
+    const paintFor = (x, y) => {
+        const color = paintOf(painted.find(r => pointInPolygon(x, y, r.points))?.finish)?.color;
+        if (!color) return wallMat;
+        if (!paints.has(color)) paints.set(color, mat(color));
+        return paints.get(color);
+    };
+    const wallSlab = (p, q, y0, y1, thick) => {
+        const L = Math.hypot(q.x - p.x, q.y - p.y);
+        if (!painted.length || !L) { slab(p, q, y0, y1, thick, wallMat); return; }
+        const off = (thick / 2 + 0.2) / L, x = (p.x + q.x) / 2, y = (p.y + q.y) / 2;
+        const nx = (q.y - p.y) * off, ny = (p.x - q.x) * off;
+        // A box's faces: two ends, top, bottom, then its long sides
+        slab(p, q, y0, y1, thick, [wallMat, wallMat, wallMat, wallMat, paintFor(x + nx, y + ny), paintFor(x - nx, y - ny)]);
+    };
+
     // Walls with door and window openings cut out
     const walls = [];
     for (const wall of plan.walls) {
@@ -298,22 +339,22 @@ export function buildFloor(plan, { room = null, open = false } = {}) {
         const ops = (wall.openings || []).map(o => ({ ...o, s: Math.max(0, o.position * L - o.width / 2), e: Math.min(L, o.position * L + o.width / 2) }))
             .filter(o => o.e > o.s).sort((a, b) => a.s - b.s);
         const solid = (s, e) => {
-            slab(at(s), at(e), 0, CEILING_FT, t, wallMat);
+            wallSlab(at(s), at(e), 0, CEILING_FT, t);
             if (open) { into = low; slab(at(s), at(e), 0, LOW_WALL_FT, t, capMat); into = full; }
         };
         let cursor = -reach;
         for (const o of ops) {
             if (o.s > cursor) solid(cursor, o.s);
             if (o.type === 'window') {
-                slab(at(o.s), at(o.e), 0, SILL_FT, t, wallMat);
-                slab(at(o.s), at(o.e), WINDOW_HEAD_FT, CEILING_FT, t, wallMat);
+                wallSlab(at(o.s), at(o.e), 0, SILL_FT, t);
+                wallSlab(at(o.s), at(o.e), WINDOW_HEAD_FT, CEILING_FT, t);
                 slab(at(o.s), at(o.e), SILL_FT, WINDOW_HEAD_FT, 0.06, glassMat);
                 // mullion + sill trim so it reads as a window, not a hole
                 const mid = (o.s + o.e) / 2;
                 slab(at(mid - 0.04), at(mid + 0.04), SILL_FT, WINDOW_HEAD_FT, t * 0.6, frameMat);
                 slab(at(o.s), at(o.e), SILL_FT - 0.08, SILL_FT, t + 0.15, frameMat);
             } else {
-                slab(at(o.s), at(o.e), DOOR_HEAD_FT, CEILING_FT, t, wallMat);
+                wallSlab(at(o.s), at(o.e), DOOR_HEAD_FT, CEILING_FT, t);
             }
             cursor = Math.max(cursor, o.e);
         }
@@ -333,7 +374,12 @@ export function buildFloor(plan, { room = null, open = false } = {}) {
         const ceilGeo = floorGeo.clone();
         ceilGeo.translate(0, CEILING_FT, 0);
         disposables.push(floorGeo, ceilGeo);
-        root.add(new THREE.Mesh(floorGeo, mat(r === room ? 0xb89576 : 0xc4a888, { side: THREE.DoubleSide })));
+        const floor = floorOf(r.finish);
+        const span = (axis) => Math.max(...r.points.map(p => p[axis])) - Math.min(...r.points.map(p => p[axis]));
+        // Planks run the long way
+        root.add(new THREE.Mesh(floorGeo, floor
+            ? mat(0xffffff, { side: THREE.DoubleSide, map: floorTexture(floor, span('y') > span('x')) })
+            : mat(r === room ? 0xb89576 : 0xc4a888, { side: THREE.DoubleSide })));
         if (!open) root.add(new THREE.Mesh(ceilGeo, mat(0xf5f3ef, { side: THREE.DoubleSide })));
     }
 
@@ -428,6 +474,7 @@ export function renderGuide(plan, room, view) {
     const dataUrl = out.toDataURL('image/png');
 
     floor.dispose();
+    releaseFloors();
     renderer.dispose();
     renderer.forceContextLoss && renderer.forceContextLoss();
     return dataUrl;

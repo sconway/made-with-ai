@@ -3,7 +3,7 @@
 // are cut down, so the inside always shows. Draws only when something changes.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { buildFloor, pointInPolygon } from './scene.js';
+import { buildFloor, pointInPolygon, releaseFloors } from './scene.js';
 
 const START = new THREE.Vector3(0.45, 1.05, 0.9).normalize(); // from the front, a little to the right
 const TURN = Math.PI / 18, ZOOM = 1.15;
@@ -90,7 +90,7 @@ export function openLiveView(host, getPlan, { onContent } = {}) {
 
     function refresh() {
         const plan = getPlan();
-        const now = JSON.stringify([plan.rooms.map((r) => r.points), plan.walls, plan.furniture]);
+        const now = JSON.stringify([plan.rooms.map((r) => [r.points, r.finish]), plan.walls, plan.furniture]);
         if (now === key) return;
         const first = !floor || floor.box.isEmpty();
         key = now;
@@ -165,6 +165,7 @@ export function openLiveView(host, getPlan, { onContent } = {}) {
             sizes.disconnect();
             controls.dispose();
             floor?.dispose();
+            releaseFloors();
             renderer.dispose();
             renderer.forceContextLoss();
             canvas.remove();

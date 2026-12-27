@@ -3,9 +3,10 @@ import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
-    carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, fromFeet, gridStepFeet, interiorPoint,
+    carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, fromFeet, gridStepFeet, interiorPoint,
     joinWalls, mergeDuplicateWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, splitWall, toFeet, wallPoints,
 } from './planGeometry.js';
+import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { clearPlanDraft, loadPlanDraft, savePlanDraft } from './planDraft.js';
 
 // ==========================================
@@ -32,6 +33,8 @@ const FloorPlanEditor = (() => {
     let referenceImages = [];
     let importedElements = []; // Track imported SVG elements for selection/deletion
     let roomNames = {}; // room face key -> display name
+    let roomFinishes = {}; // room face key -> { floor, wall } (see room3d/finishes.js)
+    let chosenRoom = null; // the key of the room whose floor and walls are open in the panel
     let lastRooms = []; // the rooms as last drawn, so names can follow them when walls move
     let undoStack = [];
     let redoStack = [];
@@ -481,6 +484,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('prop-height')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('prop-rotation')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('delete-selected-btn')?.addEventListener('click', deleteSelected);
+        initRoomPanel();
         document.getElementById('door-reverse-swing-btn')?.addEventListener('click', reverseSelectedDoorSwing);
         document.getElementById('door-invert-direction-btn')?.addEventListener('click', invertSelectedDoorDirection);
         document.getElementById('rotate-left-btn')?.addEventListener('click', () => rotateSelectedBy(-90));
@@ -722,6 +726,7 @@ const FloorPlanEditor = (() => {
         { keys: 'Two fingers, pinch', desc: 'Zoom' },
         { keys: 'Two fingers, drag', desc: 'Pan' },
         { keys: '− + Fit', desc: 'Zoom buttons under the plan' },
+        { keys: 'Click a room', desc: 'Pick its floor and wall color' },
         { keys: '3D', desc: 'See the plan in 3D beside it; drag to turn it' },
     ];
 
@@ -5668,6 +5673,7 @@ const FloorPlanEditor = (() => {
         removeScaleHandles();
         removeRefImageHandles();
         hideProperties();
+        closeRoomPanel();
         updateSelectionActionsPanel();
     }
     
@@ -6222,6 +6228,7 @@ const FloorPlanEditor = (() => {
         
         // If the box is too small, treat as a click (deselect)
         if (Math.abs(x2 - x1) < 5 && Math.abs(y2 - y1) < 5) {
+            chooseRoomAt(end);
             return;
         }
         
@@ -6837,6 +6844,7 @@ const FloorPlanEditor = (() => {
         }
         
         roomNames = dropLostRoomNames(roomNames, lastRooms, corners);
+        roomFinishes = dropLostRoomNames(roomFinishes, lastRooms, corners);
         deselectAll();
         redrawAll();
     }
@@ -7164,6 +7172,7 @@ const FloorPlanEditor = (() => {
                 parentId: el.element.parentNode?.id || 'walls-layer'
             })),
             roomNames: JSON.parse(JSON.stringify(roomNames)),
+            ...(Object.keys(roomFinishes).length ? { roomFinishes: JSON.parse(JSON.stringify(roomFinishes)) } : {}),
             unit,
             wallThickness
         };
@@ -7180,6 +7189,7 @@ const FloorPlanEditor = (() => {
         labels = Array.isArray(state.labels) ? state.labels.map(l => ({ ...l })) : [];
         referenceImages = Array.isArray(state.referenceImages) ? state.referenceImages.map(r => ({ ...r })) : [];
         roomNames = state.roomNames && typeof state.roomNames === 'object' ? { ...state.roomNames } : {};
+        roomFinishes = state.roomFinishes && typeof state.roomFinishes === 'object' ? { ...state.roomFinishes } : {};
         
         // Restore corners first
         (state.corners || []).forEach(c => {
@@ -7402,7 +7412,7 @@ const FloorPlanEditor = (() => {
         const plan = {
             rooms: faces.map(face => {
                 const { key } = face;
-                return { id: key, key, name: roomNames[key] || '', points: face.points.map(p => ({ x: ft(p.x), y: ft(p.y) })) };
+                return { id: key, key, name: roomNames[key] || '', finish: roomFinishes[key] || null, points: face.points.map(p => ({ x: ft(p.x), y: ft(p.y) })) };
             }),
             // The 3D view only builds straight walls, so a curved one goes over as short pieces
             walls: placeFreeOpenings(walls.flatMap(w => wallPoints(w).slice(1).map((b, i) => {
@@ -7552,9 +7562,11 @@ const FloorPlanEditor = (() => {
         roomsLayer.innerHTML = '';
         const faces = findEnclosedRoomFaces();
         roomNames = carryRoomNames(roomNames, lastRooms, faces);
+        roomFinishes = carryRoomFinishes(roomFinishes, lastRooms, faces);
         const shown = new Set(faces.map(f => f.key));
-        // Remember a named room that isn't closed right now, for when it is again.
-        lastRooms = [...faces, ...lastRooms.filter(r => roomNames[r.key] && !shown.has(r.key))];
+        // Remember a named or finished room that isn't closed right now, for when it is again.
+        lastRooms = [...faces, ...lastRooms.filter(r => (roomNames[r.key] || roomFinishes[r.key]) && !shown.has(r.key))];
+        if (chosenRoom && !shown.has(chosenRoom)) closeRoomPanel();
         faces.forEach((face, index) => {
             const faceKey = face.key;
             const { x: cx, y: cy } = interiorPoint(face.points);
@@ -7565,6 +7577,10 @@ const FloorPlanEditor = (() => {
             polygon.setAttribute('class', 'room-fill');
             polygon.setAttribute('fill', `hsl(${(index * 47 + 200) % 360} 55% 94%)`);
             polygon.dataset.roomKey = faceKey;
+            polygon.classList.toggle('is-chosen', faceKey === chosenRoom);
+            const floor = floorOf(roomFinishes[faceKey]);
+            // Pale enough to read the room's name on
+            if (floor) Object.assign(polygon.style, { fill: floor.color, fillOpacity: 0.4 });
             roomsLayer.appendChild(polygon);
 
             if (roomName) {
@@ -7596,6 +7612,85 @@ const FloorPlanEditor = (() => {
         });
         sizeRoomText(roomsLayer, zoom);
         updateRoomFillInteraction();
+        if (chosenRoom) showFinishes();
+    }
+
+    // ── A room's floor and walls ──────────────────────────────────────────
+    function initRoomPanel() {
+        const swatch = (part, id, name, look) => {
+            const button = Object.assign(document.createElement('button'), { type: 'button', className: `finish-swatch${id ? '' : ' finish-swatch--none'}`, title: name });
+            button.setAttribute('aria-label', name);
+            button.dataset.finish = id;
+            Object.assign(button.style, look);
+            button.addEventListener('click', () => changeFinish({ [part]: id }));
+            return button;
+        };
+        document.getElementById('finish-floors').replaceChildren(
+            swatch('floor', '', 'No floor picked', {}),
+            ...FLOORS.map(f => swatch('floor', f.id, f.name, { backgroundImage: `url(${floorPicture(f, 16).toDataURL()})` })));
+        document.getElementById('finish-walls').replaceChildren(
+            swatch('wall', '', 'No wall color picked', {}),
+            ...WALLS.map(w => swatch('wall', w.id, w.name, { backgroundColor: w.color })));
+        // The color changes while it's being picked: all of that is one step to undo
+        let picking = false;
+        const own = document.getElementById('finish-wall-custom');
+        own.addEventListener('input', () => { changeFinish({ wall: own.value }, { record: !picking }); picking = true; });
+        own.addEventListener('change', () => { if (!picking) changeFinish({ wall: own.value }); picking = false; });
+        document.getElementById('finish-everywhere').addEventListener('click', () => {
+            const finish = roomFinishes[chosenRoom];
+            addToHistory();
+            for (const { key } of findEnclosedRoomFaces()) setFinish(key, finish);
+            markChanged();
+            renderRoomFills();
+            showLayoutFileMessage('Every room now has this floor and wall color.');
+        });
+    }
+
+    function setFinish(key, finish) {
+        if (finish?.floor || finish?.wall) roomFinishes[key] = { ...finish };
+        else delete roomFinishes[key];
+    }
+
+    /** Change the chosen room's floor or walls; '' for none. */
+    function changeFinish(change, { record = true } = {}) {
+        if (!chosenRoom) return;
+        const before = roomFinishes[chosenRoom] || {};
+        const after = Object.fromEntries(Object.entries({ ...before, ...change }).filter(([, id]) => id));
+        if (after.floor === before.floor && after.wall === before.wall) return;
+        if (record) addToHistory();
+        setFinish(chosenRoom, after);
+        markChanged();
+        renderRoomFills();
+    }
+
+    /** Open the panel for the room at a point of the plan, if there is one. */
+    function chooseRoomAt({ x, y }) {
+        const room = findEnclosedRoomFaces().filter(r => pointInPolygon(x, y, r.points)).sort((a, b) => a.areaPx - b.areaPx)[0];
+        if (!room) return;
+        chosenRoom = room.key;
+        document.getElementById('room-panel').classList.remove('hidden');
+        // Not redrawn: a double click, to name the room, needs both clicks on the same shape
+        roomsLayer.querySelector(`.room-fill[data-room-key="${CSS.escape(room.key)}"]`)?.classList.add('is-chosen');
+        showFinishes();
+        document.getElementById('room-panel').scrollIntoView({ block: 'nearest' });
+    }
+
+    function closeRoomPanel() {
+        chosenRoom = null;
+        document.getElementById('room-panel')?.classList.add('hidden');
+        roomsLayer?.querySelector('.is-chosen')?.classList.remove('is-chosen');
+    }
+
+    function showFinishes() {
+        const finish = roomFinishes[chosenRoom], wall = paintOf(finish);
+        document.getElementById('room-panel-name').textContent = roomNames[chosenRoom] || 'Room';
+        document.getElementById('finish-floor-picked').textContent = floorOf(finish)?.name || 'Not picked';
+        document.getElementById('finish-wall-picked').textContent = wall?.name || 'Not picked';
+        document.getElementById('finish-everywhere').disabled = !finish;
+        if (wall) document.getElementById('finish-wall-custom').value = wall.color;
+        for (const [list, id] of [['finish-floors', floorOf(finish)?.id], ['finish-walls', wall?.custom ? 'custom' : finish?.wall]]) {
+            document.querySelectorAll(`#${list} button`).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.finish === (id || ''))));
+        }
     }
 
     function redrawAll() {

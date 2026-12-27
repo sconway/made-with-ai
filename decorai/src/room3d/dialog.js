@@ -2,6 +2,7 @@
 // time, a camera marker shows where the shot is taken from, and the render is built from a 3D
 // guide of the entire floor so doorways, windows and neighboring rooms come out right.
 import { renderGuide, viewpointsFor, describeRoom, roomBrief } from './scene.js';
+import { finishBrief, finishLabel } from './finishes.js';
 import { formatArea, formatLength } from '../planGeometry.js';
 
 export const ROOM_STYLES = [
@@ -26,8 +27,8 @@ const r2 = (v) => Math.round(v * 100) / 100;
 const memory = { styleId: 'modern', renders: new Map() }; // key `${roomKey}` → [{ url, viewLabel, styleLabel }]
 
 /**
- * @param plan   { rooms: [{ id, key, name, points }], walls, furniture } in feet (see scene.js)
- * @param opts.generate  async (guideDataUrl, { stylePrompt, roomBrief, roomName }) => imageUrl
+ * @param plan   { rooms: [{ id, key, name, points, finish }], walls, furniture } in feet (see scene.js)
+ * @param opts.generate  async (guideDataUrl, { stylePrompt, roomBrief, finishes, roomName }) => imageUrl
  * @param opts.onQuota   called when generation is refused for quota (dialog closes first)
  * @param opts.onRedesign  async (imageUrl, { signal }) => opens a render in the redesign flow, behind this dialog,
  *                         which then closes. Throws a message to show; `signal` aborts if the dialog closes first.
@@ -269,7 +270,8 @@ export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, init
         $('.rr-room-facts').textContent = (plan.unit === 'm'
             ? `${formatLength(f.widthFt, 'm')} × ${formatLength(f.depthFt, 'm')}, ${formatArea(f.areaFt, 'm')}`
             : `${Math.round(f.widthFt)} × ${Math.round(f.depthFt)} ft, ${formatArea(f.areaFt, 'ft')}`)
-            + (f.windows.length ? `, ${f.windows.length} window${f.windows.length === 1 ? '' : 's'}` : '');
+            + (f.windows.length ? `, ${f.windows.length} window${f.windows.length === 1 ? '' : 's'}` : '')
+            + (finishLabel(room.finish) ? `. ${finishLabel(room.finish)}` : '');
         drawPlan(); drawViews(); refreshGuide();
     }
 
@@ -292,7 +294,7 @@ export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, init
         modal.classList.add('is-busy');
         drawViews(); drawStyles(); drawStage();
         try {
-            const url = await generate(guide, { stylePrompt: style.prompt, roomBrief: roomBrief(plan, room, view), roomName: room.name || '' });
+            const url = await generate(guide, { stylePrompt: style.prompt, roomBrief: roomBrief(plan, room, view), finishes: finishBrief(room.finish), roomName: room.name || '' });
             if (!url) throw new Error('The render came back empty. Try again.');
             const entry = { url, viewLabel: view.label, styleLabel: style.label };
             memory.renders.set(room.key, [...rendersFor(room), entry]);

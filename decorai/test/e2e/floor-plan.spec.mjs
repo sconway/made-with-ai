@@ -894,3 +894,140 @@ test('on a phone held sideways the 3D view opens beside the plan, with finger-si
   bar.slice(1).forEach(([left], i) => expect(left).toBeGreaterThanOrEqual(bar[i][1]));
   await context.close();
 });
+
+const finish = (page, name) => page.locator('#room-panel').getByRole('button', { name, exact: true });
+const finishes = async (page) => Object.values((await state(page)).roomFinishes || {});
+
+test('a room gets a floor and wall color that show on the plan and in 3D, undo one at a time, and are saved', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, HOME);
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  const plain = await livePicture(page);
+  await click(page, 24, 14);
+  await expect(page.locator('#room-panel')).toBeVisible();
+  await expect(page.locator('.room-fill.is-chosen')).toHaveCount(1);
+  await finish(page, 'Walnut').click();
+  await expect(finish(page, 'Walnut')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#finish-floor-picked')).toHaveText('Walnut');
+  const walnut = await livePicture(page);
+  expect(walnut).not.toBe(plain);
+  await finish(page, 'Sage').click();
+  expect(await livePicture(page)).not.toBe(walnut);
+  expect(await finishes(page)).toEqual([{ floor: 'walnut', wall: 'sage' }]);
+  // The bedroom, in something else
+  await click(page, 38, 19);
+  await expect(page.locator('#finish-floor-picked')).toHaveText('Not picked');
+  await finish(page, 'White tile').click();
+  await finish(page, 'Navy').click();
+  await expect(page.locator('#finish-wall-picked')).toHaveText('Navy');
+  if (process.env.SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: `${process.env.SHOTS}/finishes.png` }); }
+  await undo(page);
+  await undo(page);
+  expect(await finishes(page)).toEqual([{ floor: 'walnut', wall: 'sage' }]);
+  await undo(page);
+  expect(await livePicture(page)).toBe(walnut);
+  await undo(page);
+  await page.mouse.move(720, 34); // off the side panel, whose edge button covers a bit of the view
+  expect(await livePicture(page)).toBe(plain);
+  await page.locator('#layout-redo-btn').click();
+
+  await page.locator('#layout-name-display').fill('Finished');
+  await page.locator('#layout-save-btn').click();
+  await expect.poll(() => seen.saves.length).toBe(1);
+  expect(Object.values(seen.saves[0].state.roomFinishes)).toEqual([{ floor: 'walnut' }]);
+  expect(seen.errors).toEqual([]);
+});
+
+test('finishes follow a room when a wall moves, can go in every room, and a click elsewhere closes the panel', async ({ page }) => {
+  await openEditor(page);
+  await load(page, HOME);
+  await page.locator('#zoom-fit-btn').click();
+  await click(page, 24, 14);
+  await finish(page, 'Slate').click();
+  await page.locator('#finish-wall-custom').evaluate((el) => {
+    for (const color of ['#111111', '#222222', '#4477aa']) { el.value = color; el.dispatchEvent(new Event('input')); }
+    el.dispatchEvent(new Event('change'));
+  });
+  expect(await finishes(page)).toEqual([{ floor: 'slate', wall: '#4477aa' }]);
+  await undo(page);
+  expect(await finishes(page), 'a color being picked is one step').toEqual([{ floor: 'slate' }]);
+  await page.locator('#layout-redo-btn').click();
+  await click(page, 24, 14);
+  await page.locator('#finish-everywhere').click();
+  expect(await finishes(page)).toEqual(Array(2).fill({ floor: 'slate', wall: '#4477aa' }));
+  await undo(page);
+  await drag(page, 40, 17, 44, 17);
+  expect(await finishes(page)).toEqual([{ floor: 'slate', wall: '#4477aa' }]);
+  await click(page, 24, 14);
+  await expect(page.locator('#finish-wall-picked')).toHaveText('#4477AA');
+  await click(page, 24, 7);
+  await expect(page.locator('#room-panel')).toBeHidden();
+});
+
+test('a render is asked for with the finishes picked, and says which they are', async ({ page }) => {
+  await openEditor(page);
+  await load(page, HOME);
+  await page.locator('#zoom-fit-btn').click();
+  await click(page, 24, 14);
+  await finish(page, 'Walnut').click();
+  await finish(page, 'Sage').click();
+  let sent;
+  await page.route(/\/openai\/image-edit/, (route) => { sent = route.request().postDataJSON(); return route.fulfill({ json: { imageUrls: [sent.imageBase64], savedDesignId: null } }); });
+  await page.locator('#layout-export-btn').click();
+  await page.locator('#generate-3d-room-btn').click();
+  await expect(page.locator('.rr-room-facts')).toContainText('Walnut floor, sage walls');
+  await expect(page.locator('.rr-image')).toHaveAttribute('src', /^data:image/);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/finishes-guide.png` });
+  await page.getByRole('button', { name: 'Render room' }).click();
+  await expect.poll(() => sent?.prompt || '').toContain('dark walnut planks and the walls are painted sage (#a3b18f)');
+});
+
+test('a saved plan opens with its finishes, and one that has none or strange ones still opens', async ({ page }) => {
+  const seen = await openEditor(page);
+  const key = 'room-950-850'; // the living room
+  await load(page, { ...HOME, roomFinishes: { [key]: { floor: 'terracotta', wall: '#4477aa' } } });
+  await page.locator('#zoom-fit-btn').click();
+  await click(page, 24, 14);
+  await expect(page.locator('#finish-floor-picked')).toHaveText('Terracotta');
+  await expect(page.locator('#finish-wall-custom')).toHaveValue('#4477aa');
+  await load(page, HOME);
+  expect(await finishes(page)).toEqual([]);
+  await load(page, { ...HOME, roomFinishes: { [key]: { floor: 'moon-dust', wall: 7 }, 'room-1700-850': 'oak' } });
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  await click(page, 24, 14);
+  await expect(page.locator('#finish-floor-picked')).toHaveText('Not picked');
+  expect(seen.errors).toEqual([]);
+});
+
+test('on a phone, tapping a room puts its finishes in the sheet, finger-sized', async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  await openEditor(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.reload();
+  await ready(page);
+  await load(page, HOME);
+  await page.locator('#zoom-fit-btn').tap();
+  await page.touchscreen.tap(...await at(page, 24, 14));
+  await expect(page.locator('.room-fill.is-chosen')).toHaveCount(1);
+  await page.locator('#furniture-sheet-toggle').tap();
+  await finish(page, 'Walnut').tap();
+  expect(await finishes(page)).toEqual([{ floor: 'walnut' }]);
+  if (process.env.SHOTS) { await page.waitForTimeout(400); await page.screenshot({ path: `${process.env.SHOTS}/finishes-phone.png` }); }
+  for (const button of await page.locator('#room-panel button, #room-panel input').all()) {
+    const box = await button.boundingBox();
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
+  await context.close();
+});
+
+test('without a subscription there is no Select tool, so a room can\'t be given finishes', async ({ page }) => {
+  await openEditor(page, { subscribed: false });
+  await load(page, HOME);
+  await page.locator('#zoom-fit-btn').click();
+  await expect(page.locator('.floor-tool[data-tool="select"]')).toHaveAttribute('data-subscription-locked', '1');
+  await click(page, 24, 14);
+  await expect(page.locator('#room-panel')).toBeHidden();
+});
