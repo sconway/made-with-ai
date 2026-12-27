@@ -591,26 +591,29 @@ export const DOOR_KINDS = {
 /** What kind of door this is. Ones without a `kind` swing, on one leaf or two. */
 export const doorKind = ({ kind, double }) => (double ? 'double' : Object.hasOwn(DOOR_KINDS, kind) ? kind : 'swing');
 
-/** Every ceiling's height in feet. */
+/** A ceiling's height in feet unless it's said, and what it can be. */
 export const CEILING_FT = 8.5;
+export const CEILING_RANGE = [6, 20];
+/** A floor's ceiling in feet: what's set, within reason, or else the usual. */
+export const ceilingHeight = (set) => (set > 0 ? Math.min(CEILING_RANGE[1], Math.max(CEILING_RANGE[0], set)) : CEILING_FT);
 
 /** How tall each is in feet unless it's said, and how far off the floor. */
 const USUAL_HEIGHTS = { door: { height: 80 / 12, sill: 0 }, garage: { height: 7, sill: 0 }, window: { height: 4, sill: 3 } };
 export const LEAST_HEIGHT = 0.5;
 
-/** How tall a door or window is and how far off the floor it starts, in feet, always under the ceiling: what's set, or else what's usual. */
-export function openingHeights({ type, height, sill }) {
+/** How tall a door or window is and how far off the floor it starts, in feet, always under the `ceiling`: what's set, or else what's usual. */
+export function openingHeights({ type, height, sill }, ceiling = CEILING_FT) {
     const usual = USUAL_HEIGHTS[type] || USUAL_HEIGHTS.window;
-    const from = type === 'window' ? Math.max(0, Math.min(CEILING_FT - LEAST_HEIGHT, sill ?? usual.sill)) : 0;
-    return { sill: from, height: Math.max(LEAST_HEIGHT, Math.min(CEILING_FT - from, height ?? usual.height)) };
+    const from = type === 'window' ? Math.max(0, Math.min(ceiling - LEAST_HEIGHT, sill ?? usual.sill)) : 0;
+    return { sill: from, height: Math.max(LEAST_HEIGHT, Math.min(ceiling - from, height ?? usual.height)) };
 }
 
-/** A typed height in feet, 0 included, or null if it isn't one. A bare number too big for a room, like 80 or 203, is in inches or centimeters. */
-export function parseHeight(text, unit) {
+/** A typed height in feet, 0 included, or null if it isn't one. A bare number over `most` feet, like 80 or 203, is in inches or centimeters. */
+export function parseHeight(text, unit, most = 12) {
     const s = String(text).trim();
     if (/^0+([.,]0+)?\s*('|"|ft|in|m|cm)?$/i.test(s)) return 0;
     const feet = parseLength(s, unit);
-    return feet > 12 && /^[\d.,]+$/.test(s) ? parseLength(`${s}${unit === 'm' ? 'cm' : 'in'}`, unit) : feet;
+    return feet > most && /^[\d.,]+$/.test(s) ? parseLength(`${s}${unit === 'm' ? 'cm' : 'in'}`, unit) : feet;
 }
 
 const BIFOLD_PAIR = 3.5; // feet: any wider and it folds to both sides

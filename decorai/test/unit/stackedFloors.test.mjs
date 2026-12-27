@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { buildFloor, roomBrief, stairwells, STOREY_FT } from '../../src/room3d/scene.js';
+import { buildFloor, roomBrief, stairwells, storeyFt } from '../../src/room3d/scene.js';
 
 const box = [[0, 0], [20, 0], [20, 15], [0, 15]].map(([x, y]) => ({ x, y }));
 const plan = (furniture = []) => ({
@@ -33,12 +33,14 @@ test('stairs that miss the floor above leave it whole, and those under a floor r
   const missed = buildFloor(plan(), { open: true, wells: stairwells(plan([stairs({ cx: 19 })])) });
   assert.equal(solidAt(missed, 17, 5), true);
 
-  const height = (under) => {
-    const { root } = buildFloor({ rooms: [], walls: [], furniture: [stairs()] }, { open: true, under });
+  const height = (under, ceiling) => {
+    const { root } = buildFloor({ rooms: [], walls: [], furniture: [stairs()], ceiling }, { open: true, under });
     return new THREE.Box3().setFromObject(root).max.y;
   };
-  assert.ok(Math.abs(height(true) - STOREY_FT) < 1e-9);
-  assert.ok(height(false) < STOREY_FT - 1);
+  assert.ok(Math.abs(height(true) - 9.5) < 1e-9);
+  assert.ok(height(false) < 8.5);
+  assert.equal(storeyFt({ ceiling: 12 }), 13);
+  assert.ok(Math.abs(height(true, 12) - 13) < 1e-9);
 });
 
 test('a double door’s leaves stand open on the side it opens to, and stay out of a picture taken from it', () => {
@@ -105,4 +107,24 @@ test('doors and windows are as tall as they are set, and a brief says when a win
   assert.match(brief({}, {}), /2 windows;|2 windows\./);
   assert.match(brief({ height: 8, sill: 0 }), /1 window \(floor to ceiling\)/);
   assert.match(brief({ height: 8, sill: 0 }, { height: 1.5, sill: 6 }, {}), /3 windows \(1 floor to ceiling, 1 high on the wall\)/);
+});
+
+test('walls, hanging lights and tall furniture follow the ceiling, and so does the brief', () => {
+  const top = (ceiling, more) => { const { root } = buildFloor({ rooms: [], walls: [], furniture: [], ...more, ceiling }, { open: true }); root.updateMatrixWorld(true); return new THREE.Box3().setFromObject(root); };
+  const { walls } = plan(), piece = (typeId) => ({ furniture: [{ typeId, cx: 5, cy: 5, w: 3, h: 3, rotation: 0 }] });
+  for (const [ceiling, high] of [[undefined, 8.5], [7, 7], [12, 12]]) assert.ok(Math.abs(top(ceiling, { walls }).max.y - high) < 0.05, `${ceiling}`);
+  for (const type of ['chandelier', 'ceiling-fan']) {
+    const usual = top(undefined, piece(type)), high = top(12, piece(type));
+    assert.ok(Math.abs(high.max.y - usual.max.y - 3.5) < 1e-6 && Math.abs(high.min.y - usual.min.y - 3.5) < 1e-6, type);
+    assert.ok(top(6, piece(type)).min.y > 0);
+  }
+  assert.equal(top(12, piece('walk-in-shower')).max.y, top(undefined, piece('walk-in-shower')).max.y);
+  assert.ok(top(6, piece('walk-in-shower')).max.y < 6);
+
+  const brief = (ceiling, window) => { const p = { ...plan(), ceiling }; p.walls[0].openings = [{ type: 'window', position: 0.5, width: 3, ...window }]; return roomBrief(p, p.rooms[0], { label: 'From the entrance' }); };
+  assert.match(brief(), /with an 8\.5 ft ceiling/);
+  assert.match(brief(9), /with a 9 ft ceiling/);
+  assert.match(brief(11), /with an 11 ft ceiling/);
+  assert.match(brief(12, { height: 11, sill: 0 }), /floor to ceiling/);
+  assert.doesNotMatch(brief(12, { height: 8, sill: 0 }), /floor to ceiling/);
 });

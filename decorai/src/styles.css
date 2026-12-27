@@ -5033,6 +5033,15 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   accent-color: var(--primary-color);
 }
 
+.option-group input[type="text"] {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 4px;
+  font-size: 0.875rem;
+}
+@media (pointer: coarse) { .option-group input[type="text"] { min-height: 44px; font-size: 1rem; } }
+
 #wall-thickness-value,
 #snap-threshold-value {
   font-size: 0.875rem;

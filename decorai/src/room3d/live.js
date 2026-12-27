@@ -3,7 +3,7 @@
 // are cut down, so the inside always shows. Draws only when something changes.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { buildFloor, pointInPolygon, releaseFloors, stairwells, STOREY_FT } from './scene.js';
+import { buildFloor, pointInPolygon, releaseFloors, stairwells, storeyFt } from './scene.js';
 
 const START = new THREE.Vector3(0.45, 1.05, 0.9).normalize(); // from the front, a little to the right
 const START_STACKED = new THREE.Vector3(0.5, 0.5, 0.9).normalize(); // lower, to see in under each floor
@@ -94,7 +94,7 @@ export function openLiveView(host, getPlans, { onContent } = {}) {
     function refresh() {
         const plans = getPlans();
         const wells = plans.map((_, i) => (i ? stairwells(plans[i - 1]) : null));
-        const keys = plans.map((plan, i) => JSON.stringify([plan.rooms.map((r) => [r.points, r.finish]), plan.walls, plan.furniture, wells[i], i < plans.length - 1]));
+        const keys = plans.map((plan, i) => JSON.stringify([plan.rooms.map((r) => [r.points, r.finish]), plan.walls, plan.furniture, plan.ceiling, wells[i], i < plans.length - 1]));
         if (keys.length === levels.length && keys.every((key, i) => key === levels[i].key)) return;
         const before = levels, first = box.isEmpty(), turned = before.length > 0 && (before.length > 1) !== (plans.length > 1);
         // Only what changed is built again: a drag on one floor leaves the others
@@ -104,11 +104,13 @@ export function openLiveView(host, getPlans, { onContent } = {}) {
             const level = buildFloor(plan, { open: true, under: i < plans.length - 1, wells: wells[i] });
             // Plan y runs down the page: toward the viewer here, so left and right match the plan
             level.root.scale.z = -1;
-            level.root.position.y = i * STOREY_FT;
             level.root.traverse((o) => { if (o.isMesh) { o.castShadow = !o.material.transparent; o.receiveShadow = true; } });
             scene.add(level.root);
             return Object.assign(level, { key: keys[i], cut: outsideWalls(level, plan.rooms) });
         });
+        // Each stands on the ones below, whose ceilings may have moved
+        let up = 0;
+        plans.forEach((plan, i) => { levels[i].root.position.y = up; up += storeyFt(plan); });
         for (const level of before) if (!levels.includes(level)) { scene.remove(level.root); level.dispose(); }
         scene.updateMatrixWorld(true);
         box.makeEmpty();

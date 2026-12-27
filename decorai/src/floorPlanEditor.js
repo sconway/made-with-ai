@@ -3,7 +3,7 @@ import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
-    CEILING_FT, DOOR_KINDS, LEAST_HEIGHT, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
+    CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
     fromFeet, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
     standardOpeningFeet, toFeet, wallPoints,
@@ -40,6 +40,7 @@ const FloorPlanEditor = (() => {
     let importedElements = []; // Track imported SVG elements for selection/deletion
     let roomNames = {}; // room face key -> display name
     let roomFinishes = {}; // room face key -> { floor, wall } (see room3d/finishes.js)
+    let ceiling = null; // how high this floor's ceiling is, or null for the usual
     let chosenRoom = null; // the key of the room whose floor and walls are open in the panel
     let lastRooms = []; // the rooms as last drawn, so names can follow them when walls move
     /**
@@ -451,6 +452,7 @@ const FloorPlanEditor = (() => {
         });
         
         document.getElementById('wall-thickness')?.addEventListener('change', commitGesture);
+        document.getElementById('ceiling-height').addEventListener('change', (e) => { setCeiling(e.target.value); showCeiling(); });
         
         // Zoom controls
         document.getElementById('zoom-in-btn')?.addEventListener('click', () => setZoom(zoom + 0.1));
@@ -1121,6 +1123,7 @@ const FloorPlanEditor = (() => {
         updateGridPattern();
         updateRulers();
         showSettings();
+        showCeiling();
     }
 
     /** Show the plan's own settings on their controls. */
@@ -1129,6 +1132,35 @@ const FloorPlanEditor = (() => {
         document.getElementById('unit-select').value = unit;
         document.getElementById('wall-thickness').value = inches;
         document.getElementById('wall-thickness-value').textContent = unit === 'm' ? `${Math.round(inches * 2.54)} cm` : `${inches}"`;
+    }
+
+    /** This floor's ceiling in feet. */
+    const ceilingFt = () => ceilingHeight(ceiling / scale);
+
+    function showCeiling() {
+        const field = document.getElementById('ceiling-height');
+        field.value = ceiling ? formatLength(ceilingFt(), unit) : '';
+        field.placeholder = formatLength(ceilingHeight(), unit);
+    }
+
+    /** Set how high this floor's ceiling is from what was typed. Nothing typed is the usual. */
+    function setCeiling(text) {
+        if (text.trim() === (ceiling ? formatLength(ceilingFt(), unit) : '')) return;
+        const [least, most] = CEILING_RANGE, typed = text.trim() ? parseHeight(text, unit, 30) : undefined;
+        if (typed === null || typed === 0) {
+            showToast(unit === 'm' ? 'Type a height like 2.7 or 270 cm.' : 'Type a height like 9 or 8\' 6".', 'error');
+            return;
+        }
+        addToHistory();
+        ceiling = typed ? ceilingHeight(typed) * scale : null;
+        redrawAll(); // the same on the plan, but not in 3D
+        const now = ceilingFt(), top = (o, under) => { const { height, sill } = openingHeights(inFeet(o), under); return height + sill; };
+        const low = [...walls.flatMap(w => w.openings), ...freeformOpenings].filter(o => top(o, Infinity) > now + 0.001).length;
+        const said = [
+            typed && Math.abs(typed - now) > 0.001 && `A ceiling can be ${formatLength(least, unit)} to ${formatLength(most, unit)} high, so it was set to ${formatLength(now, unit)}.`,
+            low && `${low} ${low === 1 ? 'door or window is' : 'doors and windows are'} too high for this ceiling, so ${low === 1 ? 'it stops' : 'they stop'} at it.`,
+        ].filter(Boolean).join(' ');
+        if (said) showToast(said, 'info');
     }
 
     /** Draw the background grid in the chosen unit: a line per snap step, per foot or meter, and per five of those. */
@@ -7798,7 +7830,7 @@ const FloorPlanEditor = (() => {
         }
         document.getElementById('prop-width').value = sizeValue(openingWidth(opening));
         // What's usual shows faintly until there's something set
-        const heights = openingHeights(inFeet(opening));
+        const heights = openingHeights(inFeet(opening), ceilingFt());
         for (const [id, key] of [['prop-tall', 'height'], ['prop-sill', 'sill']]) {
             const field = document.getElementById(id), shown = formatLength(heights[key], unit);
             field.value = opening[key] == null ? '' : shown;
@@ -7830,7 +7862,7 @@ const FloorPlanEditor = (() => {
         }
         redrawAll();
         reapplySelectionHighlights();
-        const { height, sill } = openingHeights(inFeet(opening));
+        const { height, sill } = openingHeights(inFeet(opening), ceilingFt());
         showToast(`${others.length} other ${sortOf(opening)}${others.length === 1 ? ' is' : 's are'} now ${formatLength(height, unit)} tall${opening.type === 'window' ? ` and ${formatLength(sill, unit)} off the floor` : ''}.`, 'success');
     }
 
@@ -7839,18 +7871,18 @@ const FloorPlanEditor = (() => {
 
     /** Set how tall the selected door or window is, or how far off the floor (`key`), from what was typed. Nothing typed is the usual. */
     function setOpeningHeight(opening, key, text) {
-        const now = openingHeights(inFeet(opening));
+        const now = openingHeights(inFeet(opening), ceilingFt());
         if (text.trim() === (opening[key] == null ? '' : formatLength(now[key], unit))) return;
-        let feet = text.trim() ? parseHeight(text, unit) : undefined;
+        let feet = text.trim() ? parseHeight(text, unit, Math.max(12, ceilingFt())) : undefined;
         if (feet === null || (key === 'height' && feet === 0)) {
             showToast(unit === 'm' ? 'Type a height like 2.1 or 210 cm.' : 'Type a height like 6\' 8" or 80".', 'error');
             return;
         }
         // It all has to be under the ceiling
-        const usual = openingHeights({ ...inFeet(opening), [key]: undefined })[key], other = key === 'height' ? now.sill : now.height, most = CEILING_FT - other, wanted = feet ?? usual;
+        const usual = openingHeights({ ...inFeet(opening), [key]: undefined }, ceilingFt())[key], other = key === 'height' ? now.sill : now.height, most = ceilingFt() - other, wanted = feet ?? usual;
         if (wanted > most + 0.001) {
             const why = opening.type !== 'window' ? '' : key === 'height' ? ` and this starts ${formatLength(other, unit)} off the floor` : ` and this is ${formatLength(other, unit)} tall`;
-            showToast(`The ceiling is ${formatLength(CEILING_FT, unit)} high${why}, so it was set to ${formatLength(most, unit)}.`, 'info');
+            showToast(`The ceiling is ${formatLength(ceilingFt(), unit)} high${why}, so it was set to ${formatLength(most, unit)}.`, 'info');
             feet = most;
         } else if (feet !== undefined && key === 'height') feet = Math.max(LEAST_HEIGHT, feet);
         addToHistory();
@@ -8371,7 +8403,8 @@ const FloorPlanEditor = (() => {
                 parentId: el.element.parentNode?.id || 'walls-layer'
             })),
             roomNames: JSON.parse(JSON.stringify(roomNames)),
-            ...(Object.keys(roomFinishes).length ? { roomFinishes: JSON.parse(JSON.stringify(roomFinishes)) } : {})
+            ...(Object.keys(roomFinishes).length ? { roomFinishes: JSON.parse(JSON.stringify(roomFinishes)) } : {}),
+            ...(ceiling ? { ceiling } : {})
         };
     }
     
@@ -8405,6 +8438,8 @@ const FloorPlanEditor = (() => {
         referenceImages = Array.isArray(state.referenceImages) ? state.referenceImages.map(r => ({ ...r })) : [];
         roomNames = state.roomNames && typeof state.roomNames === 'object' ? { ...state.roomNames } : {};
         roomFinishes = state.roomFinishes && typeof state.roomFinishes === 'object' ? { ...state.roomFinishes } : {};
+        ceiling = state.ceiling > 0 ? state.ceiling : null;
+        showCeiling();
         
         // Restore corners first
         (state.corners || []).forEach(c => {
@@ -8633,7 +8668,7 @@ const FloorPlanEditor = (() => {
         }
         resetInteraction();
         addToHistory();
-        restoreFloor(EMPTY_PLAN);
+        restoreFloor({ ...EMPTY_PLAN, ceiling }); // like the walls' thickness, it stays
         // What's drawn next is a new plan, not a new version of this one
         if (floors.length < 2) plan = { ...UNSAVED };
     }
@@ -8664,6 +8699,7 @@ const FloorPlanEditor = (() => {
         const outer = document.getElementById('floor-copy-outer').checked ? outerWalls(walls, findEnclosedRoomFaces()) : [];
         const made = new Map(outer.flatMap(w => [w.start, w.end]).map(c => [c, { id: newId('corner'), x: c.x, y: c.y }]));
         const plan = {
+            ...(ceiling ? { ceiling } : {}), // as high as the one it's next to
             corners: [...made.values()],
             walls: outer.map(w => ({ id: newId('wall'), startId: made.get(w.start).id, endId: made.get(w.end).id, openings: [], control: w.control || null, ...(w.thickness ? { thickness: w.thickness } : {}) })),
         };
@@ -8720,6 +8756,7 @@ const FloorPlanEditor = (() => {
     function renderFloors() {
         const button = document.getElementById('floors-btn'), many = floors.length > 1;
         button.classList.toggle('has-floors', many);
+        document.getElementById('ceiling-height-label').textContent = many ? `Ceiling Height, ${currentFloor().name}` : 'Ceiling Height';
         document.getElementById('floors-current').textContent = many ? currentFloor().name : 'Floors';
         button.setAttribute('aria-label', many ? `Floors: ${currentFloor().name}` : 'Floors');
         const icon = (name) => `<i data-feather="${name}" aria-hidden="true"></i>`;
@@ -8796,7 +8833,7 @@ const FloorPlanEditor = (() => {
     }
 
     // ── Render a room (3D) ────────────────────────────────────────────────
-    const onScreen = () => ({ walls, furniture, labels, freeformOpenings, roomNames, roomFinishes });
+    const onScreen = () => ({ walls, furniture, labels, freeformOpenings, roomNames, roomFinishes, ceiling });
 
     /** Floors that aren't on screen, as built for 3D. A floor put away is never changed, so once is enough. */
     const waiting = new WeakMap();
@@ -8807,7 +8844,7 @@ const FloorPlanEditor = (() => {
         const built = buildRenderPlan(() => '', {
             walls: plan.walls.map(w => ({ ...w, start: byId.get(w.startId), end: byId.get(w.endId) })).filter(w => w.start && w.end),
             furniture: plan.furniture || [], labels: plan.labels || [], freeformOpenings: plan.freeformOpenings || [],
-            roomNames: plan.roomNames || {}, roomFinishes: plan.roomFinishes || {},
+            roomNames: plan.roomNames || {}, roomFinishes: plan.roomFinishes || {}, ceiling: plan.ceiling,
         });
         waiting.set(plan, { thickness: wallThickness, built });
         return built;
@@ -8823,7 +8860,7 @@ const FloorPlanEditor = (() => {
     const lookOf = (o) => ({ ...inFeet(o), ...(o.type !== 'door' || doorKind(o) === 'swing' ? {} : { ...(o.double ? { double: true } : { kind: o.kind }), swingRight: !!o.swingRight, out: !!o.swingInvert }) });
 
     /** The whole floor in feet for the render dialog: rooms, walls with openings, furniture. */
-    function buildRenderPlan(inferRoomName, { walls, furniture, labels, freeformOpenings, roomNames, roomFinishes } = onScreen()) {
+    function buildRenderPlan(inferRoomName, { walls, furniture, labels, freeformOpenings, roomNames, roomFinishes, ceiling } = onScreen()) {
         const ft = (v) => v / scale;
         const faces = findRooms(walls, scale * scale * 2);
         const plan = {
@@ -8846,6 +8883,7 @@ const FloorPlanEditor = (() => {
                 ...lookOf(o)
             })), ft(wallThickness)),
             unit,
+            ceiling: ceilingHeight(ft(ceiling)),
             furniture: furniture.map(f => ({
                 typeId: f.typeId,
                 cx: ft(f.x + f.width / 2), cy: ft(f.y + f.height / 2),
@@ -9606,7 +9644,7 @@ const FloorPlanEditor = (() => {
         holder.remove();
         const named = new Map(buildRenderPlan(() => '').rooms.map(r => [r.key, r.name]));
         return {
-            name: currentFloor().name, shapes, labels: labels.map(l => ({ ...l })),
+            name: currentFloor().name, ceiling: ceilingFt(), shapes, labels: labels.map(l => ({ ...l })),
             walls: walls.map(w => ({ ...w, thickness: thicknessOf(w) })),
             freeOpenings: freeformOpenings.map(o => ({ ...o, thickness: wallThickness })),
             rooms: findEnclosedRoomFaces().map(r => ({ name: named.get(r.key) || '', points: r.points, areaPx: r.areaPx })),

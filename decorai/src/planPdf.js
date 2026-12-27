@@ -385,7 +385,7 @@ const LETTERS = { door: 'D', opening: 'O', window: 'W', garage: 'G' };
  */
 export function numbered(floors, perFoot) {
     const next = {};
-    return floors.map(({ name, walls, freeOpenings = [] }) => {
+    return floors.map(({ name, walls, freeOpenings = [], ceiling }) => {
         const found = [
             ...walls.flatMap((w) => (w.openings || []).map((o) => ({ o, start: w.start, end: w.end, at: o.position, width: o.width, deep: (w.thickness || 0) / 2 }))),
             ...freeOpenings.map((o) => ({ o, start: o.start, end: o.end, at: 0.5, width: Math.hypot(o.end.x - o.start.x, o.end.y - o.start.y), deep: (o.thickness || 0) / 2 })),
@@ -394,7 +394,7 @@ export function numbered(floors, perFoot) {
             return {
                 letter: LETTERS[kind === 'open' ? 'opening' : o.type] || LETTERS.window, what: door ? DOOR_KINDS[kind].name : o.type === 'garage' ? 'Garage door' : 'Window', floor: name,
                 x: start.x + (end.x - start.x) * at, y: start.y + (end.y - start.y) * at, u: { x: (end.x - start.x) / long, y: (end.y - start.y) / long },
-                ...openingHeights({ type: o.type, height: o.height && o.height / perFoot, sill: o.sill == null ? undefined : o.sill / perFoot }),
+                ...openingHeights({ type: o.type, height: o.height && o.height / perFoot, sill: o.sill == null ? undefined : o.sill / perFoot }, ceiling),
                 usual: { height: o.height == null, sill: o.sill == null }, hung: o.type === 'window',
                 width, deep, reach, out: reach ? (o.swingInvert ? 1 : -1) : 0,
             };

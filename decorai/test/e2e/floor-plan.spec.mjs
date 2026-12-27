@@ -1175,6 +1175,93 @@ test('a door’s and a window’s height can be set, seen in 3D, undone and save
   expect(seen.errors).toEqual([]);
 });
 
+test('each floor has its own ceiling height, seen in 3D, undone, kept and followed by doors and windows', async ({ page }) => {
+  const seen = await openEditor(page);
+  await room(page, 5, 5, 25, 20);
+  await tool(page, 'window');
+  await page.mouse.click(...await at(page, 15, 5));
+  await tool(page, 'select');
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  const field = page.locator('#ceiling-height'), label = page.locator('#ceiling-height-label'), toast = page.locator('.toast');
+  const set = async (text) => { await field.fill(text); await field.press('Enter'); };
+  const kept = async () => { const plan = await state(page), feet = (c) => (c === undefined ? null : +(c / 50).toFixed(3)); return [feet(plan.ceiling), ...(plan.floors || []).filter((f) => f.plan).map((f) => feet(f.plan.ceiling))]; };
+  await expect(field).toHaveValue('');
+  await expect(field).toHaveAttribute('placeholder', "8' 6\"");
+  await expect(label).toHaveText('Ceiling Height');
+  const before = await livePicture(page);
+  await set('12');
+  expect(await kept()).toEqual([12]);
+  await expect(field).toHaveValue("12'");
+  expect(await livePicture(page)).not.toBe(before);
+  await shot(page, 'ceiling-12');
+  // A window can be as tall as the new ceiling allows
+  await page.mouse.click(...await at(page, 15, 5));
+  await page.locator('#prop-tall').fill('9');
+  await page.locator('#prop-tall').press('Enter');
+  await expect(page.locator('#prop-tall')).toHaveValue("9'");
+  await expect(toast).toHaveCount(0);
+  // Lowered again, it stops at the ceiling, and what was set isn't lost
+  await set('96');
+  expect(await kept()).toEqual([8]);
+  await expect(toast).toContainText('1 door or window is too high for this ceiling, so it stops at it.');
+  await expect(page.locator('#prop-tall')).toHaveValue("5'");
+  await set('12');
+  await expect(page.locator('#prop-tall')).toHaveValue("9'");
+  // A new floor starts as high as the one it's next to, then has its own
+  await addFloor(page);
+  await expect(label).toHaveText('Ceiling Height, 2nd floor');
+  expect(await kept()).toEqual([12, 12]);
+  const twelve = await livePicture(page);
+  await set('8');
+  expect(await kept()).toEqual([12, 8]);
+  expect(await livePicture(page)).not.toBe(twelve);
+  await shot(page, 'ceilings-stacked');
+  await goTo(page, '1st floor');
+  await expect(field).toHaveValue("12'");
+  await expect(label).toHaveText('Ceiling Height, 1st floor');
+  await undo(page); // the 2nd floor's, so it's shown
+  await expect(label).toHaveText('Ceiling Height, 2nd floor');
+  await expect(field).toHaveValue("12'");
+  // Not a height, or not a likely one
+  await set('high');
+  await expect(toast.last()).toContainText('Type a height like 9');
+  await expect(field).toHaveValue("12'");
+  await set('25');
+  await expect(toast.last()).toContainText("A ceiling can be 6' to 20' high, so it was set to 20'.");
+  expect(await kept()).toEqual([12, 20]);
+  await set('');
+  expect(await kept()).toEqual([12, null]);
+  // In meters
+  await page.locator('#unit-select').selectOption('m');
+  await expect(field).toHaveAttribute('placeholder', /^2\.59 ?m$/);
+  await set('270');
+  await expect(field).toHaveValue('2.70m');
+  // Kept with unsaved work
+  page.on('dialog', (d) => d.accept()); // "Leave site?"
+  const now = await kept();
+  await page.waitForTimeout(500);
+  await page.reload();
+  await ready(page);
+  await expect.poll(kept).toEqual(now);
+  expect(seen.errors).toEqual([]);
+});
+
+test('on a phone, the ceiling height is in the options, finger-sized', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  await page.locator('#layout-options-toggle').tap();
+  const field = page.locator('#ceiling-height');
+  await field.scrollIntoViewIfNeeded();
+  await field.fill('9');
+  await field.press('Enter');
+  await expect(field).toHaveValue("9'");
+  const box = await field.boundingBox();
+  expect(box.height).toBeGreaterThanOrEqual(44);
+  expect(box.x + box.width).toBeLessThanOrEqual(375);
+  await shot(page, 'ceiling-phone');
+  await context.close();
+});
+
 test('one height is copied to the rest of its sort on the floor, in one step', async ({ page }) => {
   const seen = await openEditor(page);
   const window = (id, position, more) => ({ id, type: 'window', position, width: 100, ...more }), door = (id, position, more) => ({ id, type: 'door', position, width: 150, ...more });

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    CEILING_FT, DOOR_KINDS, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
+    CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
   carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
@@ -337,4 +337,12 @@ test('heights are read as they are written, in inches or centimeters when too bi
   assert.deepEqual(['6\' 8"', '80', '80"', '7', '6.5', '0', "0'"].map(inches), [80, 80, 80, 84, 78, 0, 0]);
   assert.deepEqual(['2.1', '210', '210cm', '2,03', '0'].map(cm), [210, 210, 210, 203, 0]);
   assert.deepEqual(['', 'tall', '-3'].map((t) => parseHeight(t, 'ft')), [null, null, null]);
+});
+
+test('a ceiling is what is set, within reason, and what is under it fits', () => {
+  assert.deepEqual([undefined, null, 0, NaN, 9, 2, 50].map((v) => ceilingHeight(v)), [8.5, 8.5, 8.5, 8.5, 9, 6, 20]);
+  assert.deepEqual(openingHeights({ type: 'window', height: 10, sill: 1 }, 12), { height: 10, sill: 1 });
+  assert.deepEqual(openingHeights({ type: 'door' }, 6), { height: 6, sill: 0 });
+  assert.equal(parseHeight('14', 'ft', 30), 14);
+  assert.equal(parseHeight('96', 'ft', 30), 8);
 });

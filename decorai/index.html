@@ -947,7 +947,7 @@
                 <button type="button" id="image-tools-toggle" class="layout-options-toggle image-tools-toggle" aria-expanded="false" aria-label="Image: scale, straighten, snapping and opacity">
                     <i data-feather="image" aria-hidden="true"></i>
                 </button>
-                <button type="button" id="layout-options-toggle" class="layout-options-toggle" aria-expanded="false" aria-controls="layout-options-panel" aria-label="Options: grid, snapping, dimensions and wall thickness">
+                <button type="button" id="layout-options-toggle" class="layout-options-toggle" aria-expanded="false" aria-controls="layout-options-panel" aria-label="Options: grid, snapping, dimensions, wall thickness and ceiling height">
                     <i data-feather="sliders" aria-hidden="true"></i>
                 </button>
                 <div class="tool-section tool-section--options" id="layout-options-panel">
@@ -979,6 +979,11 @@
                         <label>Wall Thickness</label>
                         <input type="range" id="wall-thickness" min="3" max="12" step="0.5" value="4.5">
                         <span id="wall-thickness-value">4.5"</span>
+                    </div>
+                    <!-- How high this floor's ceiling is; empty is the usual -->
+                    <div class="option-group">
+                        <label for="ceiling-height" id="ceiling-height-label">Ceiling Height</label>
+                        <input type="text" id="ceiling-height" placeholder="8' 6&quot;" autocomplete="off" spellcheck="false">
                     </div>
                 </div>
                 </div>

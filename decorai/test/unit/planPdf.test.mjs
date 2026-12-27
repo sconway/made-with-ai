@@ -127,6 +127,7 @@ test('the table has heights, marked where none was set, and how far windows are 
   assert.deepEqual(row('W1'), ['W1', 'Window', "4'", "5'", "0'"]);
   assert.deepEqual(row('W2'), ['W2', 'Window', "2'", "4' *", "3' *"]);
   assert.ok(said.some((w) => w.includes('* The usual height')));
+  assert.ok(words(Buffer.from(planPdf({ title: 'T', floors: [{ ...floor, ceiling: 7 }], perFoot: 50, unit: 'ft', paper: 'letter', date: '', sizes: true }).pdf).toString('latin1')).includes("7'")); // no higher than its floor's ceiling
   floor.walls[0].openings.pop();
   assert.ok(!make().some((w) => w.includes('*')));
 });

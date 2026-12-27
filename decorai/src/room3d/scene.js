@@ -3,7 +3,7 @@
 // inside ONE room. Neighboring rooms show through doorways, windows read as daylight, and the
 // image model gets an accurate blockout of the room to turn into a photograph.
 import * as THREE from 'three';
-import { CEILING_FT, doorKind, doorShape, furnitureFootprint, isOutOfTheWay, openingHeights } from '../planGeometry.js';
+import { CEILING_FT, ceilingHeight, doorKind, doorShape, furnitureFootprint, isOutOfTheWay, openingHeights } from '../planGeometry.js';
 import { furnitureParts } from './furniture.js';
 import { floorOf, floorPicture, paintOf } from './finishes.js';
 
@@ -53,6 +53,7 @@ function furnitureColor(typeId) {
     return 0xa7adb8;
 }
 
+const HANGING = new Set(['chandelier', 'ceiling-fan']); // drawn for the usual ceiling
 function furnitureHeight(typeId) {
     const h = {
         wardrobe: 6, fridge: 5.8, bookshelf: 6, 'tv-stand': 1.8, dresser: 3, 'filing-cabinet': 4, 'coffee-table': 1.4,
@@ -285,9 +286,9 @@ function floorTexture(floor, turned) {
 /** Let go of a renderer that's done: the kept pictures would hold on to it. Another one just loads them again. */
 export function releaseFloors() { floorTextures.forEach((t) => t.dispose()); }
 
-/** From one floor to the next: the room's height and what's between them. */
 const BETWEEN_FLOORS_FT = 1;
-export const STOREY_FT = CEILING_FT + BETWEEN_FLOORS_FT;
+/** From this floor to the next: the room's height and what's between them. */
+export const storeyFt = (plan) => ceilingHeight(plan.ceiling) + BETWEEN_FLOORS_FT;
 
 /** Where stairs come up through the floor above: their outline on the plan, a hair inside so it clears the walls. */
 export function stairwells(plan) {
@@ -312,7 +313,7 @@ const LOW_WALL_FT = 0.4;
  * @returns {{ root: THREE.Group, walls: Array<{ wall: object, full: THREE.Group, low: THREE.Group }>, dispose: () => void }}
  */
 export function buildFloor(plan, { room = null, open = false, from = null, under = false, wells = null } = {}) {
-    const root = new THREE.Group();
+    const root = new THREE.Group(), ceiling = ceilingHeight(plan.ceiling);
     const disposables = [];
     const mat = (color, extra = {}) => { const m = new THREE.MeshStandardMaterial({ color, roughness: 0.92, ...extra }); disposables.push(m); return m; };
     const wallMat = mat(0xece7dd, { side: THREE.DoubleSide });
@@ -377,23 +378,23 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
         const ops = (wall.openings || []).map(o => ({ ...o, s: Math.max(0, o.position * L - o.width / 2), e: Math.min(L, o.position * L + o.width / 2) }))
             .filter(o => o.e > o.s).sort((a, b) => a.s - b.s);
         const solid = (s, e) => {
-            wallSlab(at(s), at(e), 0, CEILING_FT, t);
+            wallSlab(at(s), at(e), 0, ceiling, t);
             if (open) { into = low; slab(at(s), at(e), 0, LOW_WALL_FT, t, capMat); into = full; }
         };
         let cursor = -reach;
         for (const o of ops) {
             if (o.s > cursor) solid(cursor, o.s);
-            const { height, sill } = openingHeights(o), head = sill + height;
+            const { height, sill } = openingHeights(o, ceiling), head = sill + height;
             if (o.type === 'window') {
                 wallSlab(at(o.s), at(o.e), 0, sill, t);
-                wallSlab(at(o.s), at(o.e), head, CEILING_FT, t);
+                wallSlab(at(o.s), at(o.e), head, ceiling, t);
                 slab(at(o.s), at(o.e), sill, head, 0.06, glassMat);
                 // mullion + sill trim so it reads as a window, not a hole
                 const mid = (o.s + o.e) / 2;
                 slab(at(mid - 0.04), at(mid + 0.04), sill, head, t * 0.6, frameMat);
                 slab(at(o.s), at(o.e), Math.max(0, sill - 0.08), Math.max(0.05, sill), t + 0.15, frameMat);
             } else {
-                wallSlab(at(o.s), at(o.e), head, CEILING_FT, t);
+                wallSlab(at(o.s), at(o.e), head, ceiling, t);
                 // A door that swings is shown as an open doorway, and a pocket door is in its wall. The rest show their leaves
                 const width = o.e - o.s, middle = at((o.s + o.e) / 2), kind = doorKind(o);
                 if (o.type === 'door' && !['swing', 'pocket', 'open'].includes(kind) && !(from && Math.hypot(from.x - middle.x, from.y - middle.y) < width * 0.75 + 1)) {
@@ -407,7 +408,7 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
             cursor = Math.max(cursor, o.e);
         }
         if (cursor < L + reach) solid(cursor, L + reach);
-        if (open) slab(at(-reach), at(L + reach), CEILING_FT, CEILING_FT + 0.04, t, capMat);
+        if (open) slab(at(-reach), at(L + reach), ceiling, ceiling + 0.04, t, capMat);
         into = root;
     }
 
@@ -430,7 +431,7 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
         const floorGeo = new THREE.ShapeGeometry(shape);
         floorGeo.rotateX(-Math.PI / 2); // (x, y, 0) → (x, 0, -y): plan y → world -z, like the walls
         const ceilGeo = floorGeo.clone();
-        ceilGeo.translate(0, CEILING_FT, 0);
+        ceilGeo.translate(0, ceiling, 0);
         disposables.push(floorGeo, ceilGeo);
         const floor = floorOf(r.finish);
         const span = (axis) => Math.max(...r.points.map(p => p[axis])) - Math.min(...r.points.map(p => p[axis]));
@@ -449,7 +450,7 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
             const steps = Math.max(4, Math.round(run / (11 / 12)));
             const group = new THREE.Group();
             for (let i = 0; i < steps; i++) {
-                const h = ((i + 1) / steps) * (under ? STOREY_FT : CEILING_FT * 0.95);
+                const h = ((i + 1) / steps) * (under ? storeyFt(plan) : ceiling * 0.95);
                 const depth = run / steps;
                 const geo = new THREE.BoxGeometry(alongX ? depth : width, h, alongX ? width : depth);
                 disposables.push(geo);
@@ -465,7 +466,8 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
         }
         if (open || SHAPED.has(f.typeId)) {
             const group = new THREE.Group();
-            for (const part of furnitureParts(f.typeId, Math.max(f.w, 0.2), Math.max(f.h, 0.2))) {
+            const parts = furnitureParts(f.typeId, Math.max(f.w, 0.2), Math.max(f.h, 0.2));
+            for (const part of parts) {
                 const tall = part.z1 - part.z0;
                 const geo = part.round === 'ball' ? new THREE.SphereGeometry(0.5, 14, 10) : part.round ? new THREE.CylinderGeometry(0.5, 0.5, 1, 20) : new THREE.BoxGeometry(1, 1, 1);
                 disposables.push(geo);
@@ -474,12 +476,15 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
                 m.position.set(part.x, part.z0 + tall / 2, -part.y);
                 group.add(m);
             }
-            group.position.set(f.cx, 0, -f.cy);
+            // What hangs goes up and down with the ceiling, and what stands stays under it
+            const hangs = HANGING.has(f.typeId);
+            if (!hangs) group.scale.y = Math.min(1, (ceiling - 0.05) / Math.max(...parts.map(p => p.z1)));
+            group.position.set(f.cx, hangs ? ceiling - CEILING_FT : 0, -f.cy);
             group.rotation.y = rot;
             root.add(group);
             continue;
         }
-        const h = furnitureHeight(f.typeId);
+        const h = Math.min(ceiling - 0.05, furnitureHeight(f.typeId));
         const geo = new THREE.BoxGeometry(Math.max(f.w, 0.2), h, Math.max(f.h, 0.2));
         disposables.push(geo);
         const m = new THREE.Mesh(geo, mat(furnitureColor(f.typeId)));
@@ -506,7 +511,7 @@ export function renderGuide(plan, room, view) {
     scene.add(sun);
     const c = centroid(room.points);
     const lamp = new THREE.PointLight(0xfff2e0, 2.2, 0, 1.2);
-    lamp.position.set(c.x, CEILING_FT - 1, -c.y);
+    lamp.position.set(c.x, ceilingHeight(plan.ceiling) - 1, -c.y);
     scene.add(lamp);
 
     // three.js takes the vertical angle; views carry the horizontal one
@@ -546,12 +551,12 @@ const DOORS_SAID = {
 
 /** Plain-language brief of the room for the image model. */
 export function roomBrief(plan, room, view) {
-    const f = describeRoom(plan, room);
+    const f = describeRoom(plan, room), ceiling = ceilingHeight(plan.ceiling), high = Math.round(ceiling * 10) / 10;
     const ft = (v) => `${Math.round(v)} ft`;
-    const parts = [`${room.name ? `${room.name}, ` : ''}about ${Math.round(f.areaFt)} sq ft (${ft(f.widthFt)} by ${ft(f.depthFt)}) with an 8.5 ft ceiling`];
+    const parts = [`${room.name ? `${room.name}, ` : ''}about ${Math.round(f.areaFt)} sq ft (${ft(f.widthFt)} by ${ft(f.depthFt)}) with ${/^(8|11|18)/.test(high) ? 'an' : 'a'} ${high} ft ceiling`];
     // Only heights that make a difference to how the room looks
-    const heights = f.windows.map(openingHeights), some = [
-        [heights.filter(w => w.sill <= 0.5 && w.sill + w.height >= 7).length, 'floor to ceiling'],
+    const heights = f.windows.map(w => openingHeights(w, ceiling)), some = [
+        [heights.filter(w => w.sill <= 0.5 && w.sill + w.height >= ceiling - 1.5).length, 'floor to ceiling'],
         [heights.filter(w => w.sill >= 4.5).length, 'high on the wall'],
     ].filter(([n]) => n).map(([n, said]) => `${n === f.windows.length ? '' : `${n} `}${said}`).join(', ');
     if (f.windows.length) parts.push(`${f.windows.length} window${f.windows.length === 1 ? '' : 's'}${some ? ` (${some})` : ''}`);
