@@ -5548,6 +5548,7 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 #wall-suggestions .found-wall { stroke: var(--primary-color); stroke-opacity: 0.55; }
 #wall-suggestions .found-gap { stroke: var(--color-bg-primary); }
 #wall-suggestions path { fill: var(--primary-color); fill-opacity: 0.12; stroke: var(--primary-color); stroke-width: 2; vector-effect: non-scaling-stroke; }
+#wall-suggestions .found-opening path { stroke-dasharray: 6 4; }
 #wall-suggestions g[aria-checked="false"] { opacity: 0.35; }
 #wall-suggestions g[aria-checked="false"] path { fill: none; stroke: var(--color-text-secondary); stroke-dasharray: 4 4; }
 #wall-suggestions g:focus-visible { outline: none; }

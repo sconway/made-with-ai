@@ -1,5 +1,5 @@
 /**
- * Finding the walls in a picture of a floor plan, and the doors and windows in them: solid ones, ones drawn as
+ * Finding the walls in a picture of a floor plan, and the doors, windows and plain openings in them: solid ones, ones drawn as
  * two lines, or failing those, single lines. Level and upright walls only.
  * Plain pixels in and lines out, tested in test/unit/findWalls.test.mjs.
  *
@@ -268,6 +268,14 @@ function openingsIn(view, wall, a, b, least, sure = false) {
     return !wall.thin && to - from >= Math.max(least * 1.5, wide * 0.5) ? [{ type: 'window', a: from, b: to }] : [];
 }
 
+/** Whether a gap in a wall has next to nothing in it, so it's a way through and not a bit of wall that something is drawn over. */
+function isClear({ marked, width, height }, { at, thickness }, a, b) {
+    const deep = Math.max(1, Math.round(thickness * 0.35));
+    let all = 0, inked = 0;
+    for (let y = Math.max(0, Math.round(at) - deep); y <= Math.min(height - 1, Math.round(at) + deep); y++) for (let x = Math.ceil(a) + 3; x < b - 3; x++) { all++; inked += marked[y * width + x]; }
+    return all > 0 && inked < all * 0.08;
+}
+
 /** Windows drawn within a wall that has no gap for them: a line down the middle of a double wall, or one on each side of a single one. */
 function windowsAlong({ dark, width, height }, wall, single, size) {
     const inked = (x, y) => y >= 0 && y < height && dark[y * width + x] > 0.2, y = Math.round(wall.at);
@@ -288,7 +296,7 @@ function windowsAlong({ dark, width, height }, wall, single, size) {
 }
 
 /** Make one wall of pieces in a row, where a door or window is between them, and take ends across one that's beside a corner. */
-function bridged(walls, crossing, { thickness, gap, far, look }) {
+function bridged(walls, crossing, { thickness, gap, far, least, thin, look, clear }) {
     const out = [];
     const meets = (end, at) => crossing.some(c => touches(end, at, c, thickness * 1.2));
     for (const wall of [...walls].sort((p, q) => p.a - q.a)) {
@@ -296,8 +304,13 @@ function bridged(walls, crossing, { thickness, gap, far, look }) {
         if (before) {
             const openings = wall.a - before.b < thickness ? [] : look(before, before.b, wall.a, wall.a - before.b > gap);
             // A corridor between two rooms' corners is no doorway, unless there's a door in it
-            // Nor is a wide gap with nothing in it
-            if (openings.length || wall.a - before.b < thickness * 2 || wall.a - before.b <= gap && !(meets(before.b, before.at) && meets(wall.a, wall.at))) {
+            const corridor = meets(before.b, before.at) && meets(wall.a, wall.at);
+            // With nothing in it, it's an opening. A wide one has to be between two pieces of what's plainly the same wall,
+            // and among thin lines each piece has to run on to another wall, as furniture's don't
+            const rooted = !thin || meets(before.a, before.at) && meets(wall.b, wall.at);
+            if (!openings.length && !corridor && rooted && wall.a - before.b >= least && clear(before, before.b, wall.a)
+                && (wall.a - before.b <= gap || Math.abs(before.at - wall.at) <= 1.5 && Math.abs(before.thickness - wall.thickness) <= 2)) openings.push({ type: 'opening', a: before.b, b: wall.a });
+            if (openings.length || wall.a - before.b < thickness * 2 || wall.a - before.b <= gap && !corridor) {
                 const [p, q] = [before.b - before.a, wall.b - wall.a];
                 before.openings.push(...openings);
                 before.at = (before.at * p + wall.at * q) / (p + q);
@@ -415,7 +428,13 @@ export function findWalls(picture) {
     }
 
     const gap = single ? size * 0.07 : Math.min(size * 0.12, thickness * 11), slack = single ? size * 0.008 : thickness * 0.8;
-    const across = (view) => ({ thickness: Math.max(thickness, slack), gap, far: size * 0.2, look: (wall, a, b, sure) => openingsIn(view, { at: wall.at, thickness: single ? size * 0.014 : wall.thickness, thin: runs !== solid, hollow: runs !== solid && !single }, a, b, size * 0.03, sure) });
+    const across = (view) => {
+        const like = (wall) => ({ at: wall.at, thickness: single ? size * 0.014 : wall.thickness, thin: runs !== solid, hollow: runs !== solid && !single });
+        return {
+            thickness: Math.max(thickness, slack), gap, far: size * 0.2, least: size * 0.03, thin: runs !== solid,
+            look: (wall, a, b, sure) => openingsIn(view, like(wall), a, b, size * 0.03, sure), clear: (wall, a, b) => isClear(view, like(wall), a, b),
+        };
+    };
     [level, upright] = [bridged(level, upright, across(views[0])), bridged(upright, level, across(views[1]))];
     // A solid wall that stops just short of another meets it, with a dimension's mark or some lettering over its end: nobody could walk through there
     const near = runs === solid ? thickness * 2.2 : slack;

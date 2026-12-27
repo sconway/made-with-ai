@@ -85,10 +85,10 @@ test('doors are found with the side they’re hinged on and the way they open', 
   assert.deepEqual(openings(walls), ['door a -1 400-470', 'door a 1 200-270', 'door b -1 650-720', 'door b 1 200-270']);
 });
 
-test('windows are found in solid, double and single walls, and a plain gap is neither', () => {
+test('windows are found in solid, double and single walls, and a plain gap is an opening', () => {
   const gap = [200, 90, 320, 110, 245], panes = [level(97, 200, 320, 2, 60), level(103, 200, 320, 2, 60)];
   assert.deepEqual(openings(findWalls(paint([...house(12), gap, ...panes]))), ['window 200-320']);
-  assert.deepEqual(openings(findWalls(paint([...house(12), gap]))), []);
+  assert.deepEqual(openings(findWalls(paint([...house(12), gap]))), ['opening 200-320']);
   assert.deepEqual(openings(findWalls(paint([...house(16), ...house(12, 245), level(100, 200, 320, 2, 60)]))), ['window 200-320']);
   assert.deepEqual(openings(findWalls(paint([...house(4), level(94, 200, 320, 2, 60), level(106, 200, 320, 2, 60)]))), ['window 200-320']);
 });
@@ -143,4 +143,17 @@ test('two leaves that meet in the middle are one double door, opening the way th
   assert.deepEqual([two.type, two.double, two.side, two.leaf], ['door', true, 1, null]);
   assert.ok(Math.abs(two.a - 200) < 4 && Math.abs(two.b - 320) < 4);
   assert.deepEqual([one.type, one.double, one.side], ['door', false, -1]);
+});
+
+test('a plain gap is an opening, wide or not, but not where lettering covers a wall, between two rooms’ corners, or at a wall’s free end', () => {
+  const across = level(350, 100, 500, 12), at = (...boxes) => openings(findWalls(paint([...house(12), across, ...boxes])));
+  assert.deepEqual(at([200, 340, 380, 360, 245]), ['opening 200-380']);
+  assert.deepEqual(at([200, 340, 290, 360, 245], ...[0, 1, 2, 3, 4].map((i) => [204 + i * 17, 342, 214 + i * 17, 358])), []);
+  // The wall stops in the room
+  assert.deepEqual(at([350, 340, 494, 360, 245]), []);
+  const walls = findWalls(paint([...house(12), across, [200, 340, 380, 360, 245]]));
+  assert.ok(said(walls).includes('100,350-500,350'));
+  // Rooms either side of a hall: their top walls line up, and the hall is open
+  const hall = [upright(400, 100, 350, 12), upright(500, 100, 350, 12), level(350, 100, 406, 12), level(350, 494, 900, 12)];
+  assert.deepEqual(openings(findWalls(paint([level(100, 94, 906, 12), level(600, 94, 906, 12), upright(100, 100, 600, 12), upright(900, 100, 600, 12), ...hall]))), []);
 });

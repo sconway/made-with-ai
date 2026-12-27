@@ -3326,7 +3326,7 @@ const FloorPlanEditor = (() => {
         const ns = 'http://www.w3.org/2000/svg', layer = document.createElementNS(ns, 'g');
         layer.id = 'wall-suggestions';
         layer.setAttribute('role', 'group');
-        layer.setAttribute('aria-label', 'Walls, doors and windows found in the image');
+        layer.setAttribute('aria-label', 'Walls, doors, windows and openings found in the image');
         const add = (parent, tag, attributes) => {
             const el = parent.appendChild(document.createElementNS(ns, tag));
             for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, value);
@@ -3359,9 +3359,9 @@ const FloorPlanEditor = (() => {
                 } else add(group, 'path', { d: `M ${hinge.x} ${hinge.y} L ${tip.x} ${tip.y} A ${reach} ${reach} 0 0 ${1 - turn} ${jamb.x} ${jamb.y}` });
             } else {
                 const nx = (end.y - start.y ? 1 : 0) * wide / 2, ny = (end.x - start.x ? 1 : 0) * wide / 2;
-                add(group, 'path', { d: `M ${start.x - nx} ${start.y - ny} L ${end.x - nx} ${end.y - ny} L ${end.x + nx} ${end.y + ny} L ${start.x + nx} ${start.y + ny} Z M ${start.x} ${start.y} L ${end.x} ${end.y}` });
+                add(group, 'path', { d: `M ${start.x - nx} ${start.y - ny} L ${end.x - nx} ${end.y - ny} L ${end.x + nx} ${end.y + ny} L ${start.x + nx} ${start.y + ny} Z${opening.type === 'window' ? ` M ${start.x} ${start.y} L ${end.x} ${end.y}` : ''}` });
             }
-            choice(opening, group, opening.type === 'door' ? (opening.double ? 'Double door' : 'Door') : 'Window');
+            choice(opening, group, opening.type === 'door' ? (opening.double ? 'Double door' : 'Door') : opening.type === 'window' ? 'Window' : 'Opening');
         }
         document.getElementById('floor-plan-group').appendChild(layer);
         showSuggestions();
@@ -3374,8 +3374,8 @@ const FloorPlanEditor = (() => {
 
     const keptOpenings = () => suggesting.walls.filter(w => w.keep).flatMap(w => w.openings.filter(o => o.keep));
 
-    /** "6 walls, 3 doors, 1 window", leaving out what there's none of. */
-    const countOf = (walls, openings) => [['wall', walls.length], ...['door', 'window'].map(type => [type, openings.filter(o => o.type === type).length])]
+    /** "6 walls, 3 doors, 1 window, 1 opening", leaving out what there's none of. */
+    const countOf = (walls, openings) => [['wall', walls.length], ...['door', 'window', 'opening'].map(type => [type, openings.filter(o => o.type === type).length])]
         .filter(([, n]) => n).map(([name, n]) => `${n} ${name}${n === 1 ? '' : 's'}`).join(', ');
 
     function showSuggestions() {
@@ -3442,7 +3442,8 @@ const FloorPlanEditor = (() => {
         const placed = openings.filter((o) => {
             const wall = wallUnder(o), room = wall && roomFor(o, wall);
             if (!room) return false;
-            const opening = { id: newId(o.type), type: o.type, ...room };
+            const plain = o.type === 'opening', type = plain ? 'door' : o.type; // on the plan, a door with no door in it
+            const opening = { id: newId(type), type, ...(plain ? { kind: 'open' } : {}), ...room };
             if (o.type === 'door') {
                 const dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y;
                 opening.swingRight = (o.hinge === 'b') === (dx + dy > 0); // `b` is the right or lower end, wherever the wall starts

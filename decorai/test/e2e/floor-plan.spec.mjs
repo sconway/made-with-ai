@@ -3337,6 +3337,39 @@ test('a double door in the image goes on the plan as one, with both leaves', asy
   expect(seen.errors).toEqual([]);
 });
 
+test('a plain gap in a wall is suggested as an opening, and left out, it’s wall', async ({ page }) => {
+  const seen = await openEditor(page);
+  // In the wall between the two rooms, where there's a door as well, and a wide one along the bottom
+  const gaps = '<path d="M400 310V370M430 400H560" stroke="#fff" stroke-width="12"/></svg>';
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(WITH_DOORS.replace(/<\/svg>$/, gaps)) });
+  await expect(page.locator('.reference-image')).toBeVisible();
+  await page.locator('#ref-walls-btn').click();
+  const count = page.locator('#walls-bar-count');
+  await expect(count).toHaveText('5 walls, 4 doors, 1 window, 2 openings');
+  await expect(page.locator('#wall-suggestions [aria-label^="Opening"]')).toHaveCount(2);
+  await shot(page, 'openings-found');
+  await page.mouse.click(...await inPicture(page, 400, 340));
+  await expect(count).toHaveText('5 walls, 4 doors, 1 window, 1 opening');
+  await page.locator('#walls-bar-add').click();
+  await expect(page.locator('.toast')).toContainText('1 opening');
+  const open = (await openingsOf(page)).filter((o) => o.kind === 'open');
+  expect(open).toHaveLength(1);
+  expect(open[0].type).toBe('door');
+  const box = await page.locator('.door-frame[stroke-dasharray]').boundingBox(), [left] = await inPicture(page, 430, 400), [right] = await inPicture(page, 560, 400);
+  expect(Math.abs(box.x - left)).toBeLessThan(5);
+  expect(Math.abs(box.x + box.width - right)).toBeLessThan(5);
+  await shot(page, 'openings-added');
+  // Found again, the one left out is offered for the wall that's there now
+  await page.locator('#ref-walls-btn').click();
+  await expect(count).toHaveText('1 opening');
+  await page.locator('#walls-bar-add').click();
+  expect((await openingsOf(page)).filter((o) => o.kind === 'open')).toHaveLength(2);
+  await undo(page);
+  await undo(page);
+  expect((await state(page)).walls).toHaveLength(0);
+  expect(seen.errors).toEqual([]);
+});
+
 test('doors and windows printed in pale colors are found too', async ({ page }) => {
   const seen = await openEditor(page);
   // As CAD programs color them: orange doors, yellow windows
