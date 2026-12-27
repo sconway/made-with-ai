@@ -114,6 +114,7 @@ test('doors in pale colors and frames are found, and a window sharing a door’s
   assert.deepEqual(said(walls), HOUSE);
   const found = walls.flatMap((w) => w.openings).sort((p, q) => p.a - q.a);
   assert.deepEqual(found.map((o) => [o.type, o.hinge, o.side].filter(Boolean).join(' ')), ['door a 1', 'window', 'door b 1']);
+  assert.ok(Math.abs(found[0].leaf - 70) < 2.5 && Math.abs(found[2].leaf - 68) < 2.5, `leaves ${found[0].leaf} and ${found[2].leaf}`); // without the frame
   found.forEach((o, i) => { const [a, b] = [[197, 273], [200, 303], [313, 387]][i]; assert.ok(Math.abs(o.a - a) < 9 && Math.abs(o.b - b) < 9, `${o.type} ${o.a}-${o.b}`); });
 });
 

@@ -178,6 +178,7 @@ const touches = (end, at, wall, slack) => Math.abs(wall.at - end) <= slack && at
 /**
  * The door that fills a wall from `a` to `b`, or null: { type: 'door', hinge: 'a' | 'b', side: -1 | 1, a, b, score }.
  * `a` is the left (or top) end, and it opens toward lower (-1) or higher (1) positions across the wall.
+ * `leaf` is how long the door itself is, without its frame, or null for one with two leaves.
  * `sure` asks for a clear drawing of one, for when it's a guess where its sides are.
  */
 function doorIn(view, { at, thickness }, a, b, sure = false) {
@@ -208,12 +209,30 @@ function doorIn(view, { at, thickness }, a, b, sure = false) {
         consider('a', side, swing(a, 1, side, foot, wide * by));
         consider('b', side, swing(b, -1, side, foot, wide * by));
     }
+    if (best) return best;
     // Two leaves that meet in the middle
-    if (!best) for (const side of [-1, 1]) for (const foot of feet) for (const by of sizes) {
+    for (const side of [-1, 1]) for (const foot of feet) for (const by of sizes) {
         const left = swing(a, 1, side, foot, wide / 2 * by);
         if (left) consider('a', side, Math.min(left, swing(b, -1, side, foot, wide / 2 * by)));
     }
-    return best;
+    return best && { ...best, two: true };
+}
+
+/** How long a door's leaf is, going by the arc its tip sweeps: its opening is often drawn wider, to take a frame. */
+function leafOf({ marked, width, height }, { at, thickness }, { a, b, hinge, side }) {
+    const wide = b - a, way = hinge === 'a' ? 1 : -1, steps = 30;
+    const inked = (x, y) => x >= 0 && y >= 0 && x < width && y < height && marked[Math.round(y) * width + Math.round(x)] === 1;
+    let most = 0, fits = [];
+    for (const foot of [0, -thickness / 2, thickness / 2]) for (let inset = 0; inset <= wide * 0.2; inset++) for (let reach = wide * 0.7; reach <= wide * 1.08; reach += 0.5) {
+        let arc = 0;
+        for (let i = 1; i <= steps; i++) {
+            const turn = (0.06 + 0.86 * i / steps) * Math.PI / 2;
+            if (inked((way > 0 ? a : b) + way * (inset + reach * Math.cos(turn)), at + foot + side * reach * Math.sin(turn))) arc++;
+        }
+        if (arc > most) { most = arc; fits = []; }
+        if (arc === most) fits.push(reach);
+    }
+    return most >= steps * 0.7 ? fits.reduce((p, q) => p + q, 0) / fits.length : null;
 }
 
 /** The longest line along a wall between `a` and `b`, as [from, to]. A wall drawn as two lines has those itself, so there it takes one between them. */
@@ -347,7 +366,7 @@ function connected(level, upright, slack) {
  * The walls in a picture of a floor plan, along their middles, in the picture's pixels.
  * `thickness` is null for walls drawn as single lines.
  * @param {{ data: Uint8ClampedArray, width: number, height: number }} picture as getImageData gives it, its plan level; about 1200 pixels across is plenty
- * Doors and windows are { type, a, b }, from `a` to `b` along the wall in the picture; a door has `hinge` and `side` as well (see doorIn).
+ * Doors and windows are { type, a, b }, from `a` to `b` along the wall in the picture; a door has `hinge`, `side` and `leaf` as well (see doorIn).
  * @returns {Array<{ x1: number, y1: number, x2: number, y2: number, thickness: number | null, openings: Array<object> }>}
  */
 export function findWalls(picture) {
@@ -413,8 +432,9 @@ export function findWalls(picture) {
         }
     }
     const wide = (w) => (single ? null : w.thickness);
+    const openings = (w, view) => w.openings.map(({ score, two, ...o }) => (o.type === 'door' ? { ...o, leaf: two ? null : leafOf(view, w, o) } : o));
     return [
-        ...level.map(w => ({ x1: w.a, y1: w.at, x2: w.b, y2: w.at, thickness: wide(w), openings: w.openings.map(({ score, ...o }) => o) })),
-        ...upright.map(w => ({ x1: w.at, y1: w.a, x2: w.at, y2: w.b, thickness: wide(w), openings: w.openings.map(({ score, ...o }) => o) })),
+        ...level.map(w => ({ x1: w.a, y1: w.at, x2: w.b, y2: w.at, thickness: wide(w), openings: openings(w, views[0]) })),
+        ...upright.map(w => ({ x1: w.at, y1: w.a, x2: w.at, y2: w.b, thickness: wide(w), openings: openings(w, views[1]) })),
     ];
 }

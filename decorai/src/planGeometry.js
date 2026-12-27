@@ -73,6 +73,16 @@ export function scaleImageTo(image, from, to, length) {
     };
 }
 
+const USUAL_DOOR = 2.75; // feet: they're mostly 2' 4" to 3'
+
+/** How much bigger a plan should be for its doors to be the size doors are, going by their `leaves` in feet, or null if they look right or don't agree. */
+export function scaleByDoors(leaves) {
+    const sizes = leaves.filter(l => l > 0).sort((p, q) => p - q), middle = (sizes[(sizes.length - 1) >> 1] + sizes[sizes.length >> 1]) / 2;
+    if (sizes.length < 2 || sizes.filter(l => Math.abs(l / middle - 1) <= 0.25).length * 2 <= sizes.length) return null;
+    const by = USUAL_DOOR / middle;
+    return by > 0.8 && by < 1.25 ? null : by;
+}
+
 /** How wide a door, window or garage door is when it's placed with one click, in feet. */
 export function standardOpeningFeet(type, unit) {
     const [feet, meters] = { door: [3, 0.9], window: [4, 1.2], garage: [9, 2.4] }[type];

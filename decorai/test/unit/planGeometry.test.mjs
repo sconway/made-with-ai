@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    clearSpot, openingSpot, scaleImageTo, standardOpeningFeet,
+    clearSpot, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
   carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
@@ -276,4 +276,15 @@ test('the outside walls are those with a room on one side only', () => {
   const { walls } = plan([[0, 0], [500, 0], [1000, 0], [1000, 500], [500, 500], [0, 500], [700, 200]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0, { control: { x: -200, y: 250 } }], [1, 4], [2, 6]]);
   assert.deepEqual(outerWalls(walls, findRooms(walls)).map((w) => w.id), ['w0', 'w1', 'w2', 'w3', 'w4', 'w5']);
   assert.deepEqual(outerWalls(walls, []), []);
+});
+
+test('doors say how much bigger a plan should be, when they agree and it isn’t right already', () => {
+  assert.equal(scaleByDoors([1.1, 1.1, 1.1]), 2.5);
+  assert.equal(scaleByDoors([11, 11]), 0.25);
+  assert.equal(scaleByDoors([1, 1.1, null, 1.2, 4]), 2.75 / 1.15); // two leaves don't count, and one odd one doesn't matter much
+  assert.equal(scaleByDoors([2.4, 2.7, 3]), null); // right already
+  assert.equal(scaleByDoors([1]), null);
+  assert.equal(scaleByDoors([1, 2]), null);
+  assert.equal(scaleByDoors([1, 1, 3, 3]), null);
+  assert.equal(scaleByDoors([]), null);
 });

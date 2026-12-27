@@ -3086,6 +3086,67 @@ test('doors and windows are found with the walls, and go on them the way they’
   expect(seen.errors).toEqual([]);
 });
 
+test('the doors found suggest how big the plan is, and taking it resizes the image and what was found', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addWithDoors(page);
+  await page.locator('#ref-walls-btn').click();
+  // Its doors are 1' 2" wide as it came in
+  const guess = page.locator('#walls-bar-guess'), size = page.locator('#walls-bar-size'), use = page.locator('#walls-bar-resize');
+  await expect(guess).toHaveText('About 28\' × 14\', by its doors');
+  await expect(size).toContainText('12\' × 6\'');
+  await shot(page, 'scale-suggested');
+  await page.mouse.click(...await inPicture(page, 210, 100)); // left out, and stays so
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 3 doors, 1 window');
+  await use.click();
+  await expect(guess).toHaveText('Sized by its doors, so roughly');
+  await expect(size).toContainText(/2[78]'/);
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 3 doors, 1 window');
+  await shot(page, 'scale-taken');
+  await page.locator('#walls-bar-add').click();
+  await expect(page.locator('.toast')).toContainText('Added 5 walls, 3 doors, 1 window.');
+  await expectDoorsMatch(page, DOORS.slice(1));
+  for (const o of (await openingsOf(page)).filter((o) => o.type === 'door')) { expect(o.width / 50).toBeGreaterThan(2.5); expect(o.width / 50).toBeLessThan(3.1); }
+  // Adding is one step back and resizing another
+  await undo(page);
+  expect((await state(page)).walls).toHaveLength(0);
+  expect((await picture(page)).width / 50).toBeGreaterThan(30);
+  await undo(page);
+  expect((await picture(page)).width / 50).toBeCloseTo(16, 1);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a size taken from the doors can be made exact, and then isn’t questioned', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addWithDoors(page);
+  await page.locator('#ref-walls-btn').click();
+  await page.locator('#walls-bar-resize').click();
+  await page.locator('#walls-bar-resize').click(); // Set exactly
+  await expect(page.locator('#walls-bar')).toBeHidden();
+  await expect(page.locator('#ref-scale-btn')).toHaveAttribute('aria-pressed', 'true');
+  await markWall(page);
+  await realLength(page).fill('30');
+  await page.keyboard.press('Enter');
+  await page.locator('.toast').getByRole('button', { name: 'Find walls' }).click();
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 4 doors, 1 window');
+  await expect(page.locator('#walls-bar-size')).toContainText('30\' × 15\'');
+  await expect(page.locator('#walls-bar-guess')).toBeHidden();
+  expect(seen.errors).toEqual([]);
+});
+
+test('no size is suggested once walls are traced from the image, or without two doors', async ({ page }) => {
+  await openEditor(page);
+  await addWithDoors(page);
+  await page.locator('#ref-walls-btn').click();
+  await expect(page.locator('#walls-bar-guess')).toBeVisible();
+  for (const spot of [[210, 100], [290, 400], [400, 250]]) await page.mouse.click(...await inPicture(page, ...spot));
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 1 door, 1 window');
+  await expect(page.locator('#walls-bar-guess')).toBeHidden();
+  await page.locator('#walls-bar-add').click();
+  await page.locator('#ref-walls-btn').click();
+  await expect(page.locator('#walls-bar-count')).toHaveText('3 doors');
+  await expect(page.locator('#walls-bar-guess')).toBeHidden();
+});
+
 test('doors and windows are all added from an image that isn’t to scale yet', async ({ page }) => {
   const seen = await openEditor(page);
   // A plan so small in its image that its doors come out narrower than a foot
@@ -3142,8 +3203,16 @@ test('on the smallest phone, doors and windows fit in the bar', async ({ browser
   await page.locator('#image-tools-toggle').tap();
   await page.locator('#ref-walls-btn').tap();
   await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 4 doors, 1 window');
-  expect((await page.locator('#walls-bar').boundingBox()).height).toBeLessThan(80);
+  await expect(page.locator('#walls-bar-guess')).toBeVisible();
+  const bar = await page.locator('#walls-bar').boundingBox();
+  expect(bar.height).toBeLessThan(120); // two rows of finger-sized buttons
+  expect(bar.x).toBeGreaterThanOrEqual(0);
+  expect(bar.x + bar.width).toBeLessThanOrEqual(320);
   await shot(page, 'doors-phone-320');
+  await page.locator('#walls-bar-resize').tap();
+  await expect(page.locator('#walls-bar-guess')).toBeHidden();
+  expect((await page.locator('#walls-bar').boundingBox()).height).toBeLessThan(80);
+  await shot(page, 'doors-phone-320-sized');
   await page.locator('#walls-bar-add').tap();
   await expect(page.locator('.toast')).toContainText('Added 5 walls, 4 doors, 1 window.');
   await expectDoorsMatch(page, DOORS);

@@ -5,7 +5,7 @@ import { filterLibraryItems } from './library.js';
 import {
     carryRoomFinishes, carryRoomNames, clearSpot, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength,
     fromFeet, furnitureFootprint, gridStepFeet, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
-    openingSpot, outerWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleImageTo, splitWall,
+    openingSpot, outerWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
     standardOpeningFeet, toFeet, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
@@ -2887,6 +2887,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('flatten-apply').addEventListener('click', flattenImage);
         document.getElementById('walls-bar-cancel').addEventListener('click', cancelDrawing);
         document.getElementById('walls-bar-add').addEventListener('click', addSuggested);
+        document.getElementById('walls-bar-resize').addEventListener('click', useDoorSize);
     }
 
     // ── Straightening ─────────────────────────────────────────────────────
@@ -3211,28 +3212,14 @@ const FloorPlanEditor = (() => {
                 dismissImageOffer = showToast(`Walls can be found once the image is straight. It’s ${Math.abs(tilt).toFixed(1)}° off.`, 'info', { actionLabel: 'Straighten', duration: 10000, onAction: () => { if (referenceImages.includes(refImage)) turnImage(refImage, -tilt); } });
                 return;
             }
-            const by = refImage.width / pixels.width, down = refImage.height / pixels.height;
-            const found = findWalls(pixels).map((w) => ({
-                start: { x: refImage.x + w.x1 * by, y: refImage.y + w.y1 * down }, end: { x: refImage.x + w.x2 * by, y: refImage.y + w.y2 * down },
-                // To the inch, and no thinner or thicker than walls are
-                thickness: w.thickness && Math.max(3, Math.min(14, Math.round(w.thickness * (by + down) / 2 / scale * 12))) / 12 * scale,
-                keep: true,
-                openings: w.openings.map(({ type, a, b, hinge, side }) => {
-                    const level = w.y1 === w.y2, at = (along) => ({ x: refImage.x + (level ? along : w.x1) * by, y: refImage.y + (level ? w.y1 : along) * down });
-                    return { type, start: at(a), end: at(b), hinge, opens: level ? { x: 0, y: side } : { x: side, y: 0 }, keep: true };
-                }),
-            }));
-            // On walls that are drawn, only the doors and windows they don't have yet
-            for (const wall of found) {
-                wall.drawn = isDrawnAlready(wall);
-                if (wall.drawn) wall.openings = wall.openings.filter(o => { const on = wallUnder(o); return on && roomFor(o, on); });
-            }
+            const raw = findWalls(pixels), found = placeFound(raw, pixels, refImage);
             const fresh = found.filter(w => !w.drawn || w.openings.length);
             if (!fresh.length) {
                 showToast(found.length ? 'What’s in this image is drawn already.' : 'No walls could be made out in this image. You can trace them with the wall tool.', 'info');
                 return;
             }
-            suggesting = { image: refImage, walls: fresh, press: null };
+            // Walls traced from it already would no longer match an image that's resized
+            suggesting = { image: refImage, walls: fresh, press: null, raw, pixels, fixed: found.some(w => w.drawn), sized: false };
             document.getElementById('layout-canvas-wrapper').classList.add('is-suggesting');
             document.getElementById('walls-bar').hidden = false;
             document.querySelector('.walls-bar-how').textContent = matchMedia('(pointer: coarse)').matches ? 'Tap any that’s wrong' : 'Click any that’s wrong';
@@ -3246,6 +3233,51 @@ const FloorPlanEditor = (() => {
             const now = document.getElementById('ref-walls-btn');
             if (now) now.disabled = false;
         }
+    }
+
+    /** What findWalls found in an image's pixels, on the floor plan where the image is now. */
+    function placeFound(raw, pixels, refImage) {
+        const by = refImage.width / pixels.width, down = refImage.height / pixels.height;
+        const found = raw.map((w) => ({
+            start: { x: refImage.x + w.x1 * by, y: refImage.y + w.y1 * down }, end: { x: refImage.x + w.x2 * by, y: refImage.y + w.y2 * down },
+            // To the inch, and no thinner or thicker than walls are
+            thickness: w.thickness && Math.max(3, Math.min(14, Math.round(w.thickness * (by + down) / 2 / scale * 12))) / 12 * scale,
+            keep: true,
+            openings: w.openings.map(({ type, a, b, hinge, side, leaf }) => {
+                const level = w.y1 === w.y2, at = (along) => ({ x: refImage.x + (level ? along : w.x1) * by, y: refImage.y + (level ? w.y1 : along) * down });
+                return { type, start: at(a), end: at(b), hinge, opens: level ? { x: 0, y: side } : { x: side, y: 0 }, leaf: leaf && leaf * (level ? by : down), keep: true };
+            }),
+        }));
+        // On walls that are drawn, only the doors and windows they don't have yet
+        for (const wall of found) {
+            wall.drawn = isDrawnAlready(wall);
+            if (wall.drawn) wall.openings = wall.openings.filter(o => { const on = wallUnder(o); return on && roomFor(o, on); });
+        }
+        return found;
+    }
+
+    /** How much bigger the image should be, going by the doors found in it, or null. */
+    const sizeByDoors = () => (suggesting.fixed || suggesting.sized ? null : scaleByDoors(keptOpenings().map(o => o.leaf / scale)));
+
+    /** Take the size its doors suggest, with what's been left out still left out. Once that's done, the same button is for an exact length. */
+    function useDoorSize() {
+        if (!suggesting) return;
+        const { image, raw, pixels, walls: before } = suggesting;
+        if (suggesting.sized) { startMeasuring(image); return; }
+        const by = sizeByDoors(), middle = { x: image.x + image.width / 2, y: image.y + image.height / 2 };
+        if (!by) return;
+        addToHistory();
+        Object.assign(image, scaleImageTo(image, middle, { x: middle.x + 1, y: middle.y }, by));
+        placeImage(image);
+        const now = placeFound(raw, pixels, image);
+        now.forEach((wall, i) => { wall.keep = before[i].keep; wall.openings.forEach((o, j) => { o.keep = before[i].openings[j].keep; }); });
+        Object.assign(suggesting, { walls: now, sized: true });
+        document.getElementById('wall-suggestions')?.remove();
+        fitToContent();
+        drawSuggestions();
+        fitAboveBar(image, 'walls-bar');
+        showImageSize(image);
+        markChanged();
     }
 
     function stopSuggesting() {
@@ -3351,7 +3383,12 @@ const FloorPlanEditor = (() => {
             }
         }
         const kept = suggesting.walls.filter(w => w.keep && !w.drawn), openings = keptOpenings(), all = kept.length ? kept : openings;
-        const across = (axis) => { const at = all.flatMap(w => [w.start[axis], w.end[axis]]); return formatDimension((Math.max(...at) - Math.min(...at)) / scale); };
+        const feet = (axis) => { const at = all.flatMap(w => [w.start[axis], w.end[axis]]); return (Math.max(...at) - Math.min(...at)) / scale; }, across = (axis) => formatDimension(feet(axis));
+        const by = kept.length ? sizeByDoors() : null, whole = unit === 'm' ? toFeet(1, 'm') : 1, about = (axis) => formatDimension(Math.round(feet(axis) * by / whole) * whole);
+        document.getElementById('walls-bar').classList.toggle('has-guess', !!by);
+        document.getElementById('walls-bar-scale').hidden = !by && !suggesting.sized;
+        document.getElementById('walls-bar-guess').textContent = by ? `About ${about('x')} × ${about('y')}, by its doors` : 'Sized by its doors, so roughly';
+        document.getElementById('walls-bar-resize').textContent = by ? 'Resize' : 'Set exactly';
         document.getElementById('walls-bar-count').textContent = countOf(kept, openings) || 'Nothing to add';
         document.getElementById('walls-bar-size').textContent = kept.length ? `${across('x')} × ${across('y')} · ` : '';
         document.getElementById('walls-bar-add').disabled = !all.length;
