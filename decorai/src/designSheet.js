@@ -106,7 +106,16 @@ export function imagePdf({ jpeg, width, height, links = [], title = 'DecorAIt de
         // PDF's origin is bottom left; the canvas's is top left.
         ...safe.map((l) => `<< /Type /Annot /Subtype /Link /Rect [${pt(l.x * sx)} ${pt(PAGE_HEIGHT_PT - (l.y + l.h) * sy)} ${pt((l.x + l.w) * sx)} ${pt(PAGE_HEIGHT_PT - l.y * sy)}] /Border [0 0 0] /A << /S /URI /URI ${pdfString(l.url)} >> >>`),
     ];
+    return pdfFile(objects, 6);
+}
 
+/**
+ * Number the objects of a PDF from 1 and put them in a file. The first is the catalog.
+ * @param {Array<string | { head: string, bytes: Uint8Array }>} objects  text, or a stream's dictionary and data
+ * @param {number} info  which one holds the title
+ * @returns {Uint8Array}
+ */
+export function pdfFile(objects, info) {
     const enc = new TextEncoder();
     const parts = [];
     let length = 0;
@@ -132,7 +141,7 @@ export function imagePdf({ jpeg, width, height, links = [], title = 'DecorAIt de
     const xrefAt = length;
     push(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`);
     offsets.forEach((o) => push(`${String(o).padStart(10, '0')} 00000 n \n`));
-    push(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info 6 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`);
+    push(`trailer\n<< /Size ${objects.length + 1} /Root 1 0 R /Info ${info} 0 R >>\nstartxref\n${xrefAt}\n%%EOF\n`);
 
     const out = new Uint8Array(length);
     let at = 0;

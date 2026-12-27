@@ -4482,6 +4482,9 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   white-space: nowrap;
 }
 
+.export-option select { flex: 1; min-width: 0; min-height: 32px; padding: 4px 8px; font: inherit; }
+.export-pdf { border-bottom: 1px solid var(--color-border-subtle); }
+
 .export-option input[type="checkbox"] {
   width: 16px;
   height: 16px;
@@ -13053,6 +13056,8 @@ img.img-pending {
 @media (max-width: 768px) {
   /* Header: back, name, Save, Export; then undo … feng shui and units. */
   .layout-editor-header {
+    position: relative;
+    z-index: 100;  /* the Export menu over the plan */
     gap: 6px;
     padding: 8px 12px;
     padding-top: max(8px, env(safe-area-inset-top));
@@ -13068,12 +13073,13 @@ img.img-pending {
     white-space: nowrap;
   }
   #layout-save-btn { order: 2; }
-  .export-dropdown { order: 3; }
+  .export-dropdown { order: 3; position: static; }  /* its menu hangs from the header: the button can wrap to either side */
+  .export-menu { right: 8px; margin-top: 0; max-width: calc(100vw - 16px); }
   #layout-undo-btn { order: 4; }
   #layout-redo-btn { order: 5; }
   #layout-select-all-btn { order: 6; }
   #layout-clear-btn { order: 7; }
-  #feng-shui-btn { order: 8; }
+  #feng-shui-btn, .feng-shui-btn-tooltip-wrap { order: 8; }
   .layout-editor-controls {
     order: 9;
     width: auto;

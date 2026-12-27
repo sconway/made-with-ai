@@ -1407,7 +1407,7 @@ const HOUSE = (() => {
   const stairs = { id: 'st', typeId: 'stairs', name: 'Stairs', x: 1050, y: 1010, width: 300, height: 150, rotation: 0 };
   const first = { ...HOME, furniture: [...HOME.furniture, stairs] };
   const upstairs = {
-    ...HOME, furniture: [{ id: 'bed2', typeId: 'bed-queen', name: 'Queen Bed', x: 560, y: 560, width: 250, height: 333, rotation: 0 }],
+    ...HOME, furniture: [{ id: 'bed2', typeId: 'queen-bed', name: 'Queen Bed', x: 560, y: 560, width: 250, height: 333, rotation: 0 }],
   };
   return { ...first, floors: [{ id: 'floor-1', name: '1st floor' }, { id: 'floor-2', name: '2nd floor', plan: upstairs }] };
 })();
@@ -2298,4 +2298,115 @@ test('a traced image has no rotate handle, since images do not turn', async ({ p
   await page.mouse.click(...await inPicture(page, 250, 250));
   await expect(page.locator('.scale-handle')).toHaveCount(4);
   await expect(page.locator('.selection-rotation-handle')).toHaveCount(0);
+});
+
+// ── PDF to scale ─────────────────────────────────────────────────────────
+
+/** Export the PDF and read it back: each page's size, words and straight lines, in points from the bottom left. */
+async function exportPdf(page, paper) {
+  await page.locator('#layout-export-btn').click();
+  if (paper) await page.locator('#export-paper').selectOption(paper);
+  const download = page.waitForEvent('download');
+  await page.locator('#export-pdf-btn').click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe('floor-plan.pdf');
+  const bytes = await readFile(await file.path());
+  if (process.env.SHOTS) await file.saveAs(`${process.env.SHOTS}/pdf-${test.info().title.replace(/\W+/g, '-').slice(0, 40)}.pdf`);
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(bytes), verbosity: 0 }).promise;
+  const pages = [];
+  for (let i = 1; i <= pdf.numPages; i++) {
+    const sheet = await pdf.getPage(i), [,, width, height] = sheet.view;
+    const words = (await sheet.getTextContent()).items.map((t) => ({ text: t.str, x: t.transform[4], y: t.transform[5] })).filter((t) => t.text.trim());
+    for (const w of words) {
+      expect(w.x, w.text).toBeGreaterThan(0); expect(w.x, w.text).toBeLessThan(width);
+      expect(w.y, w.text).toBeGreaterThan(0); expect(w.y, w.text).toBeLessThan(height);
+    }
+    pages.push({ width, height, words: words.map((w) => w.text) });
+  }
+  return { bytes, text: bytes.toString('latin1'), pages };
+}
+/** How long the walls (lines this thick) are on paper, longest first. */
+const thickLines = (text, width) => [...text.matchAll(/RG ([\d.]+) w[^\n]*\n([\d.]+) ([\d.]+) m\n([\d.]+) ([\d.]+) l\nS/g)]
+  .filter((m) => Math.abs(m[1] - width) < 0.01).map((m) => Math.hypot(m[4] - m[2], m[5] - m[3])).sort((a, b) => b - a);
+
+test('the PDF has a page for each floor, drawn to a scale you can measure', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, { ...HOUSE, roomNames: {}, labels: [{ id: 'l1', x: 900, y: 1000, text: 'Lounge' }] });
+  await goTo(page, '2nd floor');
+  const before = await state(page);
+  const { pages, text } = await exportPdf(page);
+  expect(pages.map((p) => [p.width, p.height])).toEqual([[792, 612], [792, 612]]);
+  const [first, second] = pages;
+  // 30 ft and its lengths fit Letter at 1/4 inch to a foot: 18 points
+  expect(first.words).toContain('Scale 1/4" = 1\'-0"');
+  expect(second.words).toContain('Scale 1/4" = 1\'-0"');
+  const long = thickLines(text, 18 * 4.5 / 12);
+  expect(long.slice(0, 2).map(Math.round)).toEqual([18 * 18, 18 * 18]);
+  expect(first.words).toEqual(expect.arrayContaining(['1st floor', 'Page 1 of 2', 'Lounge', "18' × 14'", '252 sq ft', "12' × 14'", "30'", 'UP']));
+  expect(first.words.filter((w) => w === 'Lounge')).toHaveLength(1);
+  expect(second.words).toEqual(expect.arrayContaining(['2nd floor', 'Page 2 of 2']));
+  expect(text).toContain('/PrintScaling /None');
+  // Looking at every floor leaves the plan, and the floor on screen, as they were.
+  await expect(page.locator('#floors-current')).toHaveText('2nd floor');
+  const same = (s) => JSON.parse(JSON.stringify(s, (k, v) => (k === 'wallIds' ? undefined : v)));
+  expect(same(await state(page))).toEqual(same(before));
+  expect(seen.errors).toEqual([]);
+});
+
+test('the PDF follows the units and the paper chosen, and spells names in any language', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, HOME);
+  await page.locator('#layout-export-btn').click();
+  await expect(page.locator('#export-paper')).toHaveValue('letter');
+  await page.keyboard.press('Escape');
+  await load(page, { ...HOME, unit: 'm', labels: [{ id: 'l1', x: 900, y: 1000, text: '居間 🛋' }] });
+  await page.locator('#layout-canvas-wrapper').click({ position: { x: 60, y: 60 } });
+  const a4 = await exportPdf(page);
+  await expect(page.locator('#export-paper')).toHaveValue('a4');
+  expect(a4.pages.map((p) => [Math.round(p.width), Math.round(p.height)])).toEqual([[842, 595]]);
+  expect(a4.pages[0].words).toEqual(expect.arrayContaining(['Scale 1:50', '5.49m × 4.27m', '23.4 sq m']));
+  expect(a4.pages[0].words.join()).not.toContain('Page');
+  expect(a4.text).toContain('/ImageMask true');
+  const a3 = await exportPdf(page, 'a3');
+  expect([a3.pages[0].width, a3.pages[0].height].map(Math.round)).toEqual([1191, 842]);
+  expect(a3.pages[0].words).toContain('Scale 1:50'); // 9.14 m at 1:25 is a little too wide
+  expect(seen.errors).toEqual([]);
+});
+
+test('an empty plan says what to do instead of making a PDF', async ({ page }) => {
+  await openEditor(page);
+  await page.locator('#layout-export-btn').click();
+  await page.locator('#export-pdf-btn').click();
+  await expect(page.locator('#export-message')).toContainText('Draw a wall first');
+});
+
+test('a harder plan still reads on paper: angles, a curve, small rooms and turned furniture', async ({ page }) => {
+  const seen = await openEditor(page);
+  const points = [[0, 0], [1200, 0], [2000, 0], [2400, 500], [2400, 1400], [1200, 1400], [0, 1400], [1200, 600], [1450, 1400], [1450, 1100], [1200, 1100]];
+  await load(page, {
+    corners: points.map(([x, y], i) => ({ id: `c${i}`, x: x + 300, y: y + 300, wallIds: [] })),
+    walls: [
+      [0, 1], [1, 2, { openings: [{ id: 'g', type: 'garage', position: 0.5, width: 400 }] }], [2, 3], [3, 4], [4, 8], [8, 5], [5, 6, { openings: [{ id: 'd', type: 'door', position: 0.4, width: 150, swingInvert: true, swingRight: true }] }],
+      [6, 0, { control: { x: 0, y: 1000 } }], [1, 7], [7, 10], [10, 5], [10, 9], [9, 8],
+    ].map(([a, b, more = {}], i) => ({ id: `w${i}`, startId: `c${a}`, endId: `c${b}`, openings: [], ...more })),
+    furniture: [{ id: 'f', typeId: 'sofa', name: 'Sofa', x: 700, y: 700, width: 350, height: 150, rotation: 30 }, { id: 's', typeId: 'stairs', name: 'Stairs', x: 1900, y: 1000, width: 150, height: 500, rotation: 90 }],
+    freeformOpenings: [{ id: 'ff', type: 'door', start: { x: 2300, y: 900 }, end: { x: 2300, y: 1050 } }],
+    labels: [{ id: 'l1', x: 700, y: 600, text: 'Living room' }, { id: 'l2', x: 1600, y: 1550, text: 'WC' }, { id: 'l3', x: 1750, y: 700, text: 'Kitchen and dining' }, { id: 'l4', x: 1700, y: 600, text: 'Sloped ceiling' }],
+  });
+  const { pages: [sheet], text } = await exportPdf(page);
+  expect(sheet.words).toEqual(expect.arrayContaining(['WC', "5' × 6'", '30 sq ft', 'Living room', 'Kitchen and dining', 'Sloped ceiling', "12' 10\"", "48'"]));
+  expect(text).not.toMatch(/NaN|undefined|Infinity/);
+  await page.locator('#layout-export-btn').click();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/export-menu.png` });
+  for (const width of [390, 375, 320]) {
+    await page.setViewportSize({ width, height: 740 });
+    await page.waitForTimeout(400); // the header settles
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/export-menu-${width}.png` });
+    for (const id of ['#export-paper', '#export-pdf-btn', '#generate-3d-room-btn']) await expect(page.locator(id)).toBeInViewport({ ratio: 1 });
+    const box = await page.locator('#export-menu').boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+  }
+  expect(seen.errors).toEqual([]);
 });

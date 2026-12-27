@@ -384,6 +384,8 @@ const FloorPlanEditor = (() => {
             }
             toggleExportMenu();
         });
+        document.getElementById('export-pdf-btn')?.addEventListener('click', () => exportAs('pdf'));
+        document.getElementById('export-paper')?.addEventListener('change', (e) => { e.target.dataset.chosen = '1'; });
         document.getElementById('export-png-btn')?.addEventListener('click', () => exportAs('png'));
         document.getElementById('export-svg-btn')?.addEventListener('click', () => exportAs('svg'));
         document.getElementById('export-layout-file-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); downloadLayoutFile(); });
@@ -8521,6 +8523,9 @@ const FloorPlanEditor = (() => {
         const menu = document.getElementById('export-menu');
         if (menu) {
             menu.classList.toggle('show');
+            // The paper that goes with the units, until another is chosen
+            const paper = document.getElementById('export-paper');
+            if (paper && !paper.dataset.chosen) paper.value = unit === 'm' ? 'a4' : 'letter';
         }
     }
     
@@ -8531,6 +8536,8 @@ const FloorPlanEditor = (() => {
             exportSVG();
         } else if (format === 'png') {
             exportPNG();
+        } else if (format === 'pdf') {
+            exportPDF();
         }
     }
     
@@ -8756,6 +8763,52 @@ const FloorPlanEditor = (() => {
     function exportName(type) {
         const floor = floors.length > 1 ? currentFloor().name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : '';
         return `floor-plan${floor && `-${floor}`}.${type}`;
+    }
+
+    /** Every floor to scale, a page each (see planPdf.js). */
+    async function exportPDF() {
+        try {
+            const { planPdf, shapesOf } = await import('./planPdf.js');
+            const here = floorId, pages = [];
+            for (const { id } of floors) {
+                showFloor(id);
+                pages.push(floorForPaper(shapesOf));
+            }
+            showFloor(here);
+            const made = planPdf({
+                title: document.getElementById('layout-name-display')?.textContent.trim() || 'Floor plan',
+                floors: pages, perFoot: scale, unit,
+                paper: document.getElementById('export-paper').value,
+                date: new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }),
+            });
+            if (!made) { showExportMessage('Draw a wall first, then export it as a PDF.'); return; }
+            downloadBlob(new Blob([made.pdf], { type: 'application/pdf' }), 'floor-plan.pdf');
+        } catch (err) {
+            console.error('The PDF was not made:', err);
+            showExportMessage('The PDF couldn’t be made. Please try again.');
+        }
+    }
+
+    /** The floor on screen as planPdf wants it. A photo or scan under the plan stays out: it isn't to scale with anything on paper. */
+    function floorForPaper(shapesOf) {
+        const holder = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        holder.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;visibility:hidden';
+        const [building, contents] = [wallsLayer, furnitureLayer].map((layer) => {
+            const group = holder.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'g'));
+            appendClonedExportLayer(layer, group, ['.selection-handle', '.rotation-handle', '.opening-preview', '.wall-hit']);
+            return group;
+        });
+        applyInlineStylesToSVG(holder);
+        document.body.appendChild(holder);
+        // Furniture in fine lines, so the walls stand out
+        const shapes = [...shapesOf(building), ...shapesOf(contents).map(s => ({ ...s, fine: true }))];
+        holder.remove();
+        const named = new Map(buildRenderPlan(() => '').rooms.map(r => [r.key, r.name]));
+        return {
+            name: currentFloor().name, shapes, labels: labels.map(l => ({ ...l })),
+            walls: walls.map(w => ({ ...w, thickness: thicknessOf(w) })),
+            rooms: findEnclosedRoomFaces().map(r => ({ name: named.get(r.key) || '', points: r.points, areaPx: r.areaPx })),
+        };
     }
 
     function exportSVG() {
