@@ -2825,7 +2825,7 @@ test('dragging four corners flattens a photo taken at an angle, and undo takes i
   const before = await picture(page);
   const start = page.locator('#ref-flatten-btn'), bar = page.locator('#flatten-bar'), apply = page.locator('#flatten-apply');
   await start.click();
-  await expect(bar).toContainText('Put the dots on the plan’s corners');
+  await expect(bar).toContainText('Check the dots, then flatten');
   await expect(start).toHaveAttribute('aria-pressed', 'true');
   for (const [i, spot] of ROOM.entries()) {
     await page.mouse.move(...await centre(corner(page, i)));
@@ -2859,6 +2859,7 @@ test('corners that cross can’t be flattened, the arrow keys move one, and Esca
   await addAngled(page);
   const before = await picture(page);
   await page.locator('#ref-flatten-btn').click();
+  await expect(page.locator('#flatten-bar')).toContainText('Check the dots');
   const at0 = await centre(corner(page, 0)), at1 = await centre(corner(page, 1));
   await pull(page, ...at0, at1[0] - at0[0] + 60, 30);
   await expect(page.locator('#flatten-apply')).toBeDisabled();
@@ -2895,6 +2896,7 @@ for (const [how, width, height] of [['', 375, 740], [' this small', 320, 568], [
     else await page.locator('#image-tools-toggle').tap();
     await page.locator('#ref-flatten-btn').tap();
     if (width > 768) await page.locator('#layout-toolbar-toggle').tap();
+    await expect(page.locator('#flatten-bar')).toContainText('Check the dots');
     const bar = await page.locator('#flatten-bar').boundingBox(), room = await page.locator('#layout-canvas-wrapper').boundingBox();
     expect(bar.x).toBeGreaterThanOrEqual(room.x);
     expect(bar.x + bar.width).toBeLessThanOrEqual(room.x + room.width);
@@ -2924,3 +2926,53 @@ for (const [how, width, height] of [['', 375, 740], [' this small', 320, 568], [
     await context.close();
   });
 }
+
+/** The dots are on the sheet's corners, give or take a hair. */
+async function expectDotsOnSheet(page) {
+  for (const [i, spot] of [[0, 0], [800, 0], [800, 600], [0, 600]].entries()) {
+    const [x, y] = await centre(corner(page, i)), [tx, ty] = await inPhoto(page, spot);
+    expect(Math.hypot(x - tx, y - ty), `dot ${i}`).toBeLessThan(5);
+  }
+}
+
+test('a photo taken at an angle is noticed, its corners found, and flattened without moving a dot', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addAngled(page);
+  const offer = page.locator('.toast');
+  await expect(offer).toContainText('This photo was taken at an angle.');
+  await offer.getByRole('button', { name: 'Flatten' }).click();
+  await expect(page.locator('#flatten-bar')).toContainText('Check the dots, then flatten');
+  await expectDotsOnSheet(page);
+  await shot(page, 'corners-found');
+  await page.locator('#flatten-apply').click();
+  await expect(page.locator('.toast')).toContainText('Photo flattened');
+  await shot(page, 'corners-flattened');
+  await expectFlat(page);
+  expect(seen.errors).toEqual([]);
+});
+
+test('on a phone, a photo’s corners are found and flattened in two taps', async ({ browser }) => {
+  const { context, page, seen } = await phone(browser, 375, 740);
+  await addAngled(page);
+  await page.locator('.toast').getByRole('button', { name: 'Flatten' }).tap();
+  await expect(page.locator('#flatten-bar')).toContainText('Check the dots, then flatten');
+  await expectDotsOnSheet(page);
+  await shot(page, 'corners-found-phone');
+  await page.locator('#flatten-apply').tap();
+  await expect(page.locator('.toast')).toContainText('Photo flattened');
+  await expectFlat(page);
+  expect(seen.errors).toEqual([]);
+  await context.close();
+});
+
+test('with no corners to find, the dots wait to be placed', async ({ page }) => {
+  await openEditor(page);
+  const round = '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="white"/><circle cx="400" cy="300" r="200" fill="none" stroke="black" stroke-width="8"/></svg>';
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'round.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(round) });
+  await expect(page.locator('.reference-image')).toBeVisible();
+  await page.locator('#ref-flatten-btn').click();
+  await expect(page.locator('#flatten-frame circle')).toHaveCount(4);
+  await page.waitForTimeout(800);
+  await expect(page.locator('#flatten-bar')).toContainText('Put the dots on the plan’s corners');
+  await expect(page.locator('#flatten-apply')).toBeEnabled();
+});

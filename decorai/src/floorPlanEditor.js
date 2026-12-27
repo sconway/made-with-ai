@@ -12,6 +12,7 @@ import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes
 import { planDrafts } from './drafts.js';
 import { findTilt, offLevel } from './straighten.js';
 import { canFlatten, flattenPixels, roomAround, trueRatio } from './flatten.js';
+import { findCorners } from './findCorners.js';
 
 // ==========================================
 // FLOOR PLAN EDITOR
@@ -2404,7 +2405,7 @@ const FloorPlanEditor = (() => {
                         </button>
                     </div>
                     <ol class="ref-image-tips-list">
-                        <li><strong>Straighten it.</strong> Click <em>Straighten</em>, or mark a wall it should go by. If the photo was taken at an angle, click <em>Flatten a photo</em> instead.</li>
+                        <li><strong>Straighten it.</strong> Click <em>Straighten</em>, or mark a wall it should go by. If the photo was taken at an angle, click <em>Flatten a photo</em> instead and check the dots.</li>
                         <li><strong>Set the scale.</strong> Click <em>Set scale</em> below, mark a length you know, such as a wall with its size written on it, and type how long it is.</li>
                         <li><strong>Turn on snapping.</strong> Click <em>Snap to image</em> below — it detects the dark lines in your image so the wall tool magnetically locks onto them.</li>
                         <li><strong>Trace with the wall tool.</strong> Switch to the wall tool and click along the image's walls. Snapped corners and lines stay pixel-accurate to the underlying drawing.</li>
@@ -2872,17 +2873,33 @@ const FloorPlanEditor = (() => {
     });
 
     /** How crooked an image is, clockwise in degrees, or null if it has no straight lines to tell by. */
-    async function tiltOf(refImage) {
+    const tiltOf = async (refImage) => findTilt(await pixelsOf(refImage, 900));
+
+    /** An image's pixels, its longer side `most` or less. */
+    async function pixelsOf(refImage, most) {
         const img = await loadPicture(refImage.dataUrl);
         // As it's shown, in case it was stretched
-        const by = Math.min(1, 900 / Math.max(img.naturalWidth || 900, img.naturalHeight || 900));
-        const width = Math.max(1, Math.round((img.naturalWidth || 900) * by)), height = Math.max(1, Math.round(width * refImage.height / refImage.width));
+        const by = Math.min(1, most / Math.max(img.naturalWidth || most, img.naturalHeight || most));
+        const width = Math.max(1, Math.round((img.naturalWidth || most) * by)), height = Math.max(1, Math.round(width * refImage.height / refImage.width));
         const sheet = Object.assign(document.createElement('canvas'), { width, height });
         const ctx = sheet.getContext('2d', { willReadFrequently: true });
         ctx.fillStyle = 'white';
         ctx.fillRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
-        return findTilt(ctx.getImageData(0, 0, width, height));
+        return ctx.getImageData(0, 0, width, height);
+    }
+
+    /** The corners of the sheet or the plan in a photo, on the floor plan, or null. */
+    async function cornersOf(refImage) {
+        const pixels = await pixelsOf(refImage, 640), { x, y, width, height } = refImage;
+        return findCorners(pixels)?.map(p => ({ x: x + p.x / pixels.width * width, y: y + p.y / pixels.height * height })) || null;
+    }
+
+    /** Whether sides that should be parallel close in on each other: the photo wasn't taken from straight above. */
+    function isAngled(spots) {
+        const way = (a, b) => Math.atan2(spots[b].y - spots[a].y, spots[b].x - spots[a].x) * 180 / Math.PI;
+        const between = (a, b) => Math.abs(((a - b) % 360 + 540) % 360 - 180);
+        return Math.max(between(way(0, 1), way(3, 2)), between(way(0, 3), way(1, 2))) > 3;
     }
 
     async function straightenImage(refImage) {
@@ -2909,8 +2926,12 @@ const FloorPlanEditor = (() => {
 
     async function offerToStraighten(refImage) {
         try {
-            const tilt = await tiltOf(refImage);
+            const [tilt, spots] = await Promise.all([tiltOf(refImage), cornersOf(refImage)]);
             if (!referenceImages.includes(refImage) || measuring || flattening) return;
+            if (spots && isAngled(spots)) {
+                dismissImageOffer = showToast('This photo was taken at an angle.', 'info', { actionLabel: 'Flatten', duration: 10000, onAction: () => { if (referenceImages.includes(refImage)) startFlattening(refImage); } });
+                return;
+            }
             if (tilt === null || Math.abs(tilt) < 0.3) {
                 // On a phone the image's tools are behind a button
                 if (panelsAreAway()) dismissImageOffer = showToast('Image added. Set its scale before you trace it.', 'success', { duration: 10000, ...thenSetScale(refImage) });
@@ -2983,7 +3004,8 @@ const FloorPlanEditor = (() => {
         const { x, y, width, height } = refImage;
         const at = (u, v) => ({ x: x + width * u, y: y + height * v });
         dismissImageOffer();
-        flattening = { image: refImage, corners: [at(0.15, 0.15), at(0.85, 0.15), at(0.85, 0.85), at(0.15, 0.85)], drag: null };
+        flattening = { image: refImage, corners: [at(0.15, 0.15), at(0.85, 0.15), at(0.85, 0.85), at(0.15, 0.85)], drag: null, touched: false, found: false };
+        const mine = flattening;
         document.getElementById('layout-canvas-wrapper').classList.add('is-flattening');
         document.getElementById('flatten-bar').hidden = false;
         document.getElementById('ref-flatten-btn')?.setAttribute('aria-pressed', 'true');
@@ -3000,6 +3022,13 @@ const FloorPlanEditor = (() => {
             applyTransform();
         }
         drawFrame();
+        cornersOf(refImage).then((spots) => {
+            // Not once they've begun placing the dots themselves
+            if (!spots || flattening !== mine || mine.touched) return;
+            mine.corners = spots.map(p => onImage(refImage, p));
+            mine.found = true;
+            drawFrame();
+        }).catch(() => { /* they place the dots */ });
     }
 
     function stopFlattening() {
@@ -3048,13 +3077,16 @@ const FloorPlanEditor = (() => {
             h.setAttribute('stroke-width', 2.5 / zoom);
         });
         document.getElementById('flatten-apply').disabled = !good;
-        document.getElementById('flatten-bar-text').textContent = good ? 'Put the dots on the plan’s corners' : 'That isn’t a rectangle';
+        document.getElementById('flatten-bar-text').textContent = !good ? 'That isn’t a rectangle' : flattening.found ? 'Check the dots, then flatten' : 'Put the dots on the plan’s corners';
     }
+
+    const onImage = ({ x, y, width, height }, p) => ({ x: Math.max(x, Math.min(x + width, p.x)), y: Math.max(y, Math.min(y + height, p.y)) });
 
     /** A corner stays on its image. */
     function moveFrameCorner(i, to) {
         const { image, corners: spots } = flattening;
-        spots[i] = { x: Math.max(image.x, Math.min(image.x + image.width, to.x)), y: Math.max(image.y, Math.min(image.y + image.height, to.y)) };
+        flattening.touched = true;
+        spots[i] = onImage(image, to);
         drawFrame();
     }
 
@@ -3064,6 +3096,7 @@ const FloorPlanEditor = (() => {
         const far = flattening.corners.map(p => Math.hypot(p.x - pos.x, p.y - pos.y)), i = far.indexOf(Math.min(...far));
         if (far[i] <= reach) {
             const p = flattening.corners[i];
+            flattening.touched = true;
             flattening.drag = { i, dx: p.x - pos.x, dy: p.y - pos.y };
             showFrameLoupe();
         } else {
