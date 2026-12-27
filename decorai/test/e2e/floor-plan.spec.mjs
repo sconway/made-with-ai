@@ -5068,7 +5068,7 @@ test('a new piece shows at its real size as it’s dragged in, lines up, and lan
   await openEditor(page);
   await load(page, { ...LOUNGE, furniture: [LOUNGE.furniture[0]] });
   const before = await state(page), tile = page.locator('.furniture-item[data-furniture-type="armchair"]');
-  const box = await tile.boundingBox(), ghost = page.locator('[data-furniture-id="new-piece"]'), icon = page.locator('.furniture-in-hand');
+  const box = await tile.boundingBox(), ghost = page.locator('[data-furniture-id^="new-piece"]'), icon = page.locator('.furniture-in-hand');
   const start = async () => { await page.mouse.move(box.x + 30, box.y + 30); await page.mouse.down(); await page.mouse.move(box.x + 20, box.y + 60, { steps: 4 }); };
   await start();
   await expect(icon).toBeVisible();
@@ -5101,4 +5101,89 @@ test('a new piece shows at its real size as it’s dragged in, lines up, and lan
   await page.mouse.up();
   await expect(icon).toHaveCount(0);
   expect(await state(page)).toEqual(before);
+});
+
+// ── Furniture sets ─────────────────────────────────────────────────────────
+const setTile = (page, id) => page.locator(`.furniture-item[data-furniture-type="${id}"]`);
+
+test('a set is added in one go, all selected, and is one step to undo', async ({ page }) => {
+  await openEditor(page);
+  await load(page, { ...LOUNGE, furniture: [] });
+  const before = await state(page);
+  await expect(page.locator('.furniture-grid-title')).toHaveText(['Sets', 'Single pieces']);
+  await expect(setTile(page, 'set-seating').locator('image')).toHaveCount(7);
+  await shot(page, 'sets-list');
+  await page.locator('.category-btn[data-category="living"]').click();
+  await page.locator('.category-btn[data-category="bedroom"]').click();
+  await setTile(page, 'set-queen').click();
+  const added = (await state(page)).furniture;
+  expect(added.map((f) => f.typeId)).toEqual(['queen-bed', 'nightstand', 'nightstand']);
+  expect(new Set(added.map((f) => f.id)).size).toBe(3);
+  await expect(page.locator('[data-furniture-id].selected')).toHaveCount(3);
+  await shot(page, 'sets-added');
+  // One of them on its own
+  await page.keyboard.press('Escape');
+  await hold(page, added[2].id, 100, 100);
+  await page.mouse.up();
+  const after = (await state(page)).furniture;
+  expect(after.slice(0, 2)).toEqual(added.slice(0, 2));
+  expect(after[2].x).not.toBe(added[2].x);
+  await undo(page);
+  await undo(page);
+  expect(await state(page)).toEqual(before);
+});
+
+test('a set dragged in shows every piece, settles in the middle of the room, and lands there', async ({ page }) => {
+  await openEditor(page);
+  await load(page, { ...LOUNGE, furniture: [] });
+  const box = await setTile(page, 'set-seating').boundingBox(), ghost = page.locator('[data-furniture-id^="new-piece"]');
+  await page.mouse.move(box.x + 30, box.y + 30);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 20, box.y + 60, { steps: 4 });
+  await expect(page.locator('svg.furniture-in-hand')).toBeVisible();
+  await page.mouse.move(...await at(page, 1256 / 50, 1005 / 50), { steps: 6 });
+  await expect(ghost).toHaveCount(7);
+  await expect(guides(page, 'text.is-equal')).toHaveCount(4);
+  expect((await state(page)).furniture).toHaveLength(0);
+  await shot(page, 'sets-drag');
+  await page.mouse.up();
+  await expect.poll(async () => (await state(page)).furniture.length).toBe(7);
+  await expect(ghost).toHaveCount(0);
+  const placed = (await state(page)).furniture, [left, right] = placed.filter((f) => f.typeId === 'armchair'), sofa = placed.find((f) => f.typeId === 'sofa');
+  expect((left.x + right.x + right.width) / 2).toBeCloseTo(1250, 5);
+  expect(sofa.x + sofa.width / 2).toBeCloseTo(1250, 5);
+  expect([left.rotation, right.rotation]).toEqual([270, 90]);
+  await page.locator('#plan-check-btn').click();
+  await expect(problems(page).filter({ hasText: 'overlaps' })).toHaveCount(0);
+});
+
+test('searching finds sets by what is in them, after the pieces themselves', async ({ page }) => {
+  await openEditor(page);
+  await page.locator('#furniture-search').fill('dining chair');
+  await page.locator('.category-btn[data-category="living"]').click();
+  const types = () => page.locator('.furniture-item').evaluateAll((els) => els.map((e) => e.dataset.furnitureType));
+  await expect.poll(types).toEqual(['dining-chair', 'dining-set', 'set-dining-4', 'set-round-4', 'set-dining-8']);
+  await page.locator('#furniture-search').fill('chandelier');
+  await expect.poll(types).toEqual(['chandelier']);
+  await expect(page.locator('.furniture-grid-title')).toHaveCount(0);
+});
+
+test('on a phone, a tapped set is all in view', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  await load(page, { ...LOUNGE, furniture: [] });
+  await page.locator('#furniture-sheet-toggle').tap();
+  await expect(setTile(page, 'set-tv')).toBeVisible();
+  await page.waitForTimeout(400);
+  await shot(page, 'sets-phone');
+  await setTile(page, 'set-tv').tap();
+  await expect(page.locator('#furniture-sheet-toggle')).toHaveAttribute('aria-expanded', 'false');
+  const plan = await page.locator('#layout-canvas-wrapper').boundingBox(), pieces = page.locator('#furniture-layer > [data-furniture-id]');
+  await expect(pieces).toHaveCount(4);
+  for (let i = 0; i < 4; i++) {
+    const b = await pieces.nth(i).boundingBox();
+    expect(b.x).toBeGreaterThanOrEqual(plan.x);
+    expect(b.x + b.width).toBeLessThanOrEqual(plan.x + plan.width);
+  }
+  await shot(page, 'sets-phone-added');
+  await context.close();
 });

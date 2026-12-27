@@ -12,6 +12,7 @@ import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes
 import { planDrafts } from './drafts.js';
 import { mirroredPiece, turnPlan } from './planTurn.js';
 import { boxOf, gapsFor, lineUp, linesFor } from './lineUp.js';
+import { FURNITURE_SETS, layOut, setPicture, setWords } from './furnitureSets.js';
 import { findTilt, offLevel } from './straighten.js';
 import { canFlatten, flattenPixels, roomAround, trueRatio } from './flatten.js';
 import { findCorners } from './findCorners.js';
@@ -2182,13 +2183,13 @@ const FloorPlanEditor = (() => {
                 if (typeof window.__decoraitShowSubscribeModal === 'function') window.__decoraitShowSubscribeModal();
                 return;
             }
-            const template = furnitureLibrary.find(f => f.id === furnitureType);
+            const template = templateOf(furnitureType);
             if (!template) return;
             if (newPiece?.template !== template) carryNewPiece(template);
             dragNewPiece(e);
-            const { x, y } = newPiece.item;
+            const { x, y } = newPiece.made.box;
             letGoOfNewPiece();
-            putFurniture(template, { x, y });
+            putFurniture(newFurniture(template, 'furniture-' + Date.now(), { x, y }).items);
             return;
         }
         
@@ -6037,6 +6038,7 @@ const FloorPlanEditor = (() => {
     const formatDimension = (feet) => formatLength(feet, unit);
     
     function getFurnitureIcon(item) {
+        if (item.pieces) return setPicture(item, furnitureLibrary, furnitureAssetUrl);
         return `<img src="${furnitureAssetUrl(item.id)}" alt="${item.name}" width="44" height="44" style="object-fit:contain">`;
     }
     
@@ -6063,7 +6065,11 @@ const FloorPlanEditor = (() => {
         
         // Every word, any order, accents ignored: "lamp floor" finds "Floor Lamp".
         const matching = filterLibraryItems(furnitureLibrary, searchTerm, (item) => `${item.name} ${item.category}`);
-        const filteredItems = matching.filter(item => showAll || categories.includes(item.category));
+        const matchingSets = filterLibraryItems(FURNITURE_SETS, searchTerm, (set) => setWords(set, furnitureLibrary));
+        const shown = (item) => showAll || categories.includes(item.category);
+        const pieces = matching.filter(shown), sets = matchingSets.filter(shown);
+        // Looking for a chair, a chair comes before the sets with chairs in them
+        const filteredItems = searchTerm.trim() ? [...pieces, ...sets] : [...sets, ...pieces];
 
         if (!filteredItems.length) {
             const labels = Array.from(document.querySelectorAll('.category-btn.active span'))
@@ -6071,14 +6077,20 @@ const FloorPlanEditor = (() => {
             grid.appendChild(emptyStateElement(furnitureEmpty({
                 query: searchTerm,
                 categoryLabels: showAll ? [] : labels,
-                matchesElsewhere: matching.length,
+                matchesElsewhere: matching.length + matchingSets.length,
             }), onFurnitureEmptyAction, { compact: true }));
             return;
         }
         
         for (const item of filteredItems) {
+            if (sets.length && (item === sets[0] || item === pieces[0])) {
+                const title = document.createElement('h4');
+                title.className = 'furniture-grid-title';
+                title.textContent = item.pieces ? 'Sets' : 'Single pieces';
+                grid.appendChild(title);
+            }
             const div = document.createElement('div');
-            div.className = 'furniture-item';
+            div.className = item.pieces ? 'furniture-item is-set' : 'furniture-item';
             div.draggable = true;
             div.dataset.furnitureType = item.id;
             
@@ -6097,7 +6109,7 @@ const FloorPlanEditor = (() => {
                 }
                 e.dataTransfer.setData('furnitureType', item.id);
                 e.dataTransfer.setDragImage(NO_PICTURE, 0, 0); // it's drawn at its real size on the plan instead
-                carryNewPiece(item, div.querySelector('img'), e);
+                carryNewPiece(item, div.querySelector('img, svg'), e);
             });
             div.addEventListener('dragend', letGoOfNewPiece);
 
@@ -6111,10 +6123,8 @@ const FloorPlanEditor = (() => {
                 const wrapper = document.getElementById('layout-canvas-wrapper');
                 const centerX = (wrapper.clientWidth / 2 - panOffset.x) / zoom;
                 const centerY = (wrapper.clientHeight / 2 - panOffset.y) / zoom;
+                // Selected as it's added, with the select tool, to be moved or adjusted
                 addFurniture(item.id, centerX, centerY);
-
-                // Switch to select tool so user can move/adjust the furniture
-                selectTool('select');
                 // On a phone the sheet covers the middle of the plan: close it
                 // so the new piece is in view.
                 if (isPhoneLayout()) setFurnitureSheetOpen(false);
@@ -6260,51 +6270,62 @@ const FloorPlanEditor = (() => {
         return minDist < scale;
     }
 
+    /** A piece from the list, or a set of them. */
+    const templateOf = (id) => furnitureLibrary.find(f => f.id === id) || FURNITURE_SETS.find(s => s.id === id);
+
     function addFurniture(typeId, x, y) {
-        const template = furnitureLibrary.find(f => f.id === typeId);
+        const template = templateOf(typeId);
         if (!template) return;
-        
-        let pos = snapFurniturePosition(x, y);
-        const shape = { width: template.width * scale, height: template.height * scale, rotation: 0 };
-        const wallSnap = snapFurnitureToWall(shape, pos.x, pos.y);
-        if (wallSnap) pos = wallSnap;
-        putFurniture(template, { x: pos.x, y: pos.y });
+        const made = newFurniture(template, 'furniture-' + Date.now(), { x, y });
+        // A set goes in the middle of the view, not off to one side of it
+        if (template.pieces) { x -= made.box.width / 2; y -= made.box.height / 2; }
+        moveFurniture(made.box, x, y, made.place);
+        putFurniture(made.items);
     }
 
+    /** What's in a template, with its corner at `pos`: { items, box, place }. `box` goes round them all, and `place` moves them with it. */
     function newFurniture(template, id, pos) {
-        return {
-            id,
-            typeId: template.id,
-            name: template.name,
-            x: pos.x,
-            y: pos.y,
-            width: template.width * scale,
-            height: template.height * scale,
-            rotation: 0,
-            color: template.color
+        const { width, height, pieces } = layOut(template, furnitureLibrary);
+        const items = pieces.map(({ template: piece, ...p }, i) => ({
+            id: pieces.length > 1 ? `${id}-${i}` : id,
+            typeId: piece.id,
+            name: piece.name,
+            x: pos.x + p.x * scale,
+            y: pos.y + p.y * scale,
+            width: p.width * scale,
+            height: p.height * scale,
+            rotation: p.rotation,
+            color: piece.color
+        }));
+        const box = { x: pos.x, y: pos.y, width: width * scale, height: height * scale, rotation: 0 };
+        const place = (_, to) => {
+            for (const item of items) placeFurniture(item, { x: item.x + to.x - box.x, y: item.y + to.y - box.y });
+            box.x = to.x;
+            box.y = to.y;
         };
+        return { items, box, place };
     }
 
-    /** Add a piece exactly there, as one step to undo. */
-    function putFurniture(template, pos) {
-        const item = newFurniture(template, 'furniture-' + Date.now(), pos);
+    /** Add pieces exactly where they are, selected, as one step to undo. */
+    function putFurniture(items) {
         addToHistory();
-        furniture.push(item);
-        renderFurniture(item);
-        selectElement(item, 'furniture');
+        furniture.push(...items);
+        items.forEach(renderFurniture);
+        selectElement(items[0], 'furniture');
+        items.slice(1).forEach(item => addToSelection(item, 'furniture'));
     }
     
-    /** A piece on its way from the list: { template, item, icon }. `item` is it on the plan, not part of it yet; `icon` follows the pointer until then. */
+    /** A piece or a set on its way from the list: { template, made, icon }. `made` is it on the plan, not part of it yet; `icon` follows the pointer until then. */
     let newPiece = null;
     const NO_PICTURE = document.createElement('img');
     NO_PICTURE.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
 
     function carryNewPiece(template, picture, e) {
         letGoOfNewPiece();
-        newPiece = { template, item: null, icon: picture?.cloneNode() };
+        newPiece = { template, made: null, icon: picture?.cloneNode(true) };
         if (!newPiece.icon) return;
-        newPiece.icon.className = 'furniture-in-hand';
-        newPiece.icon.alt = '';
+        newPiece.icon.setAttribute('class', 'furniture-in-hand');
+        newPiece.icon.setAttribute('aria-hidden', 'true');
         document.body.appendChild(newPiece.icon);
         moveNewPieceIcon(e);
         document.addEventListener('dragover', moveNewPieceIcon, true);
@@ -6312,24 +6333,24 @@ const FloorPlanEditor = (() => {
 
     function moveNewPieceIcon(e) {
         newPiece.icon.style.transform = `translate(${e.clientX}px, ${e.clientY}px) translate(-50%, -50%)`;
-        newPiece.icon.hidden = !!e.target.closest?.('#layout-canvas-wrapper');
+        newPiece.icon.toggleAttribute('hidden', !!e.target.closest?.('#layout-canvas-wrapper'));
     }
 
-    /** Show the piece where it would go, its middle at the pointer, lined up as any other. */
+    /** Show it where it would go, its middle at the pointer, lined up as any other. */
     function dragNewPiece(e) {
-        const at = getMousePos(e, true), { template } = newPiece;
-        if (!newPiece.item) {
-            newPiece.item = newFurniture(template, 'new-piece', at);
-            renderFurniture(newPiece.item);
+        const at = getMousePos(e, true);
+        if (!newPiece.made) {
+            newPiece.made = newFurniture(newPiece.template, 'new-piece', at);
+            newPiece.made.items.forEach(renderFurniture);
         }
-        const { item } = newPiece;
-        dragFurniture(item, at.x - item.width / 2, at.y - item.height / 2, e.altKey);
+        const { items, box, place } = newPiece.made;
+        dragFurniture(box, at.x - box.width / 2, at.y - box.height / 2, e.altKey, items, place);
     }
 
     function takeNewPieceOff() {
-        if (!newPiece?.item) return;
-        furnitureLayer.querySelector('[data-furniture-id="new-piece"]')?.remove();
-        newPiece.item = null;
+        if (!newPiece?.made) return;
+        furnitureLayer.querySelectorAll('[data-furniture-id^="new-piece"]').forEach(el => el.remove());
+        newPiece.made = null;
         endFurnitureDrag();
     }
 

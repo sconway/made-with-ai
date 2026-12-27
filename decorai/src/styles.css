@@ -6016,6 +6016,21 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   object-fit: contain;
 }
 
+/* Furniture sets: a bigger picture, with every piece in it */
+.furniture-grid-title {
+  grid-column: 1 / -1;
+  margin: 4px 0 -2px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+.furniture-item.is-set .furniture-preview { width: 100%; height: 72px; }
+.furniture-item.is-set .furniture-preview svg { width: 100%; height: 100%; margin: 0; padding: 6px; box-sizing: border-box; }
+.furniture-item.is-set span { text-align: center; }
+.furniture-panel.is-collapsed .furniture-grid-title { display: none; }
+.furniture-panel.is-collapsed .furniture-item.is-set .furniture-preview { height: 44px; }
+.furniture-panel.is-collapsed .furniture-item.is-set .furniture-preview svg { padding: 2px; }
+
 .furniture-item span {
   font-size: 0.875rem;
   color: var(--color-text-secondary);
@@ -6717,8 +6732,9 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 /* A new piece between the list and the plan */
 .furniture-in-hand { position: fixed; top: 0; left: 0; z-index: 10000; pointer-events: none; opacity: 0.8; }
 .furniture-in-hand[hidden] { display: none; }
+svg.furniture-in-hand { width: 96px; height: 64px; }
 /* Not in the way of the drop */
-[data-furniture-id="new-piece"], [data-furniture-id="new-piece"] * { pointer-events: none; }
+[data-furniture-id^="new-piece"], [data-furniture-id^="new-piece"] * { pointer-events: none; }
 
 /* Dragged furniture in line with the rest, and how far it is from it (src/lineUp.js) */
 #furniture-guides { pointer-events: none; }
