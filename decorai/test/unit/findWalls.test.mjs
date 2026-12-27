@@ -67,3 +67,34 @@ test('nothing is found on a blank sheet or a page of text', () => {
   const text = Array.from({ length: 900 }, (_, i) => [80 + i % 45 * 18, 80 + Math.floor(i / 45) * 28, 80 + i % 45 * 18 + 4 + i * 7 % 9, 92 + Math.floor(i / 45) * 28, 30]);
   assert.deepEqual(findWalls(paint(text)), []);
 });
+
+/** Boxes for a line or an arc, drawn as dots. */
+const dots = (n, spot, shade = 60) => Array.from({ length: n }, (_, i) => { const [x, y] = spot(i / (n - 1)).map(Math.round); return [x - 1, y - 1, x + 1, y + 1, shade]; });
+/** A door in a wall: `hinge` and `jamb` are its two sides, `out` the way it opens. */
+const door = ([hx, hy], [jx, jy], [ox, oy]) => {
+  const wide = Math.hypot(jx - hx, jy - hy), [ux, uy] = [(jx - hx) / wide, (jy - hy) / wide];
+  return [...dots(120, (t) => [hx + ox * wide * t, hy + oy * wide * t]), ...dots(200, (t) => { const a = t * Math.PI / 2; return [hx + wide * (ux * Math.cos(a) + ox * Math.sin(a)), hy + wide * (uy * Math.cos(a) + oy * Math.sin(a))]; })];
+};
+const openings = (walls) => walls.flatMap((w) => w.openings.map((o) => `${o.type}${o.type === 'door' ? ` ${o.hinge} ${o.side}` : ''} ${Math.round(o.a / 5) * 5}-${Math.round(o.b / 5) * 5}`)).sort();
+
+test('doors are found with the side they’re hinged on and the way they open', () => {
+  const boxes = [...house(12), [200, 92, 270, 108, 245], ...door([200, 100], [270, 100], [0, 1]), [650, 592, 720, 608, 245], ...door([720, 600], [650, 600], [0, -1]),
+    [492, 200, 508, 270, 245], ...door([500, 270], [500, 200], [1, 0]), [92, 400, 108, 470, 245], ...door([100, 400], [100, 470], [-1, 0])];
+  const walls = findWalls(paint(boxes));
+  assert.deepEqual(said(walls), HOUSE);
+  assert.deepEqual(openings(walls), ['door a -1 400-470', 'door a 1 200-270', 'door b -1 650-720', 'door b 1 200-270']);
+});
+
+test('windows are found in solid, double and single walls, and a plain gap is neither', () => {
+  const gap = [200, 90, 320, 110, 245], panes = [level(97, 200, 320, 2, 60), level(103, 200, 320, 2, 60)];
+  assert.deepEqual(openings(findWalls(paint([...house(12), gap, ...panes]))), ['window 200-320']);
+  assert.deepEqual(openings(findWalls(paint([...house(12), gap]))), []);
+  assert.deepEqual(openings(findWalls(paint([...house(16), ...house(12, 245), level(100, 200, 320, 2, 60)]))), ['window 200-320']);
+  assert.deepEqual(openings(findWalls(paint([...house(4), level(94, 200, 320, 2, 60), level(106, 200, 320, 2, 60)]))), ['window 200-320']);
+});
+
+test('a door right beside a corner is found, and closes its room', () => {
+  const walls = findWalls(paint([...house(12), level(350, 500, 900, 12), [506, 342, 576, 358, 245], ...door([506, 350], [576, 350], [0, 1])]));
+  assert.ok(said(walls).includes('500,350-900,350'));
+  assert.deepEqual(openings(walls), ['door a 1 505-575']);
+});

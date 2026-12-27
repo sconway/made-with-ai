@@ -1,5 +1,5 @@
 /**
- * Finding the walls in a picture of a floor plan: solid ones, ones drawn as
+ * Finding the walls in a picture of a floor plan, and the doors and windows in them: solid ones, ones drawn as
  * two lines, or failing those, single lines. Level and upright walls only.
  * Plain pixels in and lines out, tested in test/unit/findWalls.test.mjs.
  *
@@ -143,23 +143,110 @@ function strips(runs, thinnest, thickest, least) {
 
 const touches = (end, at, wall, slack) => Math.abs(wall.at - end) <= slack && at >= wall.a - slack && at <= wall.b + slack;
 
-/** Make one wall of pieces in a row, where a door or window is between them. */
-function bridged(walls, crossing, { thickness, gap }) {
+/**
+ * What's drawn between two ends of a wall: { type: 'door', hinge: 'a' | 'b', side: -1 | 1 }, { type: 'window' }, or null.
+ * `a` is the left (or top) end, and the door opens toward lower (-1) or higher (1) positions across the wall.
+ */
+function openingIn(view, wall, a, b, least, doorOnly = false) {
+    const { dark, width, height } = view, { at, thickness, hollow } = wall;
+    const wide = b - a, inked = (x, y) => x >= 0 && y >= 0 && x < width && y < height && dark[Math.round(y) * width + Math.round(x)] > 0.2;
+    if (wide < least * 0.8) return null;
+    // A door: the arc its tip sweeps, and the leaf standing open. Hinged on the wall's middle or either face.
+    let best = null;
+    const swing = (hinge, way, side, foot, reach) => {
+        let arc = 0, leaf = 0;
+        const steps = 24;
+        for (let i = 1; i <= steps; i++) {
+            const turn = (0.06 + 0.86 * i / steps) * Math.PI / 2, cos = Math.cos(turn), sin = Math.sin(turn);
+            if ([-1.5, -0.5, 0.5, 1.5].some(d => inked(hinge + way * (reach + d) * cos, at + foot + side * (reach + d) * sin))) arc++;
+            else if (i - arc > steps * 0.3) return { arc: 0, leaf: 0 }; // too much missing already
+            const out = reach * (0.15 + 0.8 * i / steps);
+            if ([-2, -1, 0, 1, 2].some(d => inked(hinge + d, at + foot + side * out))) leaf++;
+        }
+        return { arc: arc / steps, leaf: leaf / steps };
+    };
+    const feet = [0, -thickness / 2, thickness / 2], sizes = [0.9, 0.94, 0.97, 1, 1.03, 1.06];
+    for (const hinge of ['a', 'b']) for (const side of [-1, 1]) for (const foot of feet) for (const by of sizes) {
+        const { arc, leaf } = swing(hinge === 'a' ? a : b, hinge === 'a' ? 1 : -1, side, foot, wide * by);
+        const score = arc * 2 + leaf;
+        if (arc >= 0.7 && score >= 2 && score > (best?.score || 0)) best = { type: 'door', hinge, side, score };
+    }
+    if (!best) {
+        // Two leaves that meet in the middle
+        for (const side of [-1, 1]) for (const foot of feet) for (const by of sizes) {
+            const both = [swing(a, 1, side, foot, wide / 2 * by), swing(b, -1, side, foot, wide / 2 * by)];
+            if (both.every(({ arc, leaf }) => arc >= 0.7 && arc * 2 + leaf >= 2)) best = { type: 'door', hinge: 'a', side, score: 3 };
+        }
+    }
+    if (best) return { type: 'door', hinge: best.hinge, side: best.side, a, b, score: best.score };
+    if (doorOnly) return null;
+    // A window: lines all the way across. A wall drawn as two lines has those itself, so there it takes one between them.
+    const spread = Math.ceil(thickness * (hollow ? 0.25 : 0.7));
+    for (let off = -spread; wide >= least && off <= spread; off++) {
+        let hits = 0;
+        for (let x = Math.ceil(a) + 2; x < b - 2; x++) if (inked(x, at + off) || inked(x, at + off + 1)) hits++;
+        if (hits >= (b - a - 4) * 0.9) return { type: 'window', a, b };
+    }
+    // The bit of wall between a door and a corner may be too short to have been seen: a door at either end of the gap
+    let part = null;
+    for (let cut = 2; cut <= wide * 0.6 && wide - cut >= least; cut += 2.5) {
+        for (const door of [openingIn(view, wall, a, b - cut, least, true), openingIn(view, wall, a + cut, b, least, true)]) {
+            if (door && door.score > (part?.score || 0)) part = door;
+        }
+    }
+    return part;
+}
+
+/** Windows drawn within a wall that has no gap for them: a line down the middle of a double wall, or one on each side of a single one. */
+function windowsAlong({ dark, width, height }, wall, single, size) {
+    const inked = (x, y) => y >= 0 && y < height && dark[y * width + x] > 0.2, y = Math.round(wall.at);
+    const found = [], least = single ? size * 0.03 : Math.max(size * 0.035, wall.thickness * 2);
+    const offsets = single ? Array.from({ length: Math.round(size * 0.012) - 2 }, (_, i) => i + 3) : [0];
+    for (const off of offsets) {
+        const on = (x) => (single ? [-off, off].every(d => inked(x, y + d) || inked(x, y + d + Math.sign(d))) : inked(x, y) || inked(x, y - 1));
+        for (let x = Math.ceil(wall.a), from = -1, miss = 0; x <= wall.b; x++) {
+            if (x < wall.b - 1 && x < width && on(x)) { if (from < 0) from = x; miss = 0; }
+            else if (from >= 0 && (++miss > 1 || x >= wall.b - 1)) {
+                const to = x - miss + 1;
+                if (to - from >= least && to - from <= size * 0.2 && !found.some(o => o.a < to && o.b > from)) found.push({ type: 'window', a: from, b: to });
+                from = -1; miss = 0;
+            }
+        }
+    }
+    return found;
+}
+
+/** Make one wall of pieces in a row, where a door or window is between them, and take ends across one that's beside a corner. */
+function bridged(walls, crossing, { thickness, gap, far, look }) {
     const out = [];
+    const meets = (end, at) => crossing.some(c => touches(end, at, c, thickness * 1.2));
     for (const wall of [...walls].sort((p, q) => p.a - q.a)) {
-        const before = out.filter(w => Math.abs(w.at - wall.at) <= Math.max(2, thickness * 0.6) && wall.a - w.b <= gap && wall.b > w.a).sort((p, q) => q.b - p.b)[0];
+        const before = out.filter(w => Math.abs(w.at - wall.at) <= Math.max(2, thickness * 0.6) && wall.a - w.b <= far && wall.b > w.a).sort((p, q) => q.b - p.b)[0];
         if (before) {
-            // A corridor between two rooms' corners is no doorway
-            const ends = [[before.b, before.at], [wall.a, wall.at]].map(([end, at]) => crossing.some(c => touches(end, at, c, thickness * 1.2)));
-            if (wall.a - before.b < thickness * 2 || !(ends[0] && ends[1])) {
+            const opening = wall.a - before.b < thickness ? null : look(before, before.b, wall.a);
+            // A corridor between two rooms' corners is no doorway, unless there's a door in it
+            // Nor is a wide gap with nothing in it
+            if (opening || wall.a - before.b < thickness * 2 || wall.a - before.b <= gap && !(meets(before.b, before.at) && meets(wall.a, wall.at))) {
                 const [p, q] = [before.b - before.a, wall.b - wall.a];
+                if (opening) before.openings.push(opening);
                 before.at = (before.at * p + wall.at * q) / (p + q);
                 before.thickness = p > q ? before.thickness : wall.thickness;
                 before.b = Math.max(before.b, wall.b);
                 continue;
             }
         }
-        out.push({ ...wall });
+        out.push({ ...wall, openings: [] });
+    }
+    for (const wall of out) {
+        for (const [end, way] of [['a', -1], ['b', 1]]) {
+            if (meets(wall[end], wall.at)) continue;
+            const reach = crossing.filter(c => wall.at >= c.a - thickness && wall.at <= c.b + thickness).map(c => ({ c, face: c.at - way * c.thickness / 2 }))
+                .filter(({ face }) => (face - wall[end]) * way > thickness && (face - wall[end]) * way <= far).sort((p, q) => (p.face - q.face) * way)[0];
+            const span = reach && [wall[end], reach.face].sort((p, q) => p - q), opening = reach && look(wall, ...span);
+            if (!opening) continue;
+            wall.openings.push(opening);
+            wall[end] = reach.face;
+        }
     }
     return out;
 }
@@ -205,7 +292,8 @@ function connected(level, upright, slack) {
  * The walls in a picture of a floor plan, along their middles, in the picture's pixels.
  * `thickness` is null for walls drawn as single lines.
  * @param {{ data: Uint8ClampedArray, width: number, height: number }} picture as getImageData gives it, its plan level; about 1200 pixels across is plenty
- * @returns {Array<{ x1: number, y1: number, x2: number, y2: number, thickness: number | null }>}
+ * Doors and windows are { type, a, b }, from `a` to `b` along the wall in the picture; a door has `hinge` and `side` as well (see openingIn).
+ * @returns {Array<{ x1: number, y1: number, x2: number, y2: number, thickness: number | null, openings: Array<object> }>}
  */
 export function findWalls(picture) {
     const ink = inkOf(picture), views = [ink, turned(ink)], size = Math.max(picture.width, picture.height);
@@ -253,13 +341,23 @@ export function findWalls(picture) {
     }
 
     const gap = single ? size * 0.07 : Math.min(size * 0.12, thickness * 11), slack = single ? size * 0.008 : thickness * 0.8;
-    [level, upright] = [bridged(level, upright, { thickness: Math.max(thickness, slack), gap }), bridged(upright, level, { thickness: Math.max(thickness, slack), gap })];
+    const across = (view) => ({ thickness: Math.max(thickness, slack), gap, far: size * 0.2, look: (wall, a, b) => openingIn(view, { at: wall.at, thickness: single ? size * 0.014 : wall.thickness, hollow: runs !== solid && !single }, a, b, size * 0.03) });
+    [level, upright] = [bridged(level, upright, across(views[0])), bridged(upright, level, across(views[1]))];
     [level, upright] = [joined(level, upright, slack), joined(upright, level, slack)];
     if (runs !== solid) [level, upright] = closed(level, upright, slack + 1, size * (single ? 0.15 : 0.4), single ? 2 : 1);
+    // Lines beside a wall, such as a counter's front, look like another; walls are never that close
+    const close = single ? size * 0.014 : thickness * 2.2;
+    const alone = (list) => list.filter(w => !list.some(o => o !== w && o.b - o.a > w.b - w.a && Math.abs(o.at - w.at) < close && Math.min(o.b, w.b) - Math.max(o.a, w.a) > (w.b - w.a) * 0.7));
+    if (runs !== solid) [level, upright] = [alone(level), alone(upright)];
     [level, upright] = connected(level, upright, slack + 1);
+    if (runs !== solid) {
+        for (const [walls, view] of [[level, views[0]], [upright, views[1]]]) for (const wall of walls) {
+            for (const o of windowsAlong(view, wall, single, size)) if (!wall.openings.some(p => p.a < o.b && p.b > o.a)) wall.openings.push(o);
+        }
+    }
     const wide = (w) => (single ? null : w.thickness);
     return [
-        ...level.map(w => ({ x1: w.a, y1: w.at, x2: w.b, y2: w.at, thickness: wide(w) })),
-        ...upright.map(w => ({ x1: w.at, y1: w.a, x2: w.at, y2: w.b, thickness: wide(w) })),
+        ...level.map(w => ({ x1: w.a, y1: w.at, x2: w.b, y2: w.at, thickness: wide(w), openings: w.openings.map(({ score, ...o }) => o) })),
+        ...upright.map(w => ({ x1: w.at, y1: w.a, x2: w.at, y2: w.b, thickness: wide(w), openings: w.openings.map(({ score, ...o }) => o) })),
     ];
 }

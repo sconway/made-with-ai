@@ -2424,7 +2424,7 @@ const FloorPlanEditor = (() => {
                     <ol class="ref-image-tips-list">
                         <li><strong>Straighten it.</strong> Click <em>Straighten</em>, or mark a wall it should go by. If the photo was taken at an angle, click <em>Flatten a photo</em> instead and check the dots.</li>
                         <li><strong>Set the scale.</strong> Click <em>Set scale</em> below, mark a length you know, such as a wall with its size written on it, and type how long it is.</li>
-                        <li><strong>Find the walls.</strong> Click <em>Find walls</em>, check them, and add them all at once.</li>
+                        <li><strong>Find the walls.</strong> Click <em>Find walls</em>, check them with their doors and windows, and add them all at once.</li>
                         <li><strong>Trace what’s missing.</strong> Click <em>Snap to image</em> below — it detects the dark lines in your image so the wall tool magnetically locks onto them.</li>
                         <li>Switch to the wall tool and click along the image's walls. Snapped corners and lines stay pixel-accurate to the underlying drawing.</li>
                     </ol>
@@ -3217,10 +3217,19 @@ const FloorPlanEditor = (() => {
                 // To the inch, and no thinner or thicker than walls are
                 thickness: w.thickness && Math.max(3, Math.min(14, Math.round(w.thickness * (by + down) / 2 / scale * 12))) / 12 * scale,
                 keep: true,
+                openings: w.openings.map(({ type, a, b, hinge, side }) => {
+                    const level = w.y1 === w.y2, at = (along) => ({ x: refImage.x + (level ? along : w.x1) * by, y: refImage.y + (level ? w.y1 : along) * down });
+                    return { type, start: at(a), end: at(b), hinge, opens: level ? { x: 0, y: side } : { x: side, y: 0 }, keep: true };
+                }),
             }));
-            const fresh = found.filter(w => !isDrawnAlready(w));
+            // On walls that are drawn, only the doors and windows they don't have yet
+            for (const wall of found) {
+                wall.drawn = isDrawnAlready(wall);
+                if (wall.drawn) wall.openings = wall.openings.filter(o => { const on = wallUnder(o); return on && roomFor(o, on); });
+            }
+            const fresh = found.filter(w => !w.drawn || w.openings.length);
             if (!fresh.length) {
-                showToast(found.length ? 'The walls in this image are drawn already.' : 'No walls could be made out in this image. You can trace them with the wall tool.', 'info');
+                showToast(found.length ? 'What’s in this image is drawn already.' : 'No walls could be made out in this image. You can trace them with the wall tool.', 'info');
                 return;
             }
             suggesting = { image: refImage, walls: fresh, press: null };
@@ -3264,25 +3273,58 @@ const FloorPlanEditor = (() => {
         return Math.hypot(p.x - start.x - t * dx, p.y - start.y - t * dy);
     }
 
+    /** The drawn wall a found door or window is on, if there is one. */
+    function wallUnder({ start, end }) {
+        const middle = { x: (start.x + end.x) / 2, y: (start.y + end.y) / 2 }, level = Math.abs(end.x - start.x) > Math.abs(end.y - start.y);
+        return walls.filter(w => !w.control && (Math.abs(w.end.x - w.start.x) > Math.abs(w.end.y - w.start.y)) === level && awayFrom(middle, w) < 0.5 * scale)
+            .sort((p, q) => awayFrom(middle, p) - awayFrom(middle, q))[0];
+    }
+
+    /** Where a found door or window goes on a wall, { position, width }, or null if there's something there or no room. */
+    function roomFor({ start, end }, wall) {
+        const length = wallLengthOf(wall), along = (p) => ((p.x - wall.start.x) * (wall.end.x - wall.start.x) + (p.y - wall.start.y) * (wall.end.y - wall.start.y)) / length;
+        const from = Math.max(0, Math.min(along(start), along(end))), to = Math.min(length, Math.max(along(start), along(end)));
+        if (to - from < scale || wall.openings.some(o => o.position * length + o.width / 2 > from + 1 && o.position * length - o.width / 2 < to - 1)) return null;
+        return { position: (from + to) / 2 / length, width: to - from };
+    }
+
     function drawSuggestions() {
         const ns = 'http://www.w3.org/2000/svg', layer = document.createElementNS(ns, 'g');
         layer.id = 'wall-suggestions';
         layer.setAttribute('role', 'group');
-        layer.setAttribute('aria-label', 'Walls found in the image');
-        for (const wall of suggesting.walls) {
-            const line = layer.appendChild(document.createElementNS(ns, 'line'));
-            for (const [key, value] of [['x1', wall.start.x], ['y1', wall.start.y], ['x2', wall.end.x], ['y2', wall.end.y]]) line.setAttribute(key, value);
-            line.setAttribute('stroke-width', wall.thickness || wallThickness);
-            line.setAttribute('tabindex', '0');
-            line.setAttribute('role', 'checkbox');
-            line.setAttribute('aria-label', `Wall, ${formatDimension(Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y) / scale)}`);
-            line.addEventListener('keydown', (e) => {
+        layer.setAttribute('aria-label', 'Walls, doors and windows found in the image');
+        const add = (parent, tag, attributes) => {
+            const el = parent.appendChild(document.createElementNS(ns, tag));
+            for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, value);
+            return el;
+        };
+        const choice = (item, el, name) => {
+            const length = Math.hypot(item.end.x - item.start.x, item.end.y - item.start.y) / scale;
+            for (const [key, value] of [['tabindex', '0'], ['role', 'checkbox'], ['aria-label', `${name}, ${formatDimension(length)}`]]) el.setAttribute(key, value);
+            el.addEventListener('keydown', (e) => {
                 if (e.key !== ' ' && e.key !== 'Enter') return;
                 e.preventDefault();
                 e.stopPropagation();
-                toggleSuggestion(wall);
+                toggleSuggestion(item);
             });
-            wall.line = line;
+            item.el = el;
+        };
+        const ends = ({ start, end }) => ({ x1: start.x, y1: start.y, x2: end.x, y2: end.y });
+        for (const wall of suggesting.walls) if (!wall.drawn) choice(wall, add(layer, 'line', { class: 'found-wall', ...ends(wall), 'stroke-width': wall.thickness || wallThickness }), 'Wall');
+        // Over the walls: each covers its part of one
+        for (const { thickness, openings } of suggesting.walls) for (const opening of openings) {
+            const group = add(layer, 'g', { class: `found-${opening.type}` }), wide = thickness || wallThickness, { start, end, opens } = opening;
+            add(group, 'line', { class: 'found-gap', ...ends(opening), 'stroke-width': wide + 2 });
+            if (opening.type === 'door') {
+                const [hinge, jamb] = opening.hinge === 'a' ? [start, end] : [end, start], reach = Math.hypot(end.x - start.x, end.y - start.y);
+                const tip = { x: hinge.x + opens.x * reach, y: hinge.y + opens.y * reach };
+                const turn = (jamb.x - hinge.x) * opens.y - (jamb.y - hinge.y) * opens.x > 0 ? 1 : 0;
+                add(group, 'path', { d: `M ${hinge.x} ${hinge.y} L ${tip.x} ${tip.y} A ${reach} ${reach} 0 0 ${1 - turn} ${jamb.x} ${jamb.y}` });
+            } else {
+                const nx = (end.y - start.y ? 1 : 0) * wide / 2, ny = (end.x - start.x ? 1 : 0) * wide / 2;
+                add(group, 'path', { d: `M ${start.x - nx} ${start.y - ny} L ${end.x - nx} ${end.y - ny} L ${end.x + nx} ${end.y + ny} L ${start.x + nx} ${start.y + ny} Z M ${start.x} ${start.y} L ${end.x} ${end.y}` });
+            }
+            choice(opening, group, opening.type === 'door' ? 'Door' : 'Window');
         }
         document.getElementById('floor-plan-group').appendChild(layer);
         showSuggestions();
@@ -3293,12 +3335,25 @@ const FloorPlanEditor = (() => {
         showSuggestions();
     }
 
+    const keptOpenings = () => suggesting.walls.filter(w => w.keep).flatMap(w => w.openings.filter(o => o.keep));
+
+    /** "6 walls, 3 doors, 1 window", leaving out what there's none of. */
+    const countOf = (walls, openings) => [['wall', walls.length], ...['door', 'window'].map(type => [type, openings.filter(o => o.type === type).length])]
+        .filter(([, n]) => n).map(([name, n]) => `${n} ${name}${n === 1 ? '' : 's'}`).join(', ');
+
     function showSuggestions() {
-        for (const { line, keep } of suggesting.walls) line.setAttribute('aria-checked', String(keep));
-        const kept = suggesting.walls.filter(w => w.keep), count = `${kept.length} wall${kept.length === 1 ? '' : 's'}`;
-        const across = (axis) => { const at = kept.flatMap(w => [w.start[axis], w.end[axis]]); return formatDimension((Math.max(...at) - Math.min(...at)) / scale); };
-        document.getElementById('walls-bar-count').textContent = kept.length ? `${count}, ${across('x')} × ${across('y')}` : 'No walls';
-        document.getElementById('walls-bar-add').disabled = !kept.length;
+        for (const { el, keep, openings } of suggesting.walls) {
+            el?.setAttribute('aria-checked', String(keep));
+            for (const o of openings) {
+                o.el.setAttribute('aria-checked', String(keep && o.keep));
+                o.el.style.display = keep ? '' : 'none'; // no wall to be on
+            }
+        }
+        const kept = suggesting.walls.filter(w => w.keep && !w.drawn), openings = keptOpenings(), all = kept.length ? kept : openings;
+        const across = (axis) => { const at = all.flatMap(w => [w.start[axis], w.end[axis]]); return formatDimension((Math.max(...at) - Math.min(...at)) / scale); };
+        document.getElementById('walls-bar-count').textContent = countOf(kept, openings) || 'Nothing to add';
+        document.getElementById('walls-bar-size').textContent = kept.length ? `${across('x')} × ${across('y')} · ` : '';
+        document.getElementById('walls-bar-add').disabled = !all.length;
     }
 
     /** A click on a wall leaves it out or puts it back; a drag moves the view. */
@@ -3313,14 +3368,26 @@ const FloorPlanEditor = (() => {
         suggesting.press = null;
         if (!press || e.type === 'mouseleave' || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6) return;
         const pos = getMousePos(e, true);
-        const [near] = suggesting.walls.map(wall => ({ wall, away: awayFrom(pos, wall) })).sort((a, b) => a.away - b.away);
-        if (near.away <= Math.max((near.wall.thickness || wallThickness) / 2, 16 / zoom)) toggleSuggestion(near.wall);
+        const nearest = (items) => items.map(item => ({ item, away: awayFrom(pos, item) })).sort((p, q) => p.away - q.away)[0];
+        const reach = (item) => Math.max((item.thickness || wallThickness) / 2, 16 / zoom);
+        // A door or window is on top of its wall, and a door can be clicked in its swing too
+        const inSwing = ({ type, start, end, opens }) => {
+            if (type !== 'door') return false;
+            const wide = Math.hypot(end.x - start.x, end.y - start.y), out = (pos.x - start.x) * opens.x + (pos.y - start.y) * opens.y;
+            const along = ((pos.x - start.x) * (end.x - start.x) + (pos.y - start.y) * (end.y - start.y)) / wide;
+            return out > 0 && out < wide && along > 0 && along < wide;
+        };
+        const shown = suggesting.walls.filter(w => w.keep).flatMap(w => w.openings);
+        const opening = nearest(shown), wall = nearest(suggesting.walls.filter(w => !w.drawn));
+        if (opening && opening.away <= reach(opening.item) && opening.away <= (wall?.away ?? Infinity) + 1) toggleSuggestion(opening.item);
+        else if (wall && wall.away <= reach(wall.item)) toggleSuggestion(wall.item);
+        else { const swung = shown.find(inSwing); if (swung) toggleSuggestion(swung); }
     }
 
     function addSuggested() {
         if (!suggesting || !referenceImages.includes(suggesting.image)) return;
-        const kept = suggesting.walls.filter(w => w.keep);
-        if (!kept.length) return;
+        const kept = suggesting.walls.filter(w => w.keep && !w.drawn), openings = keptOpenings();
+        if (!kept.length && !openings.length) return;
         stopSuggesting();
         addToHistory(); // one step, however many
         const made = kept.map(({ start, end, thickness }) => {
@@ -3329,8 +3396,22 @@ const FloorPlanEditor = (() => {
             return wall;
         });
         addWalls(made);
+        // Once the walls have joined, so each goes on the piece it's really on
+        const placed = openings.filter((o) => {
+            const wall = wallUnder(o), room = wall && roomFor(o, wall);
+            if (!room) return false;
+            const opening = { id: newId(o.type), type: o.type, ...room };
+            if (o.type === 'door') {
+                const dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y;
+                opening.swingRight = (o.hinge === 'b') === (dx + dy > 0); // `b` is the right or lower end, wherever the wall starts
+                opening.swingInvert = o.opens.x * dy - o.opens.y * dx < 0;
+            }
+            wall.openings.push(opening);
+            return true;
+        });
+        redrawAll();
         markChanged();
-        showToast(`${kept.length} wall${kept.length === 1 ? '' : 's'} added. Next, click on them with the Door and Window tools.`, 'success');
+        showToast(`Added ${countOf(kept, placed)}.${placed.length ? '' : ' Next, click on them with the Door and Window tools.'}`, 'success');
     }
 
     /** Put an image in the middle of what's on screen. */

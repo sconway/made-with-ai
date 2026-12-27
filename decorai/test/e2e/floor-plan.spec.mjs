@@ -2979,7 +2979,7 @@ test('with no corners to find, the dots wait to be placed', async ({ page }) => 
 
 // ── Walls from an image ──────────────────────────────────────────────────
 
-const suggested = (page) => page.locator('#wall-suggestions line');
+const suggested = (page) => page.locator('#wall-suggestions .found-wall');
 const plainWalls = async (page) => {
   const { walls, corners } = await state(page), at = (id) => corners.find((c) => c.id === id);
   return walls.map((w) => ({ from: at(w.startId), to: at(w.endId), thickness: w.thickness }));
@@ -2990,7 +2990,8 @@ test('walls are found in an image, one is left out, and the rest are added in on
   await addPicture(page);
   await page.locator('#ref-walls-btn').click();
   await expect(suggested(page)).toHaveCount(5);
-  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 12\' × 6\'');
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls');
+  await expect(page.locator('#walls-bar-size')).toContainText('12\' × 6\'');
   await expect(page.locator('#ref-walls-btn')).toHaveAttribute('aria-pressed', 'true');
   await shot(page, 'walls-found');
   expect((await state(page)).walls).toHaveLength(0);
@@ -3007,7 +3008,7 @@ test('walls are found in an image, one is left out, and the rest are added in on
   await page.mouse.click(...middle);
   await shot(page, 'walls-one-out');
   await page.locator('#walls-bar-add').click();
-  await expect(page.locator('.toast')).toContainText('4 walls added.');
+  await expect(page.locator('.toast')).toContainText('Added 4 walls.');
   await expect(page.locator('#walls-bar')).toBeHidden();
   await expect(suggested(page)).toHaveCount(0);
   await shot(page, 'walls-added');
@@ -3021,7 +3022,7 @@ test('walls are found in an image, one is left out, and the rest are added in on
   await page.locator('#ref-walls-btn').click();
   await expect(suggested(page)).toHaveCount(1);
   await page.locator('#walls-bar-add').click();
-  await expect(page.locator('.toast')).toContainText('1 wall added.');
+  await expect(page.locator('.toast')).toContainText('Added 1 wall.');
   const whole = await state(page);
   expect(whole.walls).toHaveLength(7); // the outline splits where the middle one meets it
   await page.locator('#ref-walls-btn').click();
@@ -3032,6 +3033,95 @@ test('walls are found in an image, one is left out, and the rest are added in on
   expect(seen.errors).toEqual([]);
 });
 
+/** TRACED with a door in each kind of wall, opening every which way, and a window. */
+const DOORS = [ // hinge, other jamb, the way it opens
+  [[180, 100], [240, 100], [0, 1]], [[320, 400], [260, 400], [0, -1]], [[400, 280], [400, 220], [1, 0]], [[100, 200], [100, 260], [-1, 0]],
+];
+const WITH_DOORS = TRACED.replace('</svg>', `${DOORS.map(([h, j, o]) => {
+  const tip = [h[0] + o[0] * 60, h[1] + o[1] * 60], clockwise = o[0] * (j[1] - h[1]) - o[1] * (j[0] - h[0]) > 0 ? 1 : 0;
+  return `<path d="M${h} L${j}" stroke="#fff" stroke-width="12"/><path d="M${h} L${tip} A60 60 0 0 ${clockwise} ${j}" fill="none" stroke="#333" stroke-width="2"/>`;
+}).join('')}<path d="M500 100H600" stroke="#fff" stroke-width="12"/><path d="M500 97H600M500 103H600" stroke="#333" stroke-width="2"/></svg>`);
+async function addWithDoors(page) {
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(WITH_DOORS) });
+  await expect(page.locator('.reference-image')).toBeVisible();
+}
+const openingsOf = async (page) => (await state(page)).walls.flatMap((w) => w.openings || []);
+/** Every door on the plan is drawn over one in the picture: same place, same hinge, same way open. */
+async function expectDoorsMatch(page, doors) {
+  const drawn = await page.locator('.door-element .door-swing').evaluateAll((all) => all.map((el) => { const b = el.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; }));
+  expect(drawn).toHaveLength(doors.length);
+  const leaves = await page.locator('.door-element line').evaluateAll((all) => all.map((el) => { const m = el.getScreenCTM(); return [[el.x1, el.y1], [el.x2, el.y2]].map(([x, y]) => { const p = new DOMPoint(x.baseVal.value, y.baseVal.value).matrixTransform(m); return [p.x, p.y]; }); }));
+  for (const [h, , o] of doors) {
+    const hinge = await inPicture(page, ...h), tip = await inPicture(page, h[0] + o[0] * 60, h[1] + o[1] * 60);
+    const off = leaves.map(([a, b]) => Math.max(Math.hypot(a[0] - hinge[0], a[1] - hinge[1]), Math.hypot(b[0] - tip[0], b[1] - tip[1])));
+    expect(Math.min(...off), `door hinged at ${h}`).toBeLessThan(5);
+  }
+}
+
+test('doors and windows are found with the walls, and go on them the way they’re drawn', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addWithDoors(page);
+  await page.locator('#ref-walls-btn').click();
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 4 doors, 1 window');
+  await shot(page, 'doors-found');
+  // A door is left out by its own; without its wall, it goes too
+  await page.mouse.click(...await inPicture(page, 210, 100));
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 3 doors, 1 window');
+  await page.mouse.click(...await inPicture(page, 200, 125)); // in its swing
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 4 doors, 1 window');
+  await page.mouse.click(...await inPicture(page, 400, 330));
+  await expect(page.locator('#walls-bar-count')).toHaveText('4 walls, 3 doors, 1 window');
+  await page.mouse.click(...await inPicture(page, 400, 330));
+  await page.locator('#walls-bar-add').click();
+  await expect(page.locator('.toast')).toContainText('Added 5 walls, 4 doors, 1 window.');
+  await shot(page, 'doors-added');
+  await expectDoorsMatch(page, DOORS);
+  const image = await picture(page), added = await openingsOf(page);
+  expect(added.map((o) => o.type).sort()).toEqual(['door', 'door', 'door', 'door', 'window']);
+  expect(added.find((o) => o.type === 'window').width / image.width * 800).toBeCloseTo(100, -1);
+  await page.locator('#ref-walls-btn').click();
+  await expect(page.locator('.toast')).toContainText('drawn already');
+  await undo(page);
+  expect((await state(page)).walls).toHaveLength(0);
+  expect(seen.errors).toEqual([]);
+});
+
+test('walls traced by hand get their doors and windows from the image, whichever way they were drawn', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addWithDoors(page);
+  await tool(page, 'wall');
+  // Around against the clock, so two walls run backwards
+  for (const spot of [[700, 100], [100, 100], [100, 400], [700, 400], [700, 100]]) await page.mouse.click(...await inPicture(page, ...spot));
+  await page.keyboard.press('Escape');
+  await tool(page, 'select');
+  expect((await state(page)).walls).toHaveLength(4);
+  await page.locator('#ref-walls-btn').click();
+  await expect(suggested(page)).toHaveCount(1);
+  await expect(page.locator('#walls-bar-count')).toHaveText('1 wall, 4 doors, 1 window');
+  await page.mouse.click(...await inPicture(page, 400, 330));
+  await expect(page.locator('#walls-bar-count')).toHaveText('3 doors, 1 window');
+  await page.locator('#walls-bar-add').click();
+  await expect(page.locator('.toast')).toContainText('Added 3 doors, 1 window.');
+  expect((await state(page)).walls).toHaveLength(4);
+  await expectDoorsMatch(page, DOORS.filter(([h]) => h[0] !== 400));
+  expect(seen.errors).toEqual([]);
+});
+
+test('on the smallest phone, doors and windows fit in the bar', async ({ browser }) => {
+  const { context, page, seen } = await phone(browser, 320, 568);
+  await addWithDoors(page);
+  await page.locator('#image-tools-toggle').tap();
+  await page.locator('#ref-walls-btn').tap();
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 4 doors, 1 window');
+  expect((await page.locator('#walls-bar').boundingBox()).height).toBeLessThan(80);
+  await shot(page, 'doors-phone-320');
+  await page.locator('#walls-bar-add').tap();
+  await expect(page.locator('.toast')).toContainText('Added 5 walls, 4 doors, 1 window.');
+  await expectDoorsMatch(page, DOORS);
+  expect(seen.errors).toEqual([]);
+  await context.close();
+});
+
 test('finding walls is offered once the scale is set, works from the keyboard, and Escape adds nothing', async ({ page }) => {
   const seen = await openEditor(page);
   await addPicture(page);
@@ -3040,7 +3130,8 @@ test('finding walls is offered once the scale is set, works from the keyboard, a
   await realLength(page).fill('24');
   await page.keyboard.press('Enter');
   await page.locator('.toast').getByRole('button', { name: 'Find walls' }).click();
-  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 24\' × 12\'');
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls');
+  await expect(page.locator('#walls-bar-size')).toContainText('24\' × 12\'');
   const line = suggested(page).first();
   await line.focus();
   await page.keyboard.press('Space');
@@ -3108,7 +3199,7 @@ for (const [how, width, height] of [['', 375, 740], [' this small', 320, 568], [
     await expect(page.locator('#walls-bar-count')).toContainText('4 walls');
     await shot(page, `walls-phone-${width}`);
     await page.locator('#walls-bar-add').tap();
-    await expect(page.locator('.toast')).toContainText('4 walls added.');
+    await expect(page.locator('.toast')).toContainText('Added 4 walls.');
     expect(seen.errors).toEqual([]);
     await context.close();
   });
