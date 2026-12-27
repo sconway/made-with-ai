@@ -7443,7 +7443,8 @@ const FloorPlanEditor = (() => {
                 if (typeof window.__decoraitGenerateRoomRender !== 'function') throw new Error('Image generation is unavailable right now.');
                 return window.__decoraitGenerateRoomRender(guide, opts);
             },
-            onQuota: () => window.__decoraitShowSubscribeModal?.()
+            onQuota: () => window.__decoraitShowSubscribeModal?.(),
+            onRedesign: (url, opts) => window.__decoraitRedesignRender(url, opts)
         });
     }
 

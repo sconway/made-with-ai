@@ -29,16 +29,18 @@ const memory = { styleId: 'modern', renders: new Map() }; // key `${roomKey}` �
  * @param plan   { rooms: [{ id, key, name, points }], walls, furniture } in feet (see scene.js)
  * @param opts.generate  async (guideDataUrl, { stylePrompt, roomBrief, roomName }) => imageUrl
  * @param opts.onQuota   called when generation is refused for quota (dialog closes first)
+ * @param opts.onRedesign  async (imageUrl, { signal }) => opens a render in the redesign flow, behind this dialog,
+ *                         which then closes. Throws a message to show; `signal` aborts if the dialog closes first.
  * @param opts.initialRoomId optional
  */
-export function openRoomRenderDialog(plan, { generate, onQuota, initialRoomId } = {}) {
+export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, initialRoomId } = {}) {
     const rooms = plan.rooms;
     if (!rooms.length) return;
     const state = {
         room: rooms.find(r => r.id === initialRoomId) || rooms[0],
         views: [], view: null,
         style: ROOM_STYLES.find(s => s.id === memory.styleId) || ROOM_STYLES[0],
-        guide: null, shown: 'guide', current: null, busy: false
+        guide: null, shown: 'guide', current: null, busy: false, opening: null
     };
     const prevFocus = document.activeElement;
 
@@ -96,6 +98,7 @@ export function openRoomRenderDialog(plan, { generate, onQuota, initialRoomId } 
                 <p class="rr-note">Each render uses one premium generation and takes about a minute.</p>
                 <div class="rr-actions">
                     <button type="button" class="rr-btn rr-btn--quiet" data-action="download" disabled>Download</button>
+                    <button type="button" class="rr-btn rr-btn--quiet" data-action="redesign" disabled>Redesign</button>
                     <button type="button" class="rr-btn rr-btn--primary" data-action="render">Render room</button>
                 </div>
             </footer>
@@ -105,7 +108,7 @@ export function openRoomRenderDialog(plan, { generate, onQuota, initialRoomId } 
 
     const $ = (sel) => modal.querySelector(sel);
     const planSvg = $('.rr-plan'), image = $('.rr-image'), tabs = $('.rr-stage-tabs');
-    const renderBtn = $('[data-action="render"]'), downloadBtn = $('[data-action="download"]');
+    const renderBtn = $('[data-action="render"]'), downloadBtn = $('[data-action="download"]'), redesignBtn = $('[data-action="redesign"]');
 
     // ── plan ────────────────────────────────────────────────────────────
     const all = rooms.flatMap(r => r.points);
@@ -225,8 +228,10 @@ export function openRoomRenderDialog(plan, { generate, onQuota, initialRoomId } 
             <li><button type="button" class="${r === state.current && showRender ? 'is-on' : ''}" data-render="${i}" aria-label="Show render ${i + 1}: ${esc(r.styleLabel)}, ${esc(r.viewLabel)}">
                 <img src="${esc(r.url)}" alt=""></button></li>`).join('');
         downloadBtn.disabled = !showRender;
+        redesignBtn.disabled = !showRender || state.busy || !!state.opening;
+        redesignBtn.textContent = state.opening ? 'Opening…' : 'Redesign';
         renderBtn.textContent = state.busy ? 'Rendering…' : (list.length ? 'Render again' : 'Render room');
-        renderBtn.disabled = state.busy || !state.guide;
+        renderBtn.disabled = state.busy || !!state.opening || !state.guide;
     }
     tabs.addEventListener('click', (e) => {
         const t = e.target.closest('[data-show]');
@@ -320,8 +325,29 @@ export function openRoomRenderDialog(plan, { generate, onQuota, initialRoomId } 
         }
     }
 
+    /** Hand the render on screen to the redesign flow, where every style is. */
+    async function redesign() {
+        if (!state.current || state.busy || state.opening) return;
+        const opening = state.opening = new AbortController();
+        $('.rr-stage-error').hidden = true;
+        drawStage();
+        try {
+            await onRedesign(state.current.url, { signal: opening.signal });
+            if (modal.isConnected) close();
+        } catch (err) {
+            state.opening = null;
+            if (!modal.isConnected) return;
+            console.error('Could not open the render in the redesign flow:', err);
+            const msg = $('.rr-stage-error');
+            msg.textContent = err?.userMessage || 'That render didn’t open. Check your connection and try again.';
+            msg.hidden = false;
+            drawStage();
+        }
+    }
+
     // ── open / close ────────────────────────────────────────────────────
     function close() {
+        state.opening?.abort();
         document.removeEventListener('keydown', onKey, true);
         modal.remove();
         document.body.classList.remove('rr-open');
@@ -341,6 +367,7 @@ export function openRoomRenderDialog(plan, { generate, onQuota, initialRoomId } 
         if (action === 'close' || e.target === modal) close();
         if (action === 'render') render();
         if (action === 'download') download();
+        if (action === 'redesign') redesign();
     });
 
     drawStyles();

@@ -660,3 +660,97 @@ test('feng shui gives the same advice for a free-standing door as for one in the
   expect(await judged([])).not.toEqual(inTheWall);
   expect(seen.errors).toEqual([]);
 });
+
+/** Open the render window on a drawn, unsaved room, with a render made. `imageUrl`: where the render is; the 3D guide itself if not given. */
+async function renderRoom(page, imageUrl) {
+  await page.route(/\/openai\/image-edit/, (route) => route.fulfill({ json: { imageUrls: [imageUrl || route.request().postDataJSON().imageBase64], savedDesignId: null } }));
+  await room(page, 5, 5, 25, 20);
+  await page.locator('#generate-3d-room-btn').evaluate((el) => el.click());
+  await expect(page.locator('[data-action="redesign"]')).toBeDisabled(); // only the 3D guide so far
+  await page.locator('[data-action="render"]').click();
+  await expect(page.locator('[data-action="redesign"]')).toBeEnabled();
+}
+
+test('a render opens in the redesign flow with every style, and Back returns to the plan as it was', async ({ page }) => {
+  const seen = await openEditor(page);
+  await renderRoom(page);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/render.png` });
+  const shown = await page.locator('.rr-image').evaluate((img) => [img.naturalWidth, img.naturalHeight]);
+  await page.locator('[data-action="redesign"]').click();
+  await expect(page.locator('#wizard-container')).toBeVisible();
+  await expect(page.locator('.rr-modal')).toHaveCount(0);
+  await expect(page.locator('#layout-editor-screen')).toBeHidden();
+  await expect(page).toHaveURL(/\/design$/);
+  await expect(page.locator('#workspace-redesign-btn')).toHaveAttribute('aria-current', 'page');
+  const preview = page.locator('#room-preview');
+  await expect(preview).toHaveAttribute('src', /^data:image\//);
+  expect(await preview.evaluate(async (img) => { await img.decode(); return [img.naturalWidth, img.naturalHeight]; })).toEqual(shown);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/redesign.png` });
+  const more = page.locator('#style-more-btn');
+  await more.evaluate((el) => el.click());
+  await expect(page.locator('input[name="design-style"]')).toHaveCount(34);
+
+  await page.goBack();
+  await expect(page.locator('#layout-editor-screen')).toBeVisible();
+  await expect(page).toHaveURL(/\/plan$/);
+  expect((await state(page)).walls).toHaveLength(4);
+  await undo(page); // its history too
+  expect((await state(page)).walls).toHaveLength(0);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a render that does not open says so and can be tried again; closing the window stops it', async ({ page }) => {
+  const seen = await openEditor(page);
+  let answer = 'fail', release;
+  const held = new Promise((resolve) => { release = resolve; });
+  await page.route('**/render-made.png', async (route) => {
+    if (answer === 'fail') return route.fulfill({ status: 500 });
+    await held;
+    await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="200"/>' }).catch(() => {});
+  });
+  await renderRoom(page, 'http://localhost:5199/render-made.png');
+  const button = page.locator('[data-action="redesign"]');
+  await button.click();
+  await expect(page.locator('.rr-stage-error')).toContainText('That render didn’t open.');
+  await expect(button).toBeEnabled();
+  await expect(page).toHaveURL(/\/plan$/);
+
+  answer = 'hold';
+  await button.click();
+  await expect(button).toHaveText('Opening…');
+  await page.keyboard.press('Escape');
+  release();
+  await page.waitForTimeout(500);
+  await expect(page.locator('#layout-editor-screen')).toBeVisible();
+  await expect(page).toHaveURL(/\/plan$/);
+  expect(seen.errors).toEqual([]);
+});
+
+test('the render window has room for all three buttons on a phone', async ({ page }) => {
+  await openEditor(page);
+  await renderRoom(page);
+  await page.setViewportSize({ width: 360, height: 740 });
+  const boxes = await page.locator('.rr-actions .rr-btn').evaluateAll((els) => els.map((el) => { const b = el.getBoundingClientRect(); return { left: b.left, right: b.right, height: b.height, clipped: el.scrollWidth > el.clientWidth }; }));
+  expect(boxes).toHaveLength(3);
+  expect(boxes[0].left).toBeGreaterThanOrEqual(0);
+  expect(boxes[2].right).toBeLessThanOrEqual(360);
+  for (const b of boxes) { expect(b.clipped).toBe(false); expect(b.height).toBeLessThan(56); }
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/render-phone.png` });
+});
+
+test('a render waits while a design is still being made, so the design cannot land on it', async ({ page }) => {
+  const seen = await openEditor(page);
+  await renderRoom(page);
+  await page.locator('[data-action="redesign"]').click();
+  await expect(page.locator('#wizard-container')).toBeVisible();
+  await page.route(/\/(replicate|openai)\//, () => {}); // never answers
+  await page.locator('#generate-btn').click();
+  await expect(page.locator('#results-section')).toBeVisible();
+  await page.locator('#layout-editor-btn').click();
+  await expect(page.locator('#layout-editor-screen')).toBeVisible();
+  await page.locator('#generate-3d-room-btn').evaluate((el) => el.click());
+  await page.locator('[data-action="redesign"]').click(); // the render made before is still there
+  await expect(page.locator('.rr-stage-error')).toContainText('A design is still being made');
+  await expect(page.locator('#layout-editor-screen')).toBeVisible();
+  expect(seen.errors).toEqual([]);
+});

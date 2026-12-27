@@ -7727,6 +7727,29 @@ window.__decoraitGenerateRoomRender = async function (guideBase64, opts = {}) {
     return result.imageUrl;
 };
 
+/**
+ * Open a floor plan render in the redesign flow, as if its picture had been
+ * uploaded. The plan stays as it was in its editor, so Back returns to it.
+ */
+window.__decoraitRedesignRender = async function (imageUrl, { signal } = {}) {
+    // It would finish onto this picture
+    if (isDesignGenerationInProgress()) {
+        throw Object.assign(new Error('A design is still generating'), { userMessage: 'A design is still being made in Redesign. Open this render when it’s done.' });
+    }
+    const resp = await fetch(imageUrl, { signal });
+    if (!resp.ok) throw new Error(`Failed to load the render (${resp.status})`);
+    const photo = await normalizeRoomPhoto(await resp.blob());
+    if (signal?.aborted) return;
+    closeRearrange();
+    exitQuickEdit();
+    resetWizardState();
+    resultsSection?.classList.add('hidden');
+    document.getElementById('upload-section')?.classList.remove('hidden');
+    await acceptRoomPhoto(photo, 'plan_render');
+    FloorPlanEditor.hide();
+    updateWorkspaceUI();
+};
+
 // Upscale (the HD button on a result). Pinned to a version: it isn't an
 // "official" Replicate model, so the bare name isn't accepted. Must match
 // UPSCALE_MODEL in server.js, which also caps the factor at 2.
