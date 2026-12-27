@@ -4790,3 +4790,112 @@ test('signing out closes the ready-made plans', async ({ page }) => {
   await signedOutElsewhere();
   await expect(starters(page)).toHaveCount(0);
 });
+
+// ── The whole plan flipped or turned ───────────────────────────────────────
+const flipBtn = (page) => page.locator('#plan-flip-btn'), turnBtn = (page) => page.locator('#plan-turn-btn');
+const cornersIn = (s) => s.corners.map((c) => [c.x, c.y]);
+
+test('a whole plan is flipped, on every floor, as one step to undo', async ({ page }) => {
+  await openEditor(page);
+  await load(page, { ...HOUSE, roomNames: { 'room-950-850': 'Lounge' }, roomFinishes: { 'room-950-850': { floor: 'walnut' } } });
+  const before = await state(page);
+  await page.waitForTimeout(250);
+  await shot(page, 'flip-before');
+  await flipBtn(page).click();
+  await expect(page.locator('.toast')).toContainText('Every floor was flipped.');
+  const after = await state(page);
+  expect(cornersIn(after)).toEqual(cornersIn(before).map(([x, y]) => [2500 - x, y]));
+  expect(cornersIn(after.floors[1].plan)).toEqual(cornersIn(before.floors[1].plan).map(([x, y]) => [2500 - x, y]));
+  expect(after.roomNames).toEqual({ 'room-1550-850': 'Lounge' });
+  expect(after.roomFinishes).toEqual({ 'room-1550-850': { floor: 'walnut' } });
+  await expect(page.locator('.room-name-label', { hasText: 'Lounge' })).toHaveCount(1);
+  await page.waitForTimeout(250);
+  await shot(page, 'flip-after');
+  await undo(page);
+  expect(await state(page)).toEqual(before);
+  await page.locator('#layout-redo-btn').click();
+  expect(await state(page)).toEqual(after);
+  // From upstairs, it stays upstairs
+  await goTo(page, '2nd floor');
+  await flipBtn(page).click();
+  await expect(page.locator('#floors-current')).toHaveText('2nd floor');
+  expect(cornersIn(await state(page))).toEqual(cornersIn(before));
+});
+
+test('a whole plan is turned, four times round to where it was, and still saves as the same plan', async ({ page }) => {
+  const seen = await openEditor(page, { layouts: { one: { name: 'Home', state: HOME } } });
+  await load(page, HOME, { id: 'one', name: 'Home' });
+  const before = await state(page);
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  await turnBtn(page).click();
+  const once = await state(page), size = (s) => [0, 1].map((i) => { const all = cornersIn(s).map((p) => p[i]); return Math.max(...all) - Math.min(...all); });
+  expect(size(once)).toEqual(size(before).reverse());
+  await page.waitForTimeout(1200);
+  await shot(page, 'turned-3d');
+  for (let i = 0; i < 3; i++) await turnBtn(page).click();
+  expect(cornersIn(await state(page))).toEqual(cornersIn(before));
+  expect((await state(page)).furniture.map((f) => [f.x, f.y, f.rotation])).toEqual(before.furniture.map((f) => [f.x, f.y, f.rotation]));
+  await turnBtn(page).click();
+  await save(page);
+  expect(seen.saves.map((s) => s.method)).toEqual(['PUT']);
+});
+
+test('a traced image is flipped and turned with the plan', async ({ page }) => {
+  await openEditor(page);
+  // Red on the left and blue on the right, green along the bottom
+  const dataUrl = await page.evaluate(() => {
+    const c = Object.assign(document.createElement('canvas'), { width: 80, height: 40 }), x = c.getContext('2d');
+    for (const [color, ...box] of [['#f00', 0, 0, 40, 30], ['#00f', 40, 0, 40, 30], ['#0f0', 0, 30, 80, 10]]) { x.fillStyle = color; x.fillRect(...box); }
+    return c.toDataURL('image/png');
+  });
+  await load(page, { ...HOME, referenceImages: [{ id: 'img', dataUrl, x: 500, y: 500, width: 800, height: 400, originalWidth: 80, originalHeight: 40, opacity: 0.5 }] });
+  const look = async () => {
+    const { referenceImages: [i] } = await state(page);
+    return [i.x, i.y, i.width, i.height, await page.evaluate(async (src) => {
+      const img = new Image(); img.src = src; await img.decode();
+      const c = Object.assign(document.createElement('canvas'), { width: img.width, height: img.height }), x = c.getContext('2d'); x.drawImage(img, 0, 0);
+      const at = (u, v) => { const [r, g, b] = x.getImageData(Math.floor(img.width * u), Math.floor(img.height * v), 1, 1).data; return r > 200 ? 'red' : g > 200 ? 'green' : b > 200 ? 'blue' : '?'; };
+      return [img.width, img.height, at(0.1, 0.1), at(0.9, 0.1), at(0.9, 0.9), at(0.1, 0.9)].join(' ');
+    }, i.dataUrl)];
+  };
+  await flipBtn(page).click();
+  await expect.poll(look).toEqual([1200, 500, 800, 400, '80 40 blue red green green']);
+  await undo(page);
+  await expect.poll(look).toEqual([500, 500, 800, 400, '80 40 red blue green green']);
+  await turnBtn(page).click();
+  await expect.poll(async () => (await look())[4]).toBe('40 80 green red blue green');
+  const [, , w, h] = await look();
+  expect([w, h]).toEqual([400, 800]);
+});
+
+test('flipping keeps doors where they were on their walls, and an empty page has nothing to flip', async ({ page }) => {
+  await openEditor(page);
+  await flipBtn(page).click();
+  await turnBtn(page).click();
+  await expect(page.locator('#layout-empty-hint')).toBeVisible();
+  await load(page, HOME);
+  const box = async (sel) => page.locator(sel).evaluateAll((els) => els.map((e) => { const b = e.getBBox(), m = e.getCTM(), g = document.getElementById('floor-plan-group').getCTM().inverse().multiply(m); const xs = [b.x, b.x + b.width].flatMap((x) => [b.y, b.y + b.height].map((y) => [g.a * x + g.c * y + g.e, g.b * x + g.d * y + g.f])); return [Math.min(...xs.map((p) => p[0])), Math.max(...xs.map((p) => p[0])), Math.min(...xs.map((p) => p[1])), Math.max(...xs.map((p) => p[1]))].map(Math.round); }));
+  const before = await box('.door-element');
+  await flipBtn(page).click();
+  const after = await box('.door-element');
+  expect(after.length).toBe(2);
+  after.forEach(([l, r, t, b], i) => { const [x, y, z, w] = before[i]; [[l, 2500 - y], [r, 2500 - x], [t, z], [b, w]].forEach(([got, want]) => expect(Math.abs(got - want)).toBeLessThanOrEqual(2)); });
+});
+
+for (const width of [375, 320]) test(`a plan is flipped from a phone’s options, ${width} wide`, async ({ browser }) => {
+  const { context, page } = await phone(browser, width, 740);
+  await load(page, HOME);
+  await page.locator('#layout-options-toggle').tap();
+  await expect(flipBtn(page)).toBeVisible();
+  for (const b of [flipBtn(page), turnBtn(page)]) {
+    const box = await b.boundingBox();
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    expect(await b.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+  }
+  await shot(page, `flip-phone-${width}`);
+  await flipBtn(page).tap();
+  expect(cornersIn(await state(page))[0]).toEqual([2000, 500]);
+  await context.close();
+});

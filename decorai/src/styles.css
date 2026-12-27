@@ -4997,6 +4997,9 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 
 /* Tool Options */
 .layout-options-toggle { display: none; }
+.whole-plan { display: flex; gap: 6px; }
+.whole-plan .secondary-btn { flex: 1; min-width: 0; min-height: 36px; padding: 0 6px; font-size: 0.8125rem; white-space: nowrap; }
+@media (pointer: coarse) { .whole-plan .secondary-btn { min-height: 44px; } }
 
 .option-group {
   margin-bottom: 12px;

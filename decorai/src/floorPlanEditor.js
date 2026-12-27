@@ -10,6 +10,7 @@ import {
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
+import { mirroredPiece, turnPlan } from './planTurn.js';
 import { findTilt, offLevel } from './straighten.js';
 import { canFlatten, flattenPixels, roomAround, trueRatio } from './flatten.js';
 import { findCorners } from './findCorners.js';
@@ -395,6 +396,8 @@ const FloorPlanEditor = (() => {
         });
         document.getElementById('export-pdf-btn')?.addEventListener('click', () => exportAs('pdf'));
         document.getElementById('plan-check-btn')?.addEventListener('click', toggleCheck);
+        document.getElementById('plan-flip-btn')?.addEventListener('click', () => turnWholePlan('flip'));
+        document.getElementById('plan-turn-btn')?.addEventListener('click', () => turnWholePlan('turn'));
         document.getElementById('empty-starters-btn')?.addEventListener('click', showStarters);
         document.getElementById('materials-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); showMaterials(); });
         document.getElementById('export-paper')?.addEventListener('change', (e) => { e.target.dataset.chosen = '1'; });
@@ -7781,8 +7784,8 @@ const FloorPlanEditor = (() => {
             if (sel.type === 'furniture') {
                 const item = sel.element;
                 const centerX = item.x + item.width / 2;
+                Object.assign(item, mirroredPiece(item));
                 item.x = axisX + (axisX - centerX) - item.width / 2;
-                item.rotation = (360 - (item.rotation || 0)) % 360;
             } else if (sel.type === 'label') {
                 sel.element.x = axisX + (axisX - sel.element.x);
             }
@@ -9654,6 +9657,50 @@ const FloorPlanEditor = (() => {
     let materials = {};
     const materialsIn = (state) => (state.materials && typeof state.materials === 'object' ? JSON.parse(JSON.stringify(state.materials)) : {});
     let materialsTurn = 0, closeMaterials = null;
+
+    // ── The whole plan flipped or turned (see planTurn.js) ──────────────────
+    let turningPlan = false;
+
+    /** An image's picture, flipped left to right or turned a quarter clockwise. */
+    async function redrawnPicture({ dataUrl, width, height, originalWidth }, how) {
+        const img = await loadPicture(dataUrl), photo = /^data:image\/jpe?g/i.test(dataUrl), flip = how === 'flip';
+        const across = img.naturalWidth || originalWidth || 1000, sharp = Math.min((/^data:image\/svg/i.test(dataUrl) ? Math.max(across, 2400) : across) / width, 4096 / Math.max(width, height));
+        const w = Math.round(width * sharp), h = Math.round(height * sharp);
+        const sheet = Object.assign(document.createElement('canvas'), flip ? { width: w, height: h } : { width: h, height: w }), ctx = sheet.getContext('2d');
+        if (photo) { ctx.fillStyle = 'white'; ctx.fillRect(0, 0, sheet.width, sheet.height); }
+        ctx.setTransform(...(flip ? [-1, 0, 0, 1, w, 0] : [0, 1, -1, 0, h, 0]));
+        ctx.drawImage(img, 0, 0, w, h);
+        return { dataUrl: sheet.toDataURL(photo ? 'image/jpeg' : 'image/png', 0.92), originalWidth: sheet.width, originalHeight: sheet.height };
+    }
+
+    /** Every floor of it, as one step to undo. */
+    async function turnWholePlan(how) {
+        if (turningPlan) return;
+        turningPlan = true;
+        try {
+            resetInteraction();
+            const mine = plan, floorsThen = floors, pictures = new Map();
+            const images = () => floors.flatMap(f => (f.id === floorId ? referenceImages : f.plan.referenceImages || []));
+            for (let next; (next = images().find(i => !pictures.has(i.id)));) {
+                pictures.set(next.id, await redrawnPicture(next, how));
+                if (plan !== mine || floors !== floorsThen) return; // another plan is open by now
+            }
+            resetInteraction();
+            const snapping = referenceImages.filter(i => i.snapData?.enabled).map(i => referenceImages.indexOf(i));
+            const now = saveState(), turned = turnPlan(now, how, (image) => ({ ...pictures.get(image.id), id: newId('ref-image') }));
+            if (turned === now) return; // nothing drawn yet
+            addToHistory();
+            restoreState(turned, floorId);
+            fitToContent();
+            for (const i of snapping) await toggleReferenceImageSnap(referenceImages[i]);
+            if (floors.length > 1) showToast(how === 'flip' ? 'Every floor was flipped.' : 'Every floor was turned.', 'info');
+        } catch (err) {
+            console.error('The plan was not turned:', err);
+            showToast(`The plan couldn’t be ${how === 'flip' ? 'flipped' : 'turned'}. Please try again.`, 'error');
+        } finally {
+            turningPlan = false;
+        }
+    }
 
     // ── What's wrong with the plan (see planCheckPanel.js) ──────────────────
     let check = null, checkTurn = 0;
