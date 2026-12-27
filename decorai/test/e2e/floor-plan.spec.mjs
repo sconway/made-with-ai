@@ -4305,7 +4305,9 @@ test('the materials list covers every floor, follows the ticks and choices, and 
   await expect(page.getByRole('button', { name: 'Download spreadsheet' })).toBeDisabled();
   await page.keyboard.press('Escape');
   await expect(page.locator('#materials-modal')).toHaveCount(0);
-  expect(JSON.stringify(await state(page))).toBe(before);
+  const { materials, ...drawing } = await state(page); // the choices are saved with the plan, which is otherwise as it was
+  expect(materials).toEqual({ waste: 0, coats: 2, prices: {} });
+  expect(JSON.stringify(drawing)).toBe(before);
   expect(seen.errors).toEqual([]);
 });
 
@@ -4332,6 +4334,91 @@ test('on a phone the materials list fits, a room to a block', async ({ browser }
   await page.locator('.materials-rooms tbody tr').nth(2).scrollIntoViewIfNeeded();
   await shot(page, 'materials-phone-rooms');
   for (const label of await page.locator('.materials-rooms label').all()) expect((await label.boundingBox()).height).toBeGreaterThanOrEqual(44);
+  expect(seen.errors).toEqual([]);
+  await context.close();
+});
+
+const priceFor = (page, name) => page.getByRole('textbox', { name });
+const total = (page) => page.locator('.materials-total');
+
+test('prices add up by item and by room, are saved with the plan, and stay through an undo and a reload', async ({ page }) => {
+  page.on('dialog', (d) => d.accept());
+  const seen = await openEditor(page);
+  await load(page, { ...HOUSE, roomFinishes: { 'room-950-850': { floor: 'walnut' } } });
+  await room(page, 60, 5, 70, 15);
+  await openMaterials(page);
+  await expect(total(page)).toContainText('Type prices');
+  await expect(page.locator('.materials-rooms .materials-cost').first()).toBeHidden();
+  const walnut = priceFor(page, 'Price per sq ft of Flooring, Walnut');
+  await walnut.pressSequentially('5.5'); // a key at a time: the field stays put
+  await expect(walnut).toBeFocused();
+  await expect(total(page)).toContainText('Total $1,529.00'); // 278 of them
+  await expect(total(page)).toContainText('5 items have no price yet');
+  await priceFor(page, 'Baseboard').fill('lots');
+  await priceFor(page, 'Baseboard').blur();
+  await expect(priceFor(page, 'Baseboard')).toHaveAttribute('aria-invalid', 'true');
+  await priceFor(page, 'Baseboard').fill('$2');
+  await expect(priceFor(page, 'Baseboard')).not.toHaveAttribute('aria-invalid', 'true');
+  await page.getByLabel('Coats of paint').selectOption('1');
+  await expect(walnut).toHaveValue('5.50');
+  await shot(page, 'prices');
+  const costs = await page.locator('.materials-rooms td.materials-cost').allInnerTexts(), sum = await total(page).locator('strong').innerText();
+  const number = (t) => Number(t.replace(/[^\d.]/g, ''));
+  expect(costs.reduce((all, t) => all + number(t), 0)).toBeCloseTo(number(sum), 2);
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download spreadsheet' }).click();
+  expect(await readFile(await (await download).path(), 'utf8')).toContain('Flooring,Walnut,252,sq ft,278,sq ft,5.5,1529');
+  await page.keyboard.press('Escape');
+
+  // Undoing the room leaves the prices alone
+  await undo(page);
+  expect((await state(page)).materials).toEqual({ waste: 0.1, coats: 1, prices: { 'floor:walnut': { price: 5.5, unit: 'ft' }, baseboard: { price: 2, unit: 'ft' } } });
+  await page.locator('#layout-save-btn').click();
+  await expect.poll(() => seen.saves.length).toBe(1);
+  expect(seen.saves[0].state.materials.prices.baseboard.price).toBe(2);
+  // Changing only a price is a change to save, and is kept if the page closes first
+  await openMaterials(page);
+  await priceFor(page, 'Baseboard').fill('3');
+  await page.waitForTimeout(500);
+  await page.reload();
+  await ready(page);
+  await expect(page.locator('.toast')).toContainText('Your unsaved changes are back');
+  await openMaterials(page);
+  await expect(priceFor(page, 'Baseboard')).toHaveValue('3.00');
+  await expect(page.getByLabel('Coats of paint')).toHaveValue('1');
+  expect(seen.errors).toEqual([]);
+});
+
+test('one plan’s prices never show in another, and a change of units keeps what they mean', async ({ page }) => {
+  await openEditor(page);
+  await load(page, HOME);
+  await openMaterials(page);
+  await priceFor(page, 'Flooring').fill('5');
+  const feet = await total(page).locator('strong').innerText();
+  await page.keyboard.press('Escape');
+  await page.locator('#unit-select').selectOption('m', { force: true });
+  await openMaterials(page);
+  await expect(priceFor(page, 'Flooring')).toHaveValue('53.82');
+  const number = (t) => Number(t.replace(/[^\d.]/g, ''));
+  expect(Math.abs(number(await total(page).locator('strong').innerText()) / number(feet) - 1)).toBeLessThan(0.03); // both round up what to buy
+  await page.keyboard.press('Escape');
+  await load(page, HOUSE);
+  await openMaterials(page);
+  await expect(priceFor(page, 'Flooring')).toHaveValue('');
+});
+
+test('on a phone, prices can be typed and the total stays in sight', async ({ browser }) => {
+  const { context, page, seen } = await phone(browser);
+  await load(page, HOUSE);
+  await openMaterials(page, true);
+  for (const [name, price] of [['Flooring', '5'], ['Wall paint', '42'], ['Baseboard', '1.75']]) await priceFor(page, name).fill(price);
+  expect((await priceFor(page, 'Flooring').boundingBox()).height).toBeGreaterThanOrEqual(44);
+  await expect(total(page)).toBeInViewport();
+  const body = page.locator('#materials-modal .modal-body');
+  expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await body.evaluate((el) => { el.scrollTop = 0; });
+  await page.waitForTimeout(300);
+  await shot(page, 'prices-phone');
   expect(seen.errors).toEqual([]);
   await context.close();
 });

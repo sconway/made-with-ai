@@ -79,11 +79,20 @@ export function roomAmounts(plan, { down = [], up = [] } = {}) {
     return rooms.map(({ key, finish, ...room }) => ({ key, finish, ...Object.fromEntries(['floor', 'walls', 'ceiling', 'baseboard', 'trim'].map((k) => [k, Math.max(0, room[k])])) }));
 }
 
+/** Which line of the list a room's part goes on: floors and walls by their finish. */
+function keyOf(part, finish) {
+    if (part === 'floor') return `floor:${floorOf(finish)?.id || ''}`;
+    if (part !== 'walls') return part;
+    const paint = paintOf(finish);
+    return `walls:${paint?.custom ? paint.color.toLowerCase() : paint?.id || ''}`;
+}
+
 /** Rounded up, but not for what's only a rounding error over. */
 const up = (v) => Math.ceil(v - 1e-6);
 
 /**
- * What to buy for these rooms: [{ item, detail, need, buy, unit }], amounts in the plan's units.
+ * What to buy for these rooms: [{ key, item, detail, need, unit, buy, buyUnit }], amounts in the plan's units.
+ * `key` is what its price is kept under.
  * @param {Array} rooms from roomAmounts
  * @param {{ unit: string, waste: number, coats: number }} options `waste` is the share to add for cuts, 0.1 for 10%
  */
@@ -91,18 +100,22 @@ export function shoppingList(rooms, { unit, waste, coats }) {
     const metric = unit === 'm', area = (v) => (metric ? v * M2 : v), long = (v) => fromFeet(v, unit), sq = metric ? 'sq m' : 'sq ft', ft = metric ? 'm' : 'ft';
     const grouped = (part, nameOf) => {
         const by = new Map();
-        for (const room of rooms) if (room[part] > 0) by.set(nameOf(room.finish), (by.get(nameOf(room.finish)) || 0) + room[part]);
-        return [...by].sort(([a], [b]) => !a - !b || a.localeCompare(b)); // what isn't chosen comes last
+        for (const room of rooms) {
+            if (!(room[part] > 0)) continue;
+            const key = keyOf(part, room.finish);
+            by.set(key, { key, name: nameOf(room.finish), v: (by.get(key)?.v || 0) + room[part] });
+        }
+        return [...by.values()].sort((a, b) => !a.name - !b.name || a.name.localeCompare(b.name)); // what isn't chosen comes last
     };
-    const paint = (item, detail, v) => ({ item, detail, need: area(v), unit: sq, buy: up(area(v) * coats / COVERAGE[metric ? 'm' : 'ft'].area), buyUnit: COVERAGE[metric ? 'm' : 'ft'].per });
-    const cut = (item, detail, need, of) => ({ item, detail, need, unit: of, buy: up(need * (1 + waste)), buyUnit: of });
+    const paint = (key, item, detail, v) => ({ key, item, detail, need: area(v), unit: sq, buy: up(area(v) * coats / COVERAGE[metric ? 'm' : 'ft'].area), buyUnit: COVERAGE[metric ? 'm' : 'ft'].per });
+    const cut = (key, item, detail, need, of) => ({ key, item, detail, need, unit: of, buy: up(need * (1 + waste)), buyUnit: of });
     const total = (part) => rooms.reduce((sum, r) => sum + r[part], 0);
     return [
-        ...grouped('floor', (f) => floorOf(f)?.name || '').map(([name, v]) => cut('Flooring', name || 'Not chosen yet', area(v), sq)),
-        ...grouped('walls', (f) => paintOf(f)?.name || '').map(([name, v]) => paint('Wall paint', name || 'Not chosen yet', v)),
-        ...(total('ceiling') > 0 ? [paint('Ceiling paint', '', total('ceiling'))] : []),
-        ...(total('baseboard') > 0 ? [cut('Baseboard', '', long(total('baseboard')), ft)] : []),
-        ...(total('trim') > 0 ? [cut('Door and window trim', '', long(total('trim')), ft)] : []),
+        ...grouped('floor', (f) => floorOf(f)?.name || '').map(({ key, name, v }) => cut(key, 'Flooring', name || 'Not chosen yet', area(v), sq)),
+        ...grouped('walls', (f) => paintOf(f)?.name || '').map(({ key, name, v }) => paint(key, 'Wall paint', name || 'Not chosen yet', v)),
+        ...(total('ceiling') > 0 ? [paint('ceiling', 'Ceiling paint', '', total('ceiling'))] : []),
+        ...(total('baseboard') > 0 ? [cut('baseboard', 'Baseboard', '', long(total('baseboard')), ft)] : []),
+        ...(total('trim') > 0 ? [cut('trim', 'Door and window trim', '', long(total('trim')), ft)] : []),
     ];
 }
 
@@ -112,20 +125,78 @@ export function roomNumbers(room, unit) {
     return Object.fromEntries(['floor', 'walls', 'ceiling', 'baseboard', 'trim'].map((k) => [k, round(k === 'baseboard' || k === 'trim' ? fromFeet(room[k], unit) : metric ? room[k] * M2 : room[k])]));
 }
 
-/** A spreadsheet's file: what to buy, then each room. `rooms` have a `name` and `floorName`. */
-export function materialsCsv(rooms, { unit, waste, coats }) {
+// ── Prices ──────────────────────────────────────────────────────────────────
+const MOST = 1e6;
+const cents = (v) => Math.round(v * 100) / 100;
+const LITERS = 3.785411784;
+/** How many of the metric unit are in the other, for what this line is sold by. */
+const metricIn = (key) => (/^floor/.test(key) ? M2 : /^(walls|ceiling)/.test(key) ? LITERS : fromFeet(1, 'm'));
+
+/** A typed price, or null if it isn't one: 4.5, $4.50, 4,50, 1,200.50. */
+export function parsePrice(text) {
+    let s = String(text).replace(/[$\s]/g, '');
+    s = /^\d{1,3}(,\d{3})+(\.\d*)?$/.test(s) ? s.replace(/,/g, '') : s.replace(',', '.');
+    return /^(\d+\.?\d*|\.\d+)$/.test(s) && Number(s) <= MOST ? cents(Number(s)) : null;
+}
+
+/** What was saved with a plan, or came in a file, as { waste, coats, prices: { key: { price, unit } } }, with only what makes sense. */
+export function readMaterials(saved) {
+    const from = saved && typeof saved === 'object' ? saved : {}, prices = {};
+    for (const [key, p] of Object.entries(from.prices && typeof from.prices === 'object' ? from.prices : {}).slice(0, 500)) {
+        if (/^(floor:[a-z-]*|walls:[a-z0-9#-]*|ceiling|baseboard|trim)$/.test(key) && Number.isFinite(p?.price) && p.price >= 0 && p.price <= MOST) prices[key] = { price: p.price, unit: p.unit === 'm' ? 'm' : 'ft' };
+    }
+    return { waste: WASTES.includes(from.waste) ? from.waste : 0.1, coats: COATS.includes(from.coats) ? from.coats : 2, prices };
+}
+export const WASTES = [0, 0.05, 0.1, 0.15, 0.2], COATS = [1, 2, 3];
+
+/** The price of one of what `key` is sold by, in the plan's units now, or null. It's kept in the units it was typed in. */
+export function priceOf(prices, key, unit) {
+    const p = prices[key];
+    if (!p) return null;
+    if (p.unit === unit) return p.price;
+    return cents(unit === 'm' ? p.price / metricIn(key) : p.price * metricIn(key));
+}
+
+/** The shopping list with `price` and `cost` for each line (null without one), and what they come to. */
+export function costed(lines, prices, unit) {
+    const all = lines.map((l) => { const price = priceOf(prices, l.key, unit); return { ...l, price, cost: price === null ? null : cents(price * l.buy) }; });
+    return { lines: all, total: cents(all.reduce((sum, l) => sum + (l.cost || 0), 0)), missing: all.filter((l) => l.cost === null).length };
+}
+
+/** Each room's share of what the lines cost, by how much of each it takes. To the cent, the shares add up to the total. */
+export function roomCosts(rooms, lines) {
+    const costs = rooms.map(() => 0);
+    for (const line of lines) {
+        if (!line.cost) continue;
+        const parts = rooms.map((r) => ['floor', 'walls', 'ceiling', 'baseboard', 'trim'].reduce((sum, part) => sum + (keyOf(part, r.finish) === line.key ? r[part] : 0), 0));
+        const whole = parts.reduce((sum, v) => sum + v, 0);
+        let so = 0, given = 0;
+        parts.forEach((v, i) => {
+            so += v;
+            const upTo = Math.round(line.cost * 100 * so / whole);
+            costs[i] += upTo - given;
+            given = upTo;
+        });
+    }
+    return costs.map((c) => c / 100);
+}
+
+/** A spreadsheet's file: what to buy, then each room. `rooms` have a `name` and `floorName`. Prices are in it once there are any. */
+export function materialsCsv(rooms, { unit, waste, coats, prices = {} }) {
     // Quoted where it has to be, and never read as a formula
     const cell = (v) => {
         const s = typeof v === 'number' ? String(v) : String(v ?? '').replace(/^(?=[=+\-@\t\r])/, "'");
         return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const sq = unit === 'm' ? 'sq m' : 'sq ft', ft = unit === 'm' ? 'm' : 'ft';
+    const { lines, total, missing } = costed(shoppingList(rooms, { unit, waste, coats }), prices, unit), priced = missing < lines.length, shares = roomCosts(rooms, lines);
     const rows = [
-        ['Item', 'Finish', 'Measured', 'Unit', 'To buy', 'Unit'],
-        ...shoppingList(rooms, { unit, waste, coats }).map((l) => [l.item, l.detail, Math.round(l.need * 10) / 10, l.unit, l.buy, l.buyUnit]),
+        ['Item', 'Finish', 'Measured', 'Unit', 'To buy', 'Unit', ...(priced ? ['Price each ($)', 'Cost ($)'] : [])],
+        ...lines.map((l) => [l.item, l.detail, Math.round(l.need * 10) / 10, l.unit, l.buy, l.buyUnit, ...(priced ? [l.price, l.cost] : [])]),
+        ...(priced ? [['Total', missing ? `${missing} without a price` : '', '', '', '', '', '', total]] : []),
         [],
-        ['Floor', 'Room', `Flooring (${sq})`, `Walls (${sq})`, `Ceiling (${sq})`, `Baseboard (${ft})`, `Trim (${ft})`, 'Floor finish', 'Wall color'],
-        ...rooms.map((r) => { const n = roomNumbers(r, unit); return [r.floorName, r.name, n.floor, n.walls, n.ceiling, n.baseboard, n.trim, floorOf(r.finish)?.name, paintOf(r.finish)?.name]; }),
+        ['Floor', 'Room', `Flooring (${sq})`, `Walls (${sq})`, `Ceiling (${sq})`, `Baseboard (${ft})`, `Trim (${ft})`, 'Floor finish', 'Wall color', ...(priced ? ['Cost ($)'] : [])],
+        ...rooms.map((r, i) => { const n = roomNumbers(r, unit); return [r.floorName, r.name, n.floor, n.walls, n.ceiling, n.baseboard, n.trim, floorOf(r.finish)?.name, paintOf(r.finish)?.name, ...(priced ? [shares[i]] : [])]; }),
         [],
         [`Flooring, baseboard and trim include ${Math.round(waste * 100)}% extra. Paint is for ${coats} coat${coats === 1 ? '' : 's'} at ${COVERAGE[unit === 'm' ? 'm' : 'ft'].text}. Measured to the middle of the walls.`],
     ];

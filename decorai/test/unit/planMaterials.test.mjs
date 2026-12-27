@@ -1,7 +1,7 @@
 // How much flooring, paint and trim a plan needs, checked against sums done by hand.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { materialsCsv, roomAmounts, shoppingList } from '../../src/planMaterials.js';
+import { costed, materialsCsv, parsePrice, priceOf, readMaterials, roomAmounts, roomCosts, shoppingList } from '../../src/planMaterials.js';
 
 const FT = 1;
 /** Walls around a rectangle, in feet, with openings by side (top, right, bottom, left). */
@@ -73,4 +73,52 @@ test('the spreadsheet keeps names with commas whole, and never as a formula', ()
   const csv = materialsCsv([amounts({ floor: 100, name: '=HYPERLINK("x"), Den' })], { unit: 'ft', waste: 0.1, coats: 2 });
   assert.match(csv, /\r\n1st floor,"'=HYPERLINK\(""x""\), Den",100,/);
   assert.match(csv, /Flooring,Not chosen yet,100,sq ft,110,sq ft/);
+});
+
+// ── Prices ──────────────────────────────────────────────────────────────────
+const TWO = [amounts({ floor: 100, walls: 300, baseboard: 30, finish: { floor: 'walnut', wall: '#AABBCC' } }), amounts({ floor: 50, walls: 100, baseboard: 20, finish: { floor: 'walnut', wall: 'sage' } })];
+const FEET = { unit: 'ft', waste: 0.1, coats: 2 };
+
+test('a price times what to buy, for the lines that have one', () => {
+  const { lines, total, missing } = costed(shoppingList(TWO, FEET), { 'floor:walnut': { price: 5.25, unit: 'ft' }, 'walls:#aabbcc': { price: 40, unit: 'ft' }, baseboard: { price: 0, unit: 'ft' }, 'floor:oak': { price: 9, unit: 'ft' } }, 'ft');
+  assert.deepEqual(lines.map((l) => [l.key, l.buy, l.cost]), [['floor:walnut', 165, 866.25], ['walls:#aabbcc', 2, 80], ['walls:sage', 1, null], ['baseboard', 55, 0]]);
+  assert.deepEqual([total, missing], [946.25, 1]);
+});
+
+test('rooms share the cost by what they take, and to the cent it adds up', () => {
+  const three = [1, 1, 1].map(() => amounts({ floor: 10, finish: { floor: 'oak' } }));
+  const { lines, total } = costed(shoppingList(three, { ...FEET, waste: 0 }), { 'floor:oak': { price: 3.3333, unit: 'ft' } }, 'ft');
+  const shares = roomCosts(three, lines);
+  assert.equal(total, 100);
+  assert.equal(shares.reduce((sum, v) => sum + Math.round(v * 100), 0), 10000);
+  assert.ok(shares.every((v) => Math.abs(v - 33.33) < 0.02));
+  const own = costed(shoppingList(TWO, FEET), { 'walls:sage': { price: 40, unit: 'ft' } }, 'ft');
+  assert.deepEqual(roomCosts(TWO, own.lines), [0, 40]); // only the room with that color
+});
+
+test('a price typed in feet still means the same in meters, and is as typed on the way back', () => {
+  const prices = { 'floor:oak': { price: 5, unit: 'ft' }, 'walls:sage': { price: 40, unit: 'ft' }, trim: { price: 2, unit: 'ft' }, ceiling: { price: 10, unit: 'm' } };
+  assert.deepEqual(['floor:oak', 'walls:sage', 'trim'].map((k) => priceOf(prices, k, 'm')), [53.82, 10.57, 6.56]);
+  assert.equal(priceOf(prices, 'floor:oak', 'ft'), 5);
+  assert.equal(priceOf(prices, 'ceiling', 'ft'), 37.85);
+  assert.equal(priceOf(prices, 'baseboard', 'ft'), null);
+});
+
+test('prices are read as people type them, and nothing else is one', () => {
+  for (const [text, price] of [['4.5', 4.5], ['$4.50', 4.5], ['4,50', 4.5], ['1,200.50', 1200.5], ['1,200', 1200], ['.99', 0.99], ['0', 0], [' 12 ', 12]]) assert.equal(parsePrice(text), price, text);
+  for (const text of ['', 'abc', '-5', '1e5', '1.2.3', '.', '99999999']) assert.equal(parsePrice(text), null, text);
+});
+
+test('prices from a file are only used where they make sense', () => {
+  assert.deepEqual(readMaterials(undefined), { waste: 0.1, coats: 2, prices: {} });
+  assert.deepEqual(readMaterials({ waste: 9, coats: '3', prices: { trim: { price: 2, unit: 'm' }, 'floor:<b>': { price: 1 }, ceiling: { price: -1 }, baseboard: 'x', other: { price: 1 } } }), { waste: 0.1, coats: 2, prices: { trim: { price: 2, unit: 'm' } } });
+  assert.deepEqual(readMaterials({ waste: 0, coats: 3, prices: null }), { waste: 0, coats: 3, prices: {} });
+});
+
+test('the spreadsheet has prices, costs and a total once there are any', () => {
+  assert.doesNotMatch(materialsCsv(TWO, FEET), /\$/);
+  const csv = materialsCsv(TWO, { ...FEET, prices: { 'floor:walnut': { price: 5, unit: 'ft' } } });
+  assert.match(csv, /Flooring,Walnut,150,sq ft,165,sq ft,5,825\r\n/);
+  assert.match(csv, /Total,3 without a price,,,,,,825\r\n/);
+  assert.match(csv, /1st floor,Den,100,.*,550\r\n/);
 });

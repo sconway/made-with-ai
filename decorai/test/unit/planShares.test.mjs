@@ -59,7 +59,7 @@ function make({ limit = 5, subscriber = true, ...options } = {}) {
 
 test('a visitor gets the plan and nothing private: no photos, imported markup or fields nobody listed', () => {
   const state = {
-    ...SQUARE, zoom: 2, email: 'me@example.com', svgImports: '<svg onload="x()">', referenceImages: [{ href: 'data:image/png;base64,SECRET' }],
+    ...SQUARE, zoom: 2, materials: { prices: { 'floor:oak': { price: 'SECRET', unit: 'ft' } } }, email: 'me@example.com', svgImports: '<svg onload="x()">', referenceImages: [{ href: 'data:image/png;base64,SECRET' }],
     importedElements: [{ html: '<script>SECRET</script>' }],
     floors: [{ id: 'floor-1', name: '1st floor' }, { id: 'floor-2', name: 'Up', secret: 'SECRET', plan: { ...SQUARE, referenceImages: ['SECRET'] } }],
     furniture: [...SQUARE.furniture, { typeId: '../../etc', x: 0, y: 0, width: 1, height: 1 }, { typeId: 'bed" onload="', x: 0, y: 0, width: 1, height: 1 }],

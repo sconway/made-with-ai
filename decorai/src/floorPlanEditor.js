@@ -8351,6 +8351,7 @@ const FloorPlanEditor = (() => {
                     addToHistory(); // the whole file is one undo step
                     if (data.state.unit) setUnit(data.state.unit);
                     restoreState(data.state);
+                    materials = materialsIn(data.state);
                     plan = { ...UNSAVED };
                     showLayoutFileMessage('Layout loaded from file.');
                 } else {
@@ -8371,7 +8372,7 @@ const FloorPlanEditor = (() => {
     // History (Undo/Redo) - State-based snapshots
     /** The whole plan. With one floor it's that floor and the settings, as it was before there were more. */
     function saveState() {
-        const settings = { unit, wallThickness };
+        const settings = { unit, wallThickness, ...(Object.keys(materials).length ? { materials: JSON.parse(JSON.stringify(materials)) } : {}) };
         if (floors.length < 2) return { ...floorState(), ...settings };
         const planOf = (f) => (f.id === floorId ? floorState() : f.plan);
         return {
@@ -8421,7 +8422,7 @@ const FloorPlanEditor = (() => {
         if (!isPlan(state)) return;
         if (state.wallThickness > 0) wallThickness = state.wallThickness;
         showSettings();
-        const { floors: saved, unit: _unit, wallThickness: _thickness, ...main } = state;
+        const { floors: saved, unit: _unit, wallThickness: _thickness, materials: _materials, ...main } = state;
         const mine = (Array.isArray(saved) && saved.find(f => f?.id && !f.plan)) || ONE_FLOOR;
         const all = Array.isArray(saved) ? saved.filter(f => f === mine || (f?.id && isPlan(f.plan))) : [];
         if (!all.includes(mine)) all.unshift(mine);
@@ -8502,12 +8503,15 @@ const FloorPlanEditor = (() => {
     
     /** Which saved plan each undo step was, so undoing a Clear or an import goes back to saving over it. */
     const planOf = new WeakMap();
+    /** And whose prices it had. */
+    const materialsOf = new WeakMap();
     /** The floor each step changed, so undoing it shows where. */
     const changedOn = new WeakMap();
 
     function snapshot() {
         const state = saveState();
         planOf.set(state, plan);
+        materialsOf.set(state, materials);
         changedOn.set(state, floorId);
         return state;
     }
@@ -8515,6 +8519,7 @@ const FloorPlanEditor = (() => {
     function backTo(state) {
         restoreState(state, changedOn.get(state));
         plan = planOf.get(state) || plan;
+        materials = materialsOf.get(state) || materials;
     }
 
     function stepBack(from, to) {
@@ -8611,6 +8616,7 @@ const FloorPlanEditor = (() => {
         // Plans saved before they carried their settings: usual walls, and the unit in use
         if (state.unit) setUnit(state.unit);
         restoreState({ wallThickness: DEFAULT_WALL_THICKNESS, ...state });
+        materials = materialsIn(state);
         plan = { ...UNSAVED, ...saved };
         undoStack = [];
         redoStack = [];
@@ -9631,12 +9637,19 @@ const FloorPlanEditor = (() => {
         const turn = ++materialsTurn;
         try {
             const { openMaterials } = await import('./planMaterialsDialog.js');
-            if (turn === materialsTurn) closeMaterials = openMaterials(all, { unit, save: downloadBlob });
+            if (turn === materialsTurn) closeMaterials = openMaterials(all, { unit, saved: materials, keep: (now) => { Object.assign(materials, JSON.parse(JSON.stringify(now))); markChanged(); }, save: downloadBlob });
         } catch (err) {
             console.error('The materials list did not open:', err);
             showExportMessage('The materials list didn’t open. Please try again.');
         }
     }
+    /**
+     * The materials list's prices, extra and coats, as readMaterials has them, or
+     * {}. They go with the plan, not with its drawing: undoing leaves them be,
+     * unless it brings back another plan.
+     */
+    let materials = {};
+    const materialsIn = (state) => (state.materials && typeof state.materials === 'object' ? JSON.parse(JSON.stringify(state.materials)) : {});
     let materialsTurn = 0, closeMaterials = null;
 
     /** Every floor to scale, a page each (see planPdf.js). */
