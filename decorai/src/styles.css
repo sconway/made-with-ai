@@ -6060,7 +6060,7 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 
 .property-row .door-swing-btn[hidden] { display: none; }
 .property-row select { flex: 1; min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid var(--color-border-subtle); border-radius: 4px; font: inherit; font-size: 0.875rem; }
-@media (pointer: coarse) { .property-row select { min-height: 44px; font-size: 1rem; } }
+@media (pointer: coarse) { .property-row :is(select, input[type="number"], input[type="text"]) { min-height: 44px; font-size: 1rem; } .property-row .door-swing-btn { min-height: 44px; } }
 .property-row.door-swing-actions .door-swing-btn {
   width: 100%;
   justify-content: center;

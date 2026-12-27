@@ -559,6 +559,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('prop-width')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('prop-height')?.addEventListener('change', updateSelectedProperties);
         for (const id of ['prop-tall', 'prop-sill']) document.getElementById(id).addEventListener('change', updateSelectedProperties);
+        document.getElementById('same-heights-btn').addEventListener('click', useHeightsForAll);
         document.getElementById('prop-rotation')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('delete-selected-btn')?.addEventListener('click', deleteSelected);
         initRoomPanel();
@@ -7759,7 +7760,7 @@ const FloorPlanEditor = (() => {
         if (!panel) return;
         panel.classList.remove('hidden');
         document.getElementById('property-item-name').textContent = name;
-        for (const row of ['length', 'width', 'height', 'tall', 'sill', 'rotation', 'rotate-buttons', 'door-kind', 'door-swing']) {
+        for (const row of ['length', 'width', 'height', 'tall', 'sill', 'same-heights', 'rotation', 'rotate-buttons', 'door-kind', 'door-swing']) {
             document.getElementById(`property-row-${row}`).style.display = rows.includes(row) ? '' : 'none';
         }
         for (const row of ['width', 'height']) {
@@ -7803,6 +7804,34 @@ const FloorPlanEditor = (() => {
             field.value = opening[key] == null ? '' : shown;
             field.placeholder = shown;
         }
+        if (othersUnlike(opening).length) {
+            document.getElementById('property-row-same-heights').style.display = '';
+            document.getElementById('same-heights-btn').textContent = `Use ${type === 'window' ? 'heights' : 'height'} for all ${sortOf(opening)}s`;
+        }
+    }
+
+    /** What a door or window is counted with when heights are copied. */
+    const sortOf = (o) => (o.type === 'garage' ? 'garage door' : o.type === 'door' && doorKind(o) === 'open' ? 'opening' : o.type);
+
+    /** The others of its sort on this floor whose heights aren't set as this one's are. */
+    const othersUnlike = (opening) => [...walls.flatMap(w => w.openings), ...freeformOpenings]
+        .filter(o => o !== opening && sortOf(o) === sortOf(opening) && ['height', 'sill'].some(key => o[key] !== opening[key]));
+
+    /** Give the rest of the floor's doors or windows the selected one's heights, in one step. */
+    function useHeightsForAll() {
+        const opening = selectedElement?.type === 'opening' && selectedElement.element.opening, others = opening ? othersUnlike(opening) : [];
+        if (!others.length) return;
+        addToHistory();
+        for (const o of others) {
+            for (const key of ['height', 'sill']) {
+                if (opening[key] === undefined) delete o[key];
+                else o[key] = opening[key];
+            }
+        }
+        redrawAll();
+        reapplySelectionHighlights();
+        const { height, sill } = openingHeights(inFeet(opening));
+        showToast(`${others.length} other ${sortOf(opening)}${others.length === 1 ? ' is' : 's are'} now ${formatLength(height, unit)} tall${opening.type === 'window' ? ` and ${formatLength(sill, unit)} off the floor` : ''}.`, 'success');
     }
 
     /** A door's or window's type and the heights set for it, in feet. */

@@ -1175,6 +1175,78 @@ test('a door’s and a window’s height can be set, seen in 3D, undone and save
   expect(seen.errors).toEqual([]);
 });
 
+test('one height is copied to the rest of its sort on the floor, in one step', async ({ page }) => {
+  const seen = await openEditor(page);
+  const window = (id, position, more) => ({ id, type: 'window', position, width: 100, ...more }), door = (id, position, more) => ({ id, type: 'door', position, width: 150, ...more });
+  await load(page, {
+    corners: [[500, 500], [1500, 500], [1500, 1000], [500, 1000]].map(([x, y], i) => ({ id: `c${i}`, x, y })),
+    walls: [
+      { id: 'w0', startId: 'c0', endId: 'c1', openings: [window('a', 0.2), window('b', 0.5, { height: 100, sill: 200 }), window('c', 0.8, { sill: 0 })] },
+      { id: 'w1', startId: 'c1', endId: 'c2', openings: [door('d', 0.5)] },
+      { id: 'w2', startId: 'c2', endId: 'c3', openings: [door('e', 0.2), door('f', 0.5, { kind: 'sliding' }), door('g', 0.8, { kind: 'open' })] },
+      { id: 'w3', startId: 'c3', endId: 'c0' },
+    ],
+    freeformOpenings: [{ id: 'h', type: 'window', start: { x: 700, y: 750 }, end: { x: 800, y: 750 } }],
+  });
+  await tool(page, 'select');
+  const button = page.locator('#same-heights-btn'), tall = page.locator('#prop-tall'), sill = page.locator('#prop-sill');
+  const heights = async () => { const plan = await state(page); return Object.fromEntries([...plan.walls.flatMap((w) => w.openings || []), ...plan.freeformOpenings].map((o) => [o.id, [o.height ?? null, o.sill ?? null]])); };
+  const before = await heights();
+  await page.mouse.click(...await at(page, 14, 10));
+  await expect(button).toHaveText('Use heights for all windows');
+  await tall.fill('5');
+  await sill.fill('2');
+  await button.click(); // straight from typing
+  await expect(page.locator('.toast')).toContainText("3 other windows are now 5' tall and 2' off the floor.");
+  const none = [null, null], set = [250, 100];
+  expect(await heights()).toEqual({ ...before, a: set, b: set, c: set, h: set });
+  await expect(button).toBeHidden(); // they're all alike
+  await expect(tall).toHaveValue("5'");
+  await shot(page, 'same-heights');
+  await undo(page);
+  expect(await heights()).toEqual({ ...before, a: set });
+  // Doors of any kind, but not openings with no door
+  await page.mouse.click(...await at(page, 30, 15));
+  await expect(button).toBeHidden();
+  await tall.fill('8');
+  await tall.press('Enter');
+  await expect(button).toHaveText('Use height for all doors');
+  await button.click();
+  await expect(page.locator('.toast')).toContainText("2 other doors are now 8' tall.");
+  expect(await heights()).toMatchObject({ d: [400, null], e: [400, null], f: [400, null], g: none, a: set });
+  // The usual height is copied as well
+  await tall.fill('');
+  await tall.press('Enter');
+  await button.click();
+  expect(await heights()).toMatchObject({ d: none, e: none, f: none });
+  // The only one of its sort has none to copy to
+  await page.mouse.click(...await at(page, 14, 20));
+  await tall.fill('7');
+  await tall.press('Enter');
+  await expect(button).toBeHidden();
+  expect(seen.errors).toEqual([]);
+});
+
+test('on a phone, a window’s heights are in the sheet, finger-sized', async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  await openEditor(page);
+  await page.setViewportSize({ width: 375, height: 740 });
+  await page.reload();
+  await ready(page);
+  await load(page, { corners: [{ id: 'a', x: 500, y: 500 }, { id: 'b', x: 1500, y: 500 }], walls: [{ id: 'w', startId: 'a', endId: 'b', openings: [0.25, 0.75].map((position, i) => ({ id: `o${i}`, type: 'window', position, width: 200, ...(i ? {} : { height: 300 }) })) }] });
+  await page.locator('#zoom-fit-btn').tap();
+  await page.touchscreen.tap(...await at(page, 15, 10));
+  if (!await page.locator('#same-heights-btn').isVisible()) await page.locator('#furniture-sheet-toggle').tap();
+  await page.locator('#same-heights-btn').scrollIntoViewIfNeeded();
+  await page.waitForTimeout(400);
+  await shot(page, 'same-heights-phone');
+  for (const id of ['#prop-tall', '#prop-sill', '#same-heights-btn']) expect((await page.locator(id).boundingBox()).height, id).toBeGreaterThanOrEqual(44);
+  await page.locator('#same-heights-btn').tap();
+  expect((await openingsOf(page)).map((o) => o.height)).toEqual([300, 300]);
+  await context.close();
+});
+
 test('the Door tool places the type picked for it, shown before the click, and keeps it', async ({ page }) => {
   const seen = await openEditor(page);
   await room(page, 5, 5, 25, 25);
