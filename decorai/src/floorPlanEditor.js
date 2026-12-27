@@ -4,7 +4,7 @@ import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
     carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, fromFeet, gridStepFeet, interiorPoint,
-    joinWalls, mergeDuplicateWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, splitWall, toFeet, wallPoints,
+    furnitureFootprint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, splitWall, toFeet, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { clearPlanDraft, loadPlanDraft, savePlanDraft } from './planDraft.js';
@@ -220,30 +220,65 @@ const FloorPlanEditor = (() => {
         { id: 'floor-plant', name: 'Floor Plant', category: 'living', width: 1.5, height: 1.5, color: '#2E7D32' },
         { id: 'tv-stand', name: 'TV Stand', category: 'living', width: 5, height: 1.5, color: '#4A4A4A' },
         { id: 'bookshelf', name: 'Bookshelf', category: 'living', width: 4, height: 1, color: '#8B4513' },
+        { id: 'loveseat', name: 'Loveseat', category: 'living', width: 5, height: 3, color: '#8B7355' },
+        { id: 'sectional', name: 'Sectional Sofa', category: 'living', width: 9, height: 7, color: '#8B7355' },
+        { id: 'recliner', name: 'Recliner', category: 'living', width: 3, height: 3.2, color: '#A0896B' },
+        { id: 'ottoman', name: 'Ottoman', category: 'living', width: 2, height: 2, color: '#A0896B' },
+        { id: 'side-table', name: 'Side Table', category: 'living', width: 1.5, height: 1.5, color: '#A0522D' },
+        { id: 'console-table', name: 'Console Table', category: 'living', width: 4, height: 1.2, color: '#A0522D' },
+        { id: 'area-rug', name: 'Area Rug', category: 'living', width: 8, height: 5, color: '#C7B299' },
+        { id: 'round-rug', name: 'Round Rug', category: 'living', width: 6, height: 6, color: '#C7B299' },
+        { id: 'fireplace', name: 'Fireplace', category: 'living', width: 5, height: 1.5, color: '#9C5F4A' },
+        { id: 'piano', name: 'Piano', category: 'living', width: 5, height: 2.2, color: '#333' },
+        { id: 'pool-table', name: 'Pool Table', category: 'living', width: 8, height: 4.5, color: '#3F7A5A' },
         { id: 'queen-bed', name: 'Queen Bed', category: 'bedroom', width: 5, height: 6.5, color: '#D4C4B7' },
         { id: 'king-bed', name: 'King Bed', category: 'bedroom', width: 6.5, height: 6.5, color: '#D4C4B7' },
         { id: 'twin-bed', name: 'Twin Bed', category: 'bedroom', width: 3.5, height: 6.5, color: '#D4C4B7' },
         { id: 'nightstand', name: 'Nightstand', category: 'bedroom', width: 2, height: 2, color: '#A0522D' },
         { id: 'dresser', name: 'Dresser', category: 'bedroom', width: 5, height: 2, color: '#8B4513' },
         { id: 'wardrobe', name: 'Wardrobe', category: 'bedroom', width: 4, height: 2, color: '#5D4037' },
+        { id: 'full-bed', name: 'Full Bed', category: 'bedroom', width: 4.5, height: 6.5, color: '#D4C4B7' },
+        { id: 'bunk-bed', name: 'Bunk Bed', category: 'bedroom', width: 3.5, height: 6.5, color: '#D4C4B7' },
+        { id: 'crib', name: 'Crib', category: 'bedroom', width: 2.5, height: 4.5, color: '#FAFAFA' },
+        { id: 'vanity', name: 'Vanity Table', category: 'bedroom', width: 3.5, height: 1.5, color: '#E0D6C8' },
+        { id: 'bench', name: 'Bench', category: 'bedroom', width: 4, height: 1.5, color: '#A0896B' },
+        { id: 'floor-mirror', name: 'Floor Mirror', category: 'bedroom', width: 2, height: 0.6, color: '#C0C0C0' },
         { id: 'dining-table', name: 'Dining Table', category: 'dining', width: 6, height: 3.5, color: '#A0522D' },
         { id: 'dining-chair', name: 'Dining Chair', category: 'dining', width: 1.5, height: 1.5, color: '#CD853F' },
         { id: 'buffet', name: 'Buffet', category: 'dining', width: 5, height: 1.5, color: '#8B4513' },
+        { id: 'round-table', name: 'Round Table', category: 'dining', width: 4, height: 4, color: '#A0522D' },
+        { id: 'dining-set', name: 'Dining Table with 6 Chairs', category: 'dining', width: 7.5, height: 6.5, color: '#A0522D' },
+        { id: 'bar-stool', name: 'Bar Stool', category: 'dining', width: 1.3, height: 1.3, color: '#CD853F' },
+        { id: 'china-cabinet', name: 'China Cabinet', category: 'dining', width: 4, height: 1.5, color: '#8B4513' },
         { id: 'fridge', name: 'Refrigerator', category: 'kitchen', width: 3, height: 3, color: '#E0E0E0' },
         { id: 'stove', name: 'Stove', category: 'kitchen', width: 2.5, height: 2.5, color: '#333' },
         { id: 'sink-kitchen', name: 'Kitchen Sink', category: 'kitchen', width: 3, height: 2, color: '#E0E0E0' },
         { id: 'dishwasher', name: 'Dishwasher', category: 'kitchen', width: 2, height: 2, color: '#E0E0E0' },
         { id: 'counter', name: 'Counter', category: 'kitchen', width: 4, height: 2, color: '#9E9E9E' },
+        { id: 'kitchen-island', name: 'Kitchen Island', category: 'kitchen', width: 6, height: 3, color: '#9E9E9E' },
+        { id: 'wall-oven', name: 'Wall Oven', category: 'kitchen', width: 2.5, height: 2, color: '#333' },
+        { id: 'pantry', name: 'Pantry Cabinet', category: 'kitchen', width: 3, height: 2, color: '#E0E0E0' },
+        { id: 'washer', name: 'Washing Machine', category: 'kitchen', width: 2.2, height: 2.5, color: '#E0E0E0' },
+        { id: 'dryer', name: 'Dryer', category: 'kitchen', width: 2.2, height: 2.5, color: '#E0E0E0' },
         { id: 'toilet', name: 'Toilet', category: 'bathroom', width: 1.5, height: 2.5, color: '#FAFAFA' },
         { id: 'bathtub', name: 'Bathtub', category: 'bathroom', width: 2.5, height: 5, color: '#FAFAFA' },
         { id: 'shower', name: 'Shower', category: 'bathroom', width: 3, height: 3, color: '#E3F2FD' },
         { id: 'sink-bath', name: 'Bathroom Sink', category: 'bathroom', width: 2, height: 1.5, color: '#FAFAFA' },
         { id: 'towel-holder', name: 'Towel Holder', category: 'bathroom', width: 1.5, height: 0.5, color: '#C0C0C0' },
         { id: 'floor-mat', name: 'Floor Mat', category: 'bathroom', width: 2, height: 3, color: '#8B7355' },
+        { id: 'double-vanity', name: 'Double Vanity Sink', category: 'bathroom', width: 5, height: 1.8, color: '#FAFAFA' },
+        { id: 'freestanding-tub', name: 'Freestanding Tub', category: 'bathroom', width: 2.7, height: 5.5, color: '#FAFAFA' },
+        { id: 'walk-in-shower', name: 'Walk-in Shower', category: 'bathroom', width: 5, height: 3, color: '#E3F2FD' },
+        { id: 'bidet', name: 'Bidet', category: 'bathroom', width: 1.3, height: 2, color: '#FAFAFA' },
         { id: 'light-fixture', name: 'Light Fixture', category: 'lighting', width: 1, height: 1, color: '#F5F5DC' },
+        { id: 'floor-lamp', name: 'Floor Lamp', category: 'lighting', width: 1.3, height: 1.3, color: '#F5F5DC' },
+        { id: 'chandelier', name: 'Chandelier', category: 'lighting', width: 2.5, height: 2.5, color: '#B8954F' },
+        { id: 'ceiling-fan', name: 'Ceiling Fan', category: 'lighting', width: 4, height: 4, color: '#A0522D' },
         { id: 'desk', name: 'Desk', category: 'office', width: 5, height: 2.5, color: '#8D6E63' },
         { id: 'office-chair', name: 'Office Chair', category: 'office', width: 2, height: 2, color: '#333' },
         { id: 'filing-cabinet', name: 'Filing Cabinet', category: 'office', width: 1.5, height: 2, color: '#757575' },
+        { id: 'corner-desk', name: 'Corner Desk', category: 'office', width: 5, height: 5, color: '#8D6E63' },
+        { id: 'conference-table', name: 'Conference Table', category: 'office', width: 8, height: 4, color: '#8D6E63' },
     ];
     
     const furnitureSvgCache = {};
@@ -5364,7 +5399,9 @@ const FloorPlanEditor = (() => {
         group.setAttribute('transform', `translate(${item.x}, ${item.y}) rotate(${item.rotation}, ${item.width / 2}, ${item.height / 2})`);
         const bodyEls = buildFurnitureBody(item);
         bodyEls.forEach(el => group.appendChild(el));
-        furnitureLayer.appendChild(group);
+        // A rug goes under everything else, or nothing standing on it could be clicked
+        if (isRug(item.typeId)) furnitureLayer.prepend(group);
+        else furnitureLayer.appendChild(group);
     }
     
     function moveFurniture(item, x, y) {
@@ -8603,6 +8640,24 @@ const FloorPlanEditor = (() => {
         return min;
     }
 
+    /** The furniture feng shui looks at: not large rugs or ceiling lights, which block nothing. */
+    const standingFurniture = () => furniture.filter(f => !isOutOfTheWay(f.typeId));
+
+    /** A piece as the rectangles it covers: itself, or the two arms of an L. */
+    function solidParts(f) {
+        const parts = furnitureFootprint(f.typeId, f.width, f.height, scale);
+        if (parts.length === 1) return [f];
+        const c = furnitureCenter(f), turn = (f.rotation || 0) * Math.PI / 180;
+        return parts.map(({ x, y, width, height }) => ({
+            x: c.x + x * Math.cos(turn) - y * Math.sin(turn) - width / 2,
+            y: c.y + x * Math.sin(turn) + y * Math.cos(turn) - height / 2,
+            width, height, rotation: f.rotation
+        }));
+    }
+
+    const piecesOverlap = (a, b) => solidParts(a).some(p => solidParts(b).some(q => rectsOverlap(p, q)));
+    const pieceGap = (a, b) => Math.min(...solidParts(a).flatMap(p => solidParts(b).map(q => edgeGap(p, q))));
+
     function edgeGap(a, b) {
         const aa = getRotatedAABB(a), ab = getRotatedAABB(b);
         const gapX = Math.max(aa.minX - ab.maxX, ab.minX - aa.maxX);
@@ -8801,6 +8856,7 @@ const FloorPlanEditor = (() => {
     }
 
     function analyzeFengShui() {
+        const furniture = standingFurniture();
         const bounds = getRoomBounds();
         if (!bounds) return { overallScore: 5, summary: 'Unable to determine room bounds.', suggestions: [] };
 
@@ -8826,7 +8882,7 @@ const FloorPlanEditor = (() => {
                 const a = furniture[i], b = furniture[j];
                 const aSnapped = isFurnitureSnappedToWall(a), bSnapped = isFurnitureSnappedToWall(b);
                 if (aSnapped && bSnapped) continue;
-                if (rectsOverlap(a, b)) {
+                if (piecesOverlap(a, b)) {
                     const smaller = (a.width * a.height <= b.width * b.height) ? a : b;
                     const larger = smaller === a ? b : a;
                     addIssue(smaller, 3, 'Overlapping furniture',
@@ -8867,7 +8923,8 @@ const FloorPlanEditor = (() => {
         }
 
         // ---------- RULE: Large furniture not anchored to wall ----------
-        const anchorTypes = new Set(['queen-bed', 'king-bed', 'twin-bed', 'sofa', 'desk', 'dresser', 'wardrobe', 'bookshelf', 'tv-stand', 'buffet', 'dining-table']);
+        const anchorTypes = new Set(['queen-bed', 'king-bed', 'twin-bed', 'sofa', 'desk', 'dresser', 'wardrobe', 'bookshelf', 'tv-stand', 'buffet', 'dining-table',
+            'full-bed', 'bunk-bed', 'loveseat', 'sectional', 'corner-desk', 'china-cabinet', 'piano']);
         for (const f of furniture) {
             if (!anchorTypes.has(f.typeId)) continue;
             const edgeDist = minEdgeToWallDistance(f);
@@ -8878,7 +8935,7 @@ const FloorPlanEditor = (() => {
         }
 
         // ---------- RULE: Bed in "coffin position" (directly in line with door) ----------
-        const bedTypes = new Set(['queen-bed', 'king-bed', 'twin-bed']);
+        const bedTypes = new Set(['queen-bed', 'king-bed', 'twin-bed', 'full-bed', 'bunk-bed']);
         for (const f of furniture) {
             if (!bedTypes.has(f.typeId)) continue;
             for (const door of doors) {
@@ -8909,8 +8966,9 @@ const FloorPlanEditor = (() => {
         }
 
         // ---------- RULE: Sofa/desk command position (back to door) ----------
+        const facesTheRoom = new Set(['sofa', 'loveseat', 'sectional', 'desk']);
         for (const f of furniture) {
-            if (f.typeId !== 'sofa' && f.typeId !== 'desk') continue;
+            if (!facesTheRoom.has(f.typeId)) continue;
             if (doors.length === 0) continue;
             const fc = furnitureCenter(f);
             const facing = getFacingVector(f);
@@ -8933,7 +8991,7 @@ const FloorPlanEditor = (() => {
         const crowded = new Set();
         for (let i = 0; i < furniture.length; i++) {
             for (let j = i + 1; j < furniture.length; j++) {
-                const gap = edgeGap(furniture[i], furniture[j]);
+                const gap = pieceGap(furniture[i], furniture[j]);
                 if (gap >= 0 && gap < ft * 0.5) {
                     const smaller = (furniture[i].width * furniture[i].height <= furniture[j].width * furniture[j].height) ? furniture[i] : furniture[j];
                     if (!crowded.has(smaller.id)) {
@@ -9039,7 +9097,7 @@ const FloorPlanEditor = (() => {
 
         // ---------- RULE: Desk/sofa facing wall (should face into room) ----------
         for (const f of furniture) {
-            if (f.typeId !== 'desk' && f.typeId !== 'sofa') continue;
+            if (!facesTheRoom.has(f.typeId)) continue;
             const fc = furnitureCenter(f);
             const edgeDist = minEdgeToWallDistance(f);
             if (edgeDist > 1.5 * ft) continue;
@@ -9148,7 +9206,7 @@ const FloorPlanEditor = (() => {
         const windows = getAllWindowPositions();
         const alignOrder = ALIGN_ORDERS[tryIndex % ALIGN_ORDERS.length] || ALIGN_ORDERS[0];
 
-        const items = furniture.map(f => ({
+        const items = standingFurniture().map(f => ({
             id: f.id, typeId: f.typeId, name: f.name,
             width: f.width, height: f.height,
             x: f.x, y: f.y, rotation: f.rotation || 0
@@ -9225,7 +9283,8 @@ const FloorPlanEditor = (() => {
             return null;
         }
 
-        const bedTypes = new Set(['queen-bed', 'king-bed', 'twin-bed']);
+        const bedTypes = new Set(['queen-bed', 'king-bed', 'twin-bed', 'full-bed', 'bunk-bed']);
+        const sofaTypes = new Set(['sofa', 'loveseat', 'sectional']);
         const doorSides = doors.length ? doors.map(d => nearestWallSide(d.cx, d.cy, bounds)) : [];
         const windowSides = windows.length ? windows.map(w => nearestWallSide(w.cx, w.cy, bounds)) : [];
 
@@ -9257,7 +9316,7 @@ const FloorPlanEditor = (() => {
                 wall = bestBedWall();
                 align = 0.5;
                 rot = wallToRotation(wall);
-            } else if (item.typeId === 'sofa' || item.typeId === 'desk') {
+            } else if (sofaTypes.has(item.typeId) || item.typeId === 'desk') {
                 wall = bestSeatWall();
                 align = 0.5;
                 rot = wallToRotation(wall);
@@ -9277,7 +9336,7 @@ const FloorPlanEditor = (() => {
                 }
                 wall = 'left'; align = 0.3;
             } else if (item.typeId === 'tv-stand') {
-                const sofa = placed.find(p => p.typeId === 'sofa');
+                const sofa = placed.find(p => sofaTypes.has(p.typeId));
                 wall = sofa ? oppositeWall(nearestWallSide(sofa.x + sofa.width / 2, sofa.y + sofa.height / 2, bounds)) : 'top';
                 align = sofa ? (sofa.x + sofa.width / 2 - bounds.minX) / (bounds.maxX - bounds.minX) : 0.5;
             } else if (item.typeId === 'dresser' || item.typeId === 'wardrobe' || item.typeId === 'bookshelf') {

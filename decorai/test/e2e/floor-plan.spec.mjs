@@ -1031,3 +1031,46 @@ test('without a subscription there is no Select tool, so a room can\'t be given 
   await click(page, 24, 14);
   await expect(page.locator('#room-panel')).toBeHidden();
 });
+
+/** A piece from the library as the plan keeps it: its top left corner in feet. */
+const piece = (typeId, x, y, w, h, rotation = 0) => ({ id: `${typeId}-1`, typeId, name: typeId, x: x * 50, y: y * 50, width: w * 50, height: h * 50, rotation });
+
+test('new furniture can be found and added, and a rug goes under what stands on it', async ({ page }) => {
+  const seen = await openEditor(page);
+  await room(page, 3, 3, 20, 15);
+  await page.locator('#furniture-search').fill('sectional');
+  await page.locator('.furniture-item[data-furniture-type="sectional"]').click();
+  await page.locator('#furniture-search').fill('area rug');
+  await page.locator('.furniture-item[data-furniture-type="area-rug"]').click();
+  expect((await state(page)).furniture.map((f) => [f.typeId, f.width / 50, f.height / 50])).toEqual([['sectional', 9, 7], ['area-rug', 8, 5]]);
+  // Added last, but first in the drawing; and still so after everything is redrawn.
+  const order = () => page.locator('.furniture-element').evaluateAll((els) => els.map((e) => e.dataset.furnitureId));
+  const [sofa, rug] = (await state(page)).furniture.map((f) => f.id);
+  expect(await order()).toEqual([rug, sofa]);
+  await page.locator('#zoom-fit-btn').click();
+  await load(page, { ...HOME, furniture: [piece('coffee-table', 16, 16, 4, 2), piece('area-rug', 14, 14, 8, 5)] });
+  await page.locator('#zoom-fit-btn').click();
+  await click(page, 18, 17);
+  await expect(page.locator('#property-item-name')).toHaveText('coffee-table');
+  await click(page, 14.6, 14.6);
+  await expect(page.locator('#property-item-name')).toHaveText('area-rug');
+  expect(seen.errors).toEqual([]);
+});
+
+test('feng shui sees a sectional as a sofa with a free corner, and leaves rugs and ceiling lights alone', async ({ page }) => {
+  await openEditor(page);
+  const judged = async (furniture) => {
+    const said = page.waitForEvent('console', (m) => m.text().startsWith('[Feng Shui]'));
+    // One room: feng shui takes no more
+    await load(page, { corners: HOME.corners.filter((c) => !['c1', 'c4'].includes(c.id)), walls: [['c0', 'c2'], ['c2', 'c3', [{ id: 'd', type: 'door', position: 0.85, width: 150 }]], ['c3', 'c5'], ['c5', 'c0']].map(([startId, endId, openings = []], i) => ({ id: `r${i}`, startId, endId, openings })), labels: [], furniture });
+    await page.locator('#feng-shui-btn').click();
+    const { issueBreakdown } = await (await said).args()[1].jsonValue();
+    return Object.fromEntries(issueBreakdown.map((i) => [i.item, i.rules]));
+  };
+  // A small table in the crook of the L, then one on the L itself.
+  expect((await judged([piece('sectional', 10.4, 10.4, 9, 7), piece('side-table', 15.5, 15, 1.5, 1.5)]))['side-table'] || []).not.toContain('Overlapping furniture');
+  expect((await judged([piece('sectional', 14, 12, 9, 7), piece('side-table', 18, 12.5, 1.5, 1.5)]))['side-table']).toContain('Overlapping furniture');
+  const bed = piece('queen-bed', 31.4, 10.3, 5, 6.5);
+  const alone = await judged([bed]);
+  expect(await judged([bed, piece('area-rug', 30, 13, 8, 5), piece('chandelier', 33, 14, 2.5, 2.5)])).toEqual(alone);
+});

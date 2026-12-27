@@ -3,6 +3,7 @@
 // inside ONE room. Neighboring rooms show through doorways, windows read as daylight, and the
 // image model gets an accurate blockout of the room to turn into a photograph.
 import * as THREE from 'three';
+import { furnitureFootprint, isOutOfTheWay } from '../planGeometry.js';
 import { furnitureParts } from './furniture.js';
 import { floorOf, floorPicture, paintOf } from './finishes.js';
 
@@ -23,17 +24,28 @@ const FURNITURE_LABELS = {
     fridge: 'refrigerator', stove: 'stove', 'sink-kitchen': 'kitchen sink', dishwasher: 'dishwasher', counter: 'counter',
     toilet: 'toilet', bathtub: 'bathtub', shower: 'shower', 'sink-bath': 'bathroom sink', 'towel-holder': 'towel rail',
     'floor-mat': 'rug', 'light-fixture': 'lamp', desk: 'desk', 'office-chair': 'desk chair', 'filing-cabinet': 'filing cabinet',
-    stairs: 'staircase'
+    stairs: 'staircase', loveseat: 'loveseat', sectional: 'corner sectional sofa', recliner: 'recliner', ottoman: 'footstool',
+    'side-table': 'round side table', 'console-table': 'console table', 'area-rug': 'large rug', 'round-rug': 'round rug', fireplace: 'fireplace',
+    piano: 'piano', 'pool-table': 'pool table', 'full-bed': 'double bed', 'bunk-bed': 'bunk bed', crib: 'crib', vanity: 'dressing table',
+    bench: 'bedroom bench seat', 'floor-mirror': 'full-length mirror', 'round-table': 'round dining table', 'dining-set': 'dining table with six chairs',
+    'bar-stool': 'bar stool', 'china-cabinet': 'china cabinet', 'kitchen-island': 'kitchen island', 'wall-oven': 'tall built-in oven', pantry: 'tall pantry cabinet',
+    washer: 'washing machine', dryer: 'tumble dryer', 'double-vanity': 'double bathroom sink', 'freestanding-tub': 'freestanding bathtub',
+    'walk-in-shower': 'walk-in shower', bidet: 'bidet', 'floor-lamp': 'floor lamp', chandelier: 'chandelier', 'ceiling-fan': 'ceiling fan',
+    'corner-desk': 'corner desk', 'conference-table': 'conference table'
 };
+
+/** Pieces a plain box would misplace in the guide: L-shaped, round, flat on the floor or up at the ceiling. */
+const SHAPED = new Set(['sectional', 'corner-desk', 'side-table', 'round-table', 'dining-set', 'bar-stool', 'area-rug', 'round-rug', 'chandelier',
+    'ceiling-fan', 'floor-lamp', 'freestanding-tub', 'walk-in-shower', 'conference-table', 'bunk-bed', 'pool-table', 'fireplace', 'piano']);
 
 export function furnitureLabel(typeId) { return FURNITURE_LABELS[typeId] || String(typeId).replace(/-/g, ' '); }
 
 function furnitureColor(typeId) {
-    const beds = ['queen-bed', 'king-bed', 'twin-bed'];
-    const seating = ['sofa', 'armchair', 'dining-chair', 'office-chair'];
-    const wood = ['coffee-table', 'dining-table', 'desk', 'counter', 'buffet', 'nightstand', 'tv-stand'];
-    const storage = ['wardrobe', 'dresser', 'bookshelf', 'fridge', 'filing-cabinet', 'dishwasher'];
-    const fixtures = ['toilet', 'bathtub', 'shower', 'sink-bath', 'sink-kitchen', 'stove'];
+    const beds = ['queen-bed', 'king-bed', 'twin-bed', 'full-bed', 'crib'];
+    const seating = ['sofa', 'armchair', 'dining-chair', 'office-chair', 'loveseat', 'recliner', 'ottoman', 'bench'];
+    const wood = ['coffee-table', 'dining-table', 'desk', 'counter', 'buffet', 'nightstand', 'tv-stand', 'console-table', 'vanity', 'kitchen-island'];
+    const storage = ['wardrobe', 'dresser', 'bookshelf', 'fridge', 'filing-cabinet', 'dishwasher', 'china-cabinet', 'pantry', 'wall-oven', 'floor-mirror'];
+    const fixtures = ['toilet', 'bathtub', 'shower', 'sink-bath', 'sink-kitchen', 'stove', 'washer', 'dryer', 'double-vanity', 'bidet'];
     if (beds.includes(typeId)) return 0xd8cdbf;
     if (seating.includes(typeId)) return 0x8a94a6;
     if (wood.includes(typeId)) return 0x9c7a55;
@@ -50,7 +62,9 @@ function furnitureHeight(typeId) {
         'floor-mat': 0.05, 'floor-plant': 4, toilet: 2.5, bathtub: 1.8, shower: 6.5, 'queen-bed': 2, 'king-bed': 2,
         'twin-bed': 2, nightstand: 2, sofa: 2.6, armchair: 2.6, 'dining-table': 2.5, 'dining-chair': 3, desk: 2.5,
         'office-chair': 3, counter: 3, stove: 3, 'sink-kitchen': 3, dishwasher: 3, buffet: 3, 'sink-bath': 2.8,
-        'light-fixture': 5, 'towel-holder': 3
+        'light-fixture': 5, 'towel-holder': 3, loveseat: 2.6, recliner: 2.7, ottoman: 1.4, 'console-table': 2.5, 'full-bed': 2, crib: 3.2,
+        vanity: 2.5, bench: 1.5, 'floor-mirror': 5.8, 'china-cabinet': 6.7, 'kitchen-island': 3, 'wall-oven': 7, pantry: 7, washer: 3.1, dryer: 3.1,
+        'double-vanity': 2.8, bidet: 1.3
     };
     return h[typeId] ?? 2.5;
 }
@@ -237,10 +251,10 @@ function wallHalfThickness(plan, p) {
 /** Whether a camera here would stand in furniture (a wardrobe or a plant in the corner). Rugs don't count. */
 function insideFurniture(plan, p) {
     return plan.furniture.some(f => {
-        if (f.typeId === 'floor-mat') return false;
+        if (f.typeId === 'floor-mat' || isOutOfTheWay(f.typeId)) return false;
         const r = ((f.rotation || 0) * Math.PI) / 180, dx = p.x - f.cx, dy = p.y - f.cy;
         const lx = dx * Math.cos(r) + dy * Math.sin(r), ly = -dx * Math.sin(r) + dy * Math.cos(r);
-        return Math.abs(lx) <= f.w / 2 + 0.3 && Math.abs(ly) <= f.h / 2 + 0.3;
+        return furnitureFootprint(f.typeId, f.w, f.h).some(r => Math.abs(lx - r.x) <= r.width / 2 + 0.3 && Math.abs(ly - r.y) <= r.height / 2 + 0.3);
     });
 }
 
@@ -405,7 +419,7 @@ export function buildFloor(plan, { room = null, open = false } = {}) {
             root.add(group);
             continue;
         }
-        if (open) {
+        if (open || SHAPED.has(f.typeId)) {
             const group = new THREE.Group();
             for (const part of furnitureParts(f.typeId, Math.max(f.w, 0.2), Math.max(f.h, 0.2))) {
                 const tall = part.z1 - part.z0;
@@ -496,12 +510,13 @@ export function roomBrief(plan, room, view) {
 /** A sensible name for a room nobody named, from what's in it. */
 export function inferRoomName(plan, room) {
     const has = (...ids) => plan.furniture.some(f => ids.includes(f.typeId) && pointInPolygon(f.cx, f.cy, room.points));
-    if (has('toilet', 'bathtub', 'shower', 'sink-bath')) return 'Bathroom';
-    if (has('stove', 'fridge', 'sink-kitchen', 'dishwasher')) return 'Kitchen';
-    if (has('queen-bed', 'king-bed', 'twin-bed')) return 'Bedroom';
-    if (has('dining-table')) return 'Dining room';
-    if (has('sofa', 'armchair', 'tv-stand', 'coffee-table')) return 'Living room';
-    if (has('desk', 'office-chair', 'filing-cabinet')) return 'Office';
+    if (has('toilet', 'bathtub', 'shower', 'sink-bath', 'double-vanity', 'freestanding-tub', 'walk-in-shower', 'bidet')) return 'Bathroom';
+    if (has('stove', 'fridge', 'sink-kitchen', 'dishwasher', 'kitchen-island', 'wall-oven')) return 'Kitchen';
+    if (has('queen-bed', 'king-bed', 'twin-bed', 'full-bed', 'bunk-bed', 'crib')) return 'Bedroom';
+    if (has('dining-table', 'round-table', 'dining-set')) return 'Dining room';
+    if (has('sofa', 'armchair', 'tv-stand', 'coffee-table', 'sectional', 'loveseat', 'recliner')) return 'Living room';
+    if (has('desk', 'office-chair', 'filing-cabinet', 'corner-desk', 'conference-table')) return 'Office';
+    if (has('washer', 'dryer')) return 'Laundry room';
     if (has('stairs')) return 'Stair hall';
     return '';
 }

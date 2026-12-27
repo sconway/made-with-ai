@@ -320,6 +320,31 @@ export function dropLostRoomNames(names, before, corners) {
     return Object.fromEntries(Object.entries(names).filter(([key]) => !gone.has(key)));
 }
 
+// ── Furniture ──────────────────────────────────────────────────────────────
+
+/** How far each arm of an L-shaped piece comes out from the wall, in feet. */
+const L_SHAPED = { sectional: 3, 'corner-desk': 2.2 };
+const OFF_THE_FLOOR = new Set(['area-rug', 'round-rug', 'chandelier', 'ceiling-fan']);
+
+/** Rugs lie under the rest of the furniture. */
+export const isRug = (typeId) => typeId === 'area-rug' || typeId === 'round-rug' || typeId === 'floor-mat';
+
+/** Whether a piece stands in nobody's way: a large rug, or a light on the ceiling. */
+export const isOutOfTheWay = (typeId) => OFF_THE_FLOOR.has(typeId);
+
+/**
+ * The rectangles a piece covers, from its middle: one, or two for an L-shaped
+ * piece, whose corner is at the top left. `foot` is the size of a foot.
+ */
+export function furnitureFootprint(typeId, width, height, foot = 1) {
+    const arm = Math.min((L_SHAPED[typeId] || 0) * foot, width * 0.45, height * 0.45);
+    if (!arm) return [{ x: 0, y: 0, width, height }];
+    return [
+        { x: 0, y: (arm - height) / 2, width, height: arm },
+        { x: (arm - width) / 2, y: arm / 2, width: arm, height: height - arm },
+    ];
+}
+
 // ── Walls ──────────────────────────────────────────────────────────────────
 
 const lengthOf = (wall) => Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
