@@ -83,9 +83,9 @@ export function scaleByDoors(leaves) {
     return by > 0.8 && by < 1.25 ? null : by;
 }
 
-/** How wide a door, window or garage door is when it's placed with one click, in feet. */
-export function standardOpeningFeet(type, unit) {
-    const [feet, meters] = { door: [3, 0.9], window: [4, 1.2], garage: [9, 2.4] }[type];
+/** How wide a door of some `kind`, a window or a garage door is when it's placed with one click, in feet. */
+export function standardOpeningFeet(type, unit, kind = 'swing') {
+    const [feet, meters] = { door: DOOR_KINDS[kind].usual, window: [4, 1.2], garage: [9, 2.4] }[type];
     return unit === 'm' ? toFeet(meters, 'm') : feet;
 }
 

@@ -280,6 +280,7 @@ test('a door goes where it is asked for, and moves or narrows only to fit', () =
 
 test('standard doors and windows are round sizes in both units', () => {
   assert.deepEqual(['door', 'window', 'garage'].map((t) => standardOpeningFeet(t, 'ft')), [3, 4, 9]);
+  assert.deepEqual(Object.keys(DOOR_KINDS).map((k) => standardOpeningFeet('door', 'ft', k)), [3, 5, 6, 2.5, 4, 4]);
   assert.deepEqual(['door', 'window', 'garage'].map((t) => +(standardOpeningFeet(t, 'm') * 0.3048).toFixed(6)), [0.9, 1.2, 2.4]);
 });
 

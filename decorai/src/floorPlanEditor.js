@@ -3,7 +3,7 @@ import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
-    DOOR_KINDS, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength,
+    DOOR_KINDS, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
     fromFeet, furnitureFootprint, gridStepFeet, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
     standardOpeningFeet, toFeet, wallPoints,
@@ -565,6 +565,10 @@ const FloorPlanEditor = (() => {
         initImageScale();
         document.getElementById('door-reverse-swing-btn')?.addEventListener('click', reverseSelectedDoorSwing);
         document.getElementById('prop-door-kind')?.addEventListener('change', (e) => setDoorKind(e.target.value));
+        const newKind = document.getElementById('door-bar-kind');
+        newKind.replaceChildren(...[...document.getElementById('prop-door-kind').options].map(o => o.cloneNode(true)));
+        newKind.value = newDoorKind;
+        newKind.addEventListener('change', () => { newDoorKind = newKind.value; });
         document.getElementById('door-invert-direction-btn')?.addEventListener('click', invertSelectedDoorDirection);
         document.getElementById('rotate-left-btn')?.addEventListener('click', () => rotateSelectedBy(-90));
         document.getElementById('rotate-right-btn')?.addEventListener('click', () => rotateSelectedBy(90));
@@ -797,7 +801,7 @@ const FloorPlanEditor = (() => {
         select: 'Click to select · drag to move · Shift+click to multi-select · double-click a room to name it',
         wall: 'Click two points to draw a wall, or click one and type a length · segments chain from the last corner',
         room: 'Click and drag to draw a rectangular room',
-        door: 'Click a wall to place a door · drag along the wall to set its width',
+        door: 'Pick a type, then click a wall to place a door · drag along the wall to set its width',
         window: 'Click a wall to place a window · drag along the wall to set its width',
         garage: 'Click a wall to place a garage door · drag along the wall to set its width',
         curve: 'Click a corner, then pick two walls meeting there to add a curve',
@@ -1078,6 +1082,7 @@ const FloorPlanEditor = (() => {
         document.querySelectorAll('.floor-tool').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.tool === tool);
         });
+        document.getElementById('door-bar').hidden = tool !== 'door';
         
         // Update cursor and reference image interactivity
         const wrapper = document.getElementById('layout-canvas-wrapper');
@@ -1141,7 +1146,7 @@ const FloorPlanEditor = (() => {
     
     function handleMouseDown(e) {
         // Take a size being typed before this press can change what's selected
-        if (document.activeElement?.closest?.('#properties-panel')) document.activeElement.blur();
+        if (document.activeElement?.closest?.('#properties-panel, #door-bar')) document.activeElement.blur();
 
         // Check for panning (Space, Cmd/Ctrl + drag)
         if (spacePanHeld || e.metaKey || e.ctrlKey) {
@@ -5188,14 +5193,19 @@ const FloorPlanEditor = (() => {
         return Math.sqrt(dx * dx + dy * dy);
     }
     
-    const OPENING_NAMES = { door: 'door', window: 'window', garage: 'garage door' };
+    /** The kind of door the Door tool places: whichever was last picked for it. */
+    let newDoorKind = 'swing';
+    const newDoor = () => (newDoorKind === 'swing' ? {} : newDoorKind === 'double' ? { double: true } : { kind: newDoorKind });
+
+    /** What the tool in hand places, as in "a window". */
+    const openingName = () => (currentTool === 'door' ? (newDoorKind === 'open' ? 'an opening' : `a ${DOOR_KINDS[newDoorKind].name.toLowerCase()}`) : currentTool === 'garage' ? 'a garage door' : 'a window');
 
     /** Where a standard door or window goes on `wall` at `projected`: its width and ends, or null if there's no room. */
     function standardOpening(wall, projected, type) {
         const length = Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
         // Clear of the walls it meets at each end
         const clear = (corner) => Math.max(0, ...corner.walls.filter(w => w !== wall).map(w => thicknessOf(w) / 2));
-        const width = standardOpeningFeet(type, unit) * scale;
+        const width = standardOpeningFeet(type, unit, newDoorKind) * scale;
         const spot = openingSpot({
             from: clear(wall.start),
             to: length - clear(wall.end),
@@ -5217,7 +5227,7 @@ const FloorPlanEditor = (() => {
         const spot = standardOpening(wall, projected, currentTool);
         if (spot) showWallOpeningPreview(wall, spot.start, spot.end, currentTool);
         else removeOpeningPreview();
-        document.getElementById('selection-info').textContent = spot ? 'Drag to set the width' : `No room for a ${OPENING_NAMES[currentTool]}`;
+        document.getElementById('selection-info').textContent = spot ? 'Drag to set the width' : `No room for ${openingName()}`;
     }
 
     function clearOpeningHover() {
@@ -5408,39 +5418,11 @@ const FloorPlanEditor = (() => {
         const perpY = wallDx / wallLen;
         
         if (type === 'door') {
-            // Door preview - gap in wall with swing arc
-            const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-            line.setAttribute('x1', startX);
-            line.setAttribute('y1', startY);
-            line.setAttribute('x2', endX);
-            line.setAttribute('y2', endY);
-            line.setAttribute('stroke', canvas().door);
-            line.setAttribute('stroke-width', wallThickness + 2);
-            line.setAttribute('stroke-linecap', 'round');
-            group.appendChild(line);
-            
-            // Door swing arc, the way the placed door opens
-            const swing = doorSwing(width, false);
-            const onWall = `translate(${centerX}, ${centerY}) rotate(${Math.atan2(wallDy, wallDx) * 180 / Math.PI})`;
-            const arc = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            arc.setAttribute('d', swing.arc);
-            arc.setAttribute('transform', onWall);
-            arc.setAttribute('stroke', canvas().door);
-            arc.setAttribute('stroke-width', '1.5');
-            arc.setAttribute('fill', 'none');
-            arc.setAttribute('stroke-dasharray', '4,2');
-            group.appendChild(arc);
-            
-            // Door panel line
-            const doorLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-            doorLine.setAttribute('x1', swing.hinge);
-            doorLine.setAttribute('y1', 0);
-            doorLine.setAttribute('x2', swing.hinge);
-            doorLine.setAttribute('y2', swing.leafEnd);
-            doorLine.setAttribute('transform', onWall);
-            doorLine.setAttribute('stroke', canvas().door);
-            doorLine.setAttribute('stroke-width', '2');
-            group.appendChild(doorLine);
+            const onWall = group.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'g'));
+            onWall.setAttribute('transform', `translate(${centerX}, ${centerY}) rotate(${Math.atan2(wallDy, wallDx) * 180 / Math.PI})`);
+            const door = newDoor(), at = ((centerX - wall.start.x) * wallDx + (centerY - wall.start.y) * wallDy) / wallLen;
+            drawDoorFrame(onWall, door, width, wallThickness + 2);
+            drawDoor(onWall, door, width, wallThickness, { arc: DOOR_ARC, line: 2, ...clearOfOpenings(wall, at) });
         } else if (type === 'garage') {
             const rect = document.createElementNS('http://www.w3.org/2000/svg', 'line');
             rect.setAttribute('x1', startX);
@@ -5538,25 +5520,8 @@ const FloorPlanEditor = (() => {
         const halfLength = length / 2;
         
         if (type === 'door') {
-            // Door preview
-            const frameLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-            frameLine.setAttribute('x1', -halfLength);
-            frameLine.setAttribute('y1', 0);
-            frameLine.setAttribute('x2', halfLength);
-            frameLine.setAttribute('y2', 0);
-            frameLine.setAttribute('stroke', canvas().door);
-            frameLine.setAttribute('stroke-width', wallThickness);
-            frameLine.setAttribute('stroke-linecap', 'round');
-            group.appendChild(frameLine);
-            
-            // Door swing arc preview
-            const arc = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            arc.setAttribute('d', doorSwing(length, false).arc);
-            arc.setAttribute('stroke', canvas().door);
-            arc.setAttribute('stroke-width', '1');
-            arc.setAttribute('fill', 'none');
-            arc.setAttribute('stroke-dasharray', '4,2');
-            group.appendChild(arc);
+            drawDoorFrame(group, newDoor(), length, wallThickness);
+            drawDoor(group, newDoor(), length, wallThickness, { arc: DOOR_ARC, line: 3 });
         } else {
             // Window preview
             const windowRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
@@ -5640,6 +5605,7 @@ const FloorPlanEditor = (() => {
         const opening = {
             id: type + '-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9),
             type: type,
+            ...(type === 'door' ? newDoor() : {}),
             start: { x: start.x, y: start.y },
             end: { x: end.x, y: end.y }
         };
@@ -5666,14 +5632,8 @@ const FloorPlanEditor = (() => {
         const halfLength = length / 2;
         
         if (opening.type === 'door') {
-            const kind = doorKind(opening), swings = kind === 'swing' || kind === 'double';
-            const frame = document.createElementNS('http://www.w3.org/2000/svg', swings ? 'line' : 'rect');
-            const spot = swings
-                ? { x1: -halfLength, y1: 0, x2: halfLength, y2: 0, stroke: canvas().door, 'stroke-width': wallThickness, 'stroke-linecap': 'round' }
-                : { x: -halfLength, y: -wallThickness / 2, width: length, height: wallThickness, fill: 'white', stroke: canvas().door, 'stroke-width': 1.5, ...(kind === 'open' ? { 'stroke-dasharray': '6,4' } : {}) };
-            for (const [name, value] of Object.entries(spot)) frame.setAttribute(name, value);
-            group.appendChild(frame);
-            drawDoor(group, opening, length, wallThickness, { arc: { stroke: canvas().door, 'stroke-width': 1, fill: 'none', 'stroke-dasharray': '4,2' }, line: 3 });
+            drawDoorFrame(group, opening, length, wallThickness);
+            drawDoor(group, opening, length, wallThickness, { arc: DOOR_ARC, line: 3 });
         } else if (opening.type === 'garage') {
             const frame = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
             frame.setAttribute('x', -halfLength);
@@ -5760,6 +5720,7 @@ const FloorPlanEditor = (() => {
         const opening = {
             id: type + '-' + Date.now(),
             type: type,
+            ...(type === 'door' ? newDoor() : {}),
             position: centerT,
             width: width
         };
@@ -5769,6 +5730,24 @@ const FloorPlanEditor = (() => {
         redrawWalls();
     }
     
+    const DOOR_ARC = { get stroke() { return canvas().door; }, 'stroke-width': 1, fill: 'none', 'stroke-dasharray': '4,2' };
+
+    /** What a door with no gap in a wall is drawn on: a bar for one that swings, a box for the rest. */
+    function drawDoorFrame(group, door, length, thickness) {
+        const kind = doorKind(door), swings = kind === 'swing' || kind === 'double', half = length / 2;
+        const frame = group.appendChild(document.createElementNS('http://www.w3.org/2000/svg', swings ? 'line' : 'rect'));
+        const spot = swings
+            ? { x1: -half, y1: 0, x2: half, y2: 0, stroke: canvas().door, 'stroke-width': thickness, 'stroke-linecap': 'round' }
+            : { x: -half, y: -thickness / 2, width: length, height: thickness, fill: 'white', stroke: canvas().door, 'stroke-width': 1.5, ...(kind === 'open' ? { 'stroke-dasharray': '6,4' } : {}) };
+        for (const [name, value] of Object.entries(spot)) frame.setAttribute(name, value);
+    }
+
+    /** How far a wall goes either way of `at` before its end or another opening than `except`. */
+    function clearOfOpenings(wall, at, except) {
+        const length = wallLengthOf(wall), others = wall.openings.filter(o => o !== except).map(o => [o.position * length - o.width / 2, o.position * length + o.width / 2]);
+        return { from: Math.max(0, ...others.map(([, to]) => to).filter(to => to <= at)) - at, to: Math.min(length, ...others.map(([start]) => start).filter(start => start >= at)) - at };
+    }
+
     /** A door's leaves, and the arc or the pocket that goes with them, on its frame. `from` and `to` are how far the wall goes either way. */
     function drawDoor(group, opening, width, thickness, { arc, line, from = -width / 2, to = width / 2 }) {
         const shape = doorShape(opening, width, thickness, scale), within = (x) => Math.max(from, Math.min(to, x));
@@ -5832,9 +5811,7 @@ const FloorPlanEditor = (() => {
             
             if (doorKind(opening) === 'open') frame.setAttribute('stroke-dasharray', '6,4'); // only the wall above it
             // A pocket is only as deep as there's wall for it
-            const at = opening.position * wallLength, others = wall.openings.filter(o => o !== opening).map(o => [o.position * wallLength - o.width / 2, o.position * wallLength + o.width / 2]);
-            const from = Math.max(0, ...others.map(([, to]) => to).filter(to => to <= at)) - at, to = Math.min(wallLength, ...others.map(([start]) => start).filter(start => start >= at)) - at;
-            drawDoor(group, opening, opening.width, wallThickness, { arc: { class: 'door-swing' }, line: 2, from, to });
+            drawDoor(group, opening, opening.width, wallThickness, { arc: { class: 'door-swing' }, line: 2, ...clearOfOpenings(wall, opening.position * wallLength, opening) });
 
             wallsLayer.appendChild(group);
             

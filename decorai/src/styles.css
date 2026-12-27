@@ -5519,6 +5519,29 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   .image-scale input { font-size: 16px; min-height: 44px; }  /* smaller, and an iPhone zooms the page in */
   .canvas-status #selection-info { display: none; }
 }
+/* With the Door tool: which kind it places. At the top, as the bottom is for other bars and, on a phone, the floors */
+.door-bar:not([hidden]) {
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 4px 4px 4px 12px;
+  transform: translateX(-50%);
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border-primary);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(32, 30, 26, 0.16);
+  font-size: 0.875rem;
+}
+.door-bar label { white-space: nowrap; }
+.door-bar select { min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid var(--color-border-subtle); border-radius: 4px; font: inherit; }
+@media (pointer: coarse) { .door-bar select { min-height: 44px; font-size: 1rem; } }
+.layout-canvas-wrapper:is(.is-measuring, .is-flattening, .is-suggesting) .door-bar { display: none; }
 /* Flattening a photo: four corners to drag, and what to do with them, clear of the top ones */
 .flatten-bar:not([hidden]) {
   position: absolute;

@@ -1121,6 +1121,95 @@ test('a door can slide, slide into the wall, fold, or be no door at all, each dr
   expect(seen.errors).toEqual([]);
 });
 
+test('the Door tool places the type picked for it, shown before the click, and keeps it', async ({ page }) => {
+  const seen = await openEditor(page);
+  await room(page, 5, 5, 25, 25);
+  const bar = page.locator('#door-bar'), kind = page.locator('#door-bar-kind'), preview = page.locator('.opening-preview');
+  await expect(bar).toBeHidden();
+  await page.keyboard.press('d');
+  await expect(bar).toBeVisible();
+  await expect(kind).toHaveValue('swing');
+  await kind.selectOption('bifold');
+  await page.mouse.move(...await at(page, 10, 5));
+  await expect(preview.locator('line')).toHaveCount(4);
+  await shot(page, 'door-tool-bifold');
+  await page.mouse.click(...await at(page, 10, 5));
+  await page.mouse.click(...await at(page, 20, 5)); // and the next one too
+  const doors = async () => (await openingsOf(page)).map((o) => [o.kind || (o.double ? 'double' : 'swing'), Math.round(o.width / 5) / 10]);
+  expect(await doors()).toEqual([['bifold', 4], ['bifold', 4]]);
+  // Shortcuts work again after a click on the plan
+  await page.keyboard.press('v');
+  await expect(bar).toBeHidden();
+  await tool(page, 'window');
+  await expect(bar).toBeHidden();
+  await tool(page, 'door');
+  await expect(kind).toHaveValue('bifold');
+  // As wide as it's dragged, and free-standing
+  await kind.selectOption('sliding');
+  await pull(page, ...await at(page, 10, 25), (await at(page, 18, 25))[0] - (await at(page, 10, 25))[0], 0);
+  const wide = (await doors()).find(([k]) => k === 'sliding')[1];
+  expect(wide).toBeCloseTo(8, 0);
+  await kind.selectOption('double');
+  await page.mouse.click(...await at(page, 11, 14));
+  await page.mouse.move(...await at(page, 16, 14));
+  await expect(preview.locator('path')).toHaveCount(1);
+  await page.mouse.click(...await at(page, 16, 14));
+  const free = (await state(page)).freeformOpenings;
+  expect(free).toHaveLength(1);
+  expect(free[0].double).toBe(true);
+  await kind.selectOption('swing');
+  await page.mouse.click(...await at(page, 5, 15));
+  expect(await doors()).toContainEqual(['swing', 3]);
+  await undo(page);
+  await undo(page);
+  expect((await state(page)).freeformOpenings).toHaveLength(0);
+  expect(await doors()).toHaveLength(3);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a door type too wide for its wall is said not to fit, and none is placed', async ({ page }) => {
+  await openEditor(page);
+  await load(page, { corners: [{ id: 'a', x: 500, y: 500 }, { id: 'b', x: 650, y: 500 }], walls: [{ id: 'w', startId: 'a', endId: 'b', openings: [] }] });
+  await tool(page, 'door');
+  await page.locator('#door-bar-kind').selectOption('sliding');
+  await page.mouse.move(...await at(page, 11.5, 10));
+  await expect(page.locator('#selection-info')).toHaveText('No room for a sliding door');
+  await page.mouse.click(...await at(page, 11.5, 10));
+  expect(await openingsOf(page)).toHaveLength(0);
+  await page.locator('#door-bar-kind').selectOption('open');
+  await page.mouse.click(...await at(page, 11.5, 10));
+  expect((await openingsOf(page)).map((o) => o.kind)).toEqual(['open']);
+});
+
+for (const [how, width, height] of [['upright', 375, 740], ['sideways', 844, 390]]) {
+  test(`the door type fits a phone held ${how}, finger-sized and clear of the other controls`, async ({ browser }) => {
+    const context = await browser.newContext({ viewport: { width, height }, hasTouch: true, isMobile: true });
+    const page = await context.newPage();
+    await openEditor(page);
+    await page.setViewportSize({ width, height }); // opening it makes it desktop-sized
+    await page.reload(); // so it opens as it would on one
+    await ready(page);
+    await load(page, { corners: [{ id: 'a', x: 500, y: 500 }, { id: 'b', x: 1500, y: 500 }], walls: [{ id: 'w', startId: 'a', endId: 'b', openings: [] }] });
+    await page.locator('#zoom-fit-btn').tap();
+    await page.locator('.floor-tool[data-tool="door"]').tap();
+    const kind = page.locator('#door-bar-kind');
+    await kind.selectOption('pocket');
+    expect(await page.evaluate(() => innerWidth)).toBe(width);
+    const bar = await page.locator('#door-bar').boundingBox(), canvas = await page.locator('#layout-canvas-wrapper').boundingBox();
+    expect(bar.x).toBeGreaterThanOrEqual(canvas.x);
+    expect(bar.x + bar.width).toBeLessThanOrEqual(canvas.x + canvas.width);
+    expect((await kind.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    for (const other of ['#layout-toolbar-toggle', '#furniture-panel-toggle', '#floors-btn']) {
+      const b = await page.locator(other).boundingBox();
+      if (b) expect(b.x + b.width <= bar.x || b.x >= bar.x + bar.width || b.y + b.height <= bar.y || b.y >= bar.y + bar.height, other).toBe(true);
+    }
+    await page.touchscreen.tap(...await at(page, 20, 10));
+    expect((await openingsOf(page)).map((o) => o.kind)).toEqual(['pocket']);
+    await shot(page, `door-tool-phone-${how}`);
+    await context.close();
+  });
+}
+
 test('a pocket is only as deep as its wall, and slides the other way with a click or F', async ({ page }) => {
   const seen = await openEditor(page);
   await load(page, {
