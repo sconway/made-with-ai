@@ -5494,6 +5494,7 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 .image-scale-actions button { flex: 1; min-height: 36px; padding: 6px 10px; white-space: nowrap; }
 .layout-canvas-wrapper.is-measuring, .layout-canvas-wrapper.is-measuring svg, .layout-canvas-wrapper.is-measuring svg * { cursor: crosshair !important; }
 .measure-line { stroke: var(--primary-color); stroke-linecap: round; pointer-events: none; }
+.ref-image-controls .ref-turn-row { flex-direction: column; }
 .ref-scale-note { display: block; font-size: 0.75rem; line-height: 1.4; color: var(--color-text-secondary); margin: -4px 0 12px; }
 
 /* A plan's floors */

@@ -10,6 +10,7 @@ import {
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
+import { findTilt, offLevel } from './straighten.js';
 
 // ==========================================
 // FLOOR PLAN EDITOR
@@ -2269,6 +2270,7 @@ const FloorPlanEditor = (() => {
                 renderReferenceImage(refImage);
                 
                 showReferenceImageControls(refImage);
+                offerToStraighten(refImage);
             };
             img.src = dataUrl;
         };
@@ -2323,6 +2325,7 @@ const FloorPlanEditor = (() => {
                         </button>
                     </div>
                     <ol class="ref-image-tips-list">
+                        <li><strong>Straighten it.</strong> If the image is crooked, click <em>Straighten</em>. If that misses, use <em>Straighten by a wall</em> and mark one that should be level or upright.</li>
                         <li><strong>Set the scale.</strong> Click <em>Set scale</em> below, mark a length you know, such as a wall with its size written on it, and type how long it is.</li>
                         <li><strong>Turn on snapping.</strong> Click <em>Snap to image</em> below — it detects the dark lines in your image so the wall tool magnetically locks onto them.</li>
                         <li><strong>Trace with the wall tool.</strong> Switch to the wall tool and click along the image's walls. Snapped corners and lines stay pixel-accurate to the underlying drawing.</li>
@@ -2337,6 +2340,13 @@ const FloorPlanEditor = (() => {
                     <button type="button" id="ref-scale-btn" class="secondary-btn" aria-pressed="false">Set scale</button>
                 </div>
                 <small class="ref-scale-note" id="ref-scale-note" role="status"></small>
+                <div class="control-row ref-turn-row">
+                    <button type="button" id="ref-straighten-btn" class="secondary-btn">Straighten</button>
+                    <button type="button" id="ref-turn-btn" class="secondary-btn" aria-label="Turn the image a quarter turn clockwise">Turn 90°</button>
+                </div>
+                <div class="control-row">
+                    <button type="button" id="ref-level-btn" class="secondary-btn" aria-pressed="false">Straighten by a wall</button>
+                </div>
                 <div class="control-row resize-info">
                     <small>
                         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
@@ -2380,9 +2390,17 @@ const FloorPlanEditor = (() => {
         });
         
         document.getElementById('ref-scale-btn').addEventListener('click', () => {
+            const again = measuring && !measuring.level;
             if (measuring) cancelDrawing();
-            else startMeasuring(refImage);
+            if (!again) startMeasuring(refImage);
         });
+        document.getElementById('ref-level-btn').addEventListener('click', () => {
+            const again = measuring?.level;
+            if (measuring) cancelDrawing();
+            if (!again) startMeasuring(refImage, true);
+        });
+        document.getElementById('ref-straighten-btn').addEventListener('click', () => straightenImage(refImage));
+        document.getElementById('ref-turn-btn').addEventListener('click', () => turnImage(refImage, 90));
         showImageSize(refImage);
 
         document.getElementById('ref-opacity').addEventListener('change', commitGesture);
@@ -2587,18 +2605,20 @@ const FloorPlanEditor = (() => {
     function showImageSize(refImage) {
         const note = document.getElementById('ref-scale-note');
         if (!note) return;
-        note.textContent = measuring
-            ? 'Click both ends of a length you know, such as a wall with its size written on it.'
+        note.textContent = measuring?.level
+            ? 'Click both ends of a wall that should be level or upright.'
+            : measuring ? 'Click both ends of a length you know, such as a wall with its size written on it.'
             : `The image is ${formatDimension(refImage.width / scale)} × ${formatDimension(refImage.height / scale)}.`;
     }
 
-    function startMeasuring(refImage) {
+    /** Marking a line on an image: a length that's known, or with `level` a wall to straighten it by. */
+    function startMeasuring(refImage, level = false) {
         cancelDrawing();
         deselectAll(); // its handles would take the clicks
-        measuring = { image: refImage };
+        measuring = { image: refImage, level };
         document.getElementById('layout-canvas-wrapper').classList.add('is-measuring');
-        document.getElementById('ref-scale-btn')?.setAttribute('aria-pressed', 'true');
-        document.getElementById('selection-info').textContent = 'Mark a length you know';
+        document.getElementById(level ? 'ref-level-btn' : 'ref-scale-btn')?.setAttribute('aria-pressed', 'true');
+        document.getElementById('selection-info').textContent = level ? 'Mark a wall that should be level or upright' : 'Mark a length you know';
         showImageSize(refImage);
     }
 
@@ -2609,14 +2629,16 @@ const FloorPlanEditor = (() => {
         document.getElementById('image-scale').hidden = true;
         document.getElementById('measure-line')?.remove();
         document.getElementById('layout-canvas-wrapper').classList.remove('is-measuring');
-        document.getElementById('ref-scale-btn')?.setAttribute('aria-pressed', 'false');
+        for (const id of ['ref-scale-btn', 'ref-level-btn']) document.getElementById(id)?.setAttribute('aria-pressed', 'false');
         document.getElementById('selection-info').textContent = '';
         showImageSize(image);
     }
 
     /** A point on the image: on a line found in it when Snap to image is on, and level or upright from the first. */
     function measurePoint(e) {
-        const pos = getMousePos(e, true), found = findNearbyDetectedSnap(pos);
+        const pos = getMousePos(e, true);
+        if (measuring.level) return pos; // snapping would hide how crooked it is
+        const found = findNearbyDetectedSnap(pos);
         if (found) return { x: found.x, y: found.y };
         const from = measuring.from;
         if (from && !measuring.to && snapToGrid) {
@@ -2657,6 +2679,14 @@ const FloorPlanEditor = (() => {
     function endMeasure(e) {
         const to = measurePoint(e);
         if (Math.hypot(to.x - measuring.from.x, to.y - measuring.from.y) * zoom < 6) return; // the same spot twice
+        if (measuring.level) {
+            const { image, from } = measuring;
+            stopMeasuring();
+            const tilt = offLevel(Math.atan2(to.y - from.y, to.x - from.x) * 180 / Math.PI);
+            if (Math.abs(tilt) < LEVEL_ENOUGH) showToast('That wall is already straight.', 'info');
+            else turnImage(image, -tilt);
+            return;
+        }
         measuring.to = measuring.at = to;
         const input = document.getElementById('image-scale-input');
         input.value = '';
@@ -2733,6 +2763,105 @@ const FloorPlanEditor = (() => {
             if (e.key === 'Escape') { e.preventDefault(); cancelDrawing(); }
         });
         document.getElementById('image-scale-cancel').addEventListener('click', cancelDrawing);
+    }
+
+    // ── Straightening ─────────────────────────────────────────────────────
+    const LEVEL_ENOUGH = 0.1; // degrees: an inch in 50 feet
+
+    const loadPicture = (src) => new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('Could not load the image'));
+        img.src = src;
+    });
+
+    /** How crooked an image is, clockwise in degrees, or null if it has no straight lines to tell by. */
+    async function tiltOf(refImage) {
+        const img = await loadPicture(refImage.dataUrl);
+        // As it's shown, in case it was stretched
+        const by = Math.min(1, 900 / Math.max(img.naturalWidth || 900, img.naturalHeight || 900));
+        const width = Math.max(1, Math.round((img.naturalWidth || 900) * by)), height = Math.max(1, Math.round(width * refImage.height / refImage.width));
+        const sheet = Object.assign(document.createElement('canvas'), { width, height });
+        const ctx = sheet.getContext('2d', { willReadFrequently: true });
+        ctx.fillStyle = 'white';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        return findTilt(ctx.getImageData(0, 0, width, height));
+    }
+
+    async function straightenImage(refImage) {
+        const buttons = ['ref-straighten-btn', 'ref-turn-btn'].map(id => document.getElementById(id)).filter(Boolean);
+        buttons.forEach(b => { b.disabled = true; });
+        try {
+            const tilt = await tiltOf(refImage);
+            if (!referenceImages.includes(refImage)) return; // undone, or another floor, meanwhile
+            if (tilt === null) showToast('No straight lines were found. Mark a wall that should be level or upright instead.', 'info', { actionLabel: 'Mark a wall', onAction: () => { if (referenceImages.includes(refImage)) startMeasuring(refImage, true); } });
+            else if (Math.abs(tilt) < LEVEL_ENOUGH) showToast('This image is already straight.', 'info');
+            else await turnImage(refImage, -tilt);
+        } catch (err) {
+            console.error('The image was not straightened:', err);
+            showToast('The image couldn’t be straightened. Please try again.', 'error');
+        } finally {
+            buttons.forEach(b => { b.disabled = false; });
+        }
+    }
+
+    /** A crooked image that was just added: say so. It's only turned if they want it. */
+    async function offerToStraighten(refImage) {
+        try {
+            const tilt = await tiltOf(refImage);
+            if (tilt === null || Math.abs(tilt) < 0.3 || !referenceImages.includes(refImage)) return;
+            showToast(`This image looks ${Math.abs(tilt).toFixed(1)}° crooked.`, 'info', { actionLabel: 'Straighten', duration: 10000, onAction: () => { if (referenceImages.includes(refImage)) turnImage(refImage, -tilt); } });
+        } catch { /* it's only an offer */ }
+    }
+
+    /**
+     * Turn an image clockwise about its middle, keeping its scale and all of what's on it.
+     * The picture itself is redrawn, so tracing, snapping, exports and the phone apps all see it straight.
+     */
+    async function turnImage(refImage, degrees) {
+        try {
+            const img = await loadPicture(refImage.dataUrl);
+            if (!referenceImages.includes(refImage)) return;
+            const cos = Math.abs(Math.cos(degrees * Math.PI / 180)), sin = Math.abs(Math.sin(degrees * Math.PI / 180));
+            const turned = { width: refImage.width * cos + refImage.height * sin, height: refImage.width * sin + refImage.height * cos };
+            // As sharp as it was, within what a phone's browser can draw
+            const across = img.naturalWidth || refImage.originalWidth || 1000, drawn = /^data:image\/svg/i.test(refImage.dataUrl);
+            const sharp = Math.min((drawn ? Math.max(across, 2400) : across) / refImage.width, 4096 / Math.max(turned.width, turned.height));
+            const sheet = Object.assign(document.createElement('canvas'), { width: Math.round(turned.width * sharp), height: Math.round(turned.height * sharp) });
+            const ctx = sheet.getContext('2d');
+            ctx.imageSmoothingQuality = 'high';
+            ctx.fillStyle = 'white'; // the corners the turn uncovers
+            ctx.fillRect(0, 0, sheet.width, sheet.height);
+            ctx.translate(sheet.width / 2, sheet.height / 2);
+            ctx.rotate(degrees * Math.PI / 180);
+            ctx.drawImage(img, -refImage.width * sharp / 2, -refImage.height * sharp / 2, refImage.width * sharp, refImage.height * sharp);
+            const photo = /^data:image\/jpe?g/i.test(refImage.dataUrl);
+            let dataUrl = sheet.toDataURL(photo ? 'image/jpeg' : 'image/png', 0.92);
+            // A photo saved as PNG would come out several times the size
+            if (!photo && dataUrl.length > 2e6) dataUrl = sheet.toDataURL('image/jpeg', 0.92);
+
+            const snapping = refImage.snapData?.enabled, selected = isElementSelected(refImage, 'referenceImage');
+            if (measuring) cancelDrawing();
+            addToHistory();
+            const old = imageLayer.querySelector(`[data-ref-image-id="${refImage.id}"]`);
+            Object.assign(refImage, {
+                id: newId('ref-image'), // plans are compared by an image's id, not its data
+                dataUrl,
+                x: refImage.x + (refImage.width - turned.width) / 2, y: refImage.y + (refImage.height - turned.height) / 2,
+                ...turned, baseWidth: turned.width, baseHeight: turned.height, originalWidth: sheet.width, originalHeight: sheet.height,
+            });
+            delete refImage.snapData;
+            renderReferenceImage(refImage);
+            old?.replaceWith(imageLayer.lastElementChild);
+            if (selected) selectElement(refImage, 'referenceImage');
+            else showReferenceImageControls(refImage);
+            if (snapping) await toggleReferenceImageSnap(refImage);
+            if (Math.abs(degrees) < 45) showToast(`Straightened by ${Math.abs(degrees).toFixed(1)}°.${walls.length ? ' Walls you’ve drawn stay as they are.' : ''}`, 'success');
+        } catch (err) {
+            console.error('The image was not turned:', err);
+            showToast('The image couldn’t be turned. Please try again.', 'error');
+        }
     }
 
     /** Put an image in the middle of what's on screen. */

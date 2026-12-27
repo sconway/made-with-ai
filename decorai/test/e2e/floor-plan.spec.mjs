@@ -2410,3 +2410,130 @@ test('a harder plan still reads on paper: angles, a curve, small rooms and turne
   }
   expect(seen.errors).toEqual([]);
 });
+
+// ── Straightening a scan ─────────────────────────────────────────────────
+
+/** TRACED, turned clockwise on a gray table, as a photo of it would be. */
+const crooked = (degrees) => TRACED.replace(/<rect width="800" height="600" fill="#fff"\/>/, `<rect width="800" height="600" fill="#d8d4cc"/><g transform="rotate(${degrees} 400 250)">`).replace('</svg>', '</g></svg>');
+const addCrooked = async (page, degrees, svg = crooked(degrees)) => {
+  // As a real photo: a JPEG
+  const jpeg = await page.evaluate(async (text) => {
+    const img = new Image();
+    img.src = `data:image/svg+xml;base64,${btoa(text)}`;
+    await img.decode();
+    const sheet = Object.assign(document.createElement('canvas'), { width: 1600, height: 1200 });
+    sheet.getContext('2d').drawImage(img, 0, 0, 1600, 1200);
+    return sheet.toDataURL('image/jpeg', 0.85).split(',')[1];
+  }, svg);
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(jpeg, 'base64') });
+  await expect(page.locator('#ref-straighten-btn')).toBeVisible();
+};
+/** How far off level the walls in the picture are now, by the app's own measure. */
+const tiltNow = (page, dataUrl) => page.evaluate(async (src) => {
+  const { findTilt } = await import('/src/straighten.js');
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const width = 900, height = Math.round(900 * img.naturalHeight / img.naturalWidth), ctx = Object.assign(document.createElement('canvas'), { width, height }).getContext('2d');
+  ctx.drawImage(img, 0, 0, width, height);
+  return findTilt(ctx.getImageData(0, 0, width, height));
+}, dataUrl);
+
+test('a crooked photo is noticed when it’s added, straightened in one click, and undo takes it back', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addCrooked(page, 4);
+  const toast = page.locator('.toast');
+  await expect(toast).toContainText('This image looks 4.0° crooked.');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/crooked.png` });
+  const before = await picture(page);
+  await toast.getByRole('button', { name: 'Straighten' }).click();
+  await expect(toast).toContainText('Straightened by 4.0°.');
+  const after = await picture(page);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/straightened.png` });
+  expect(Math.abs(await tiltNow(page, after.dataUrl))).toBeLessThan(0.1);
+  // Bigger, to hold its corners, about the same middle and at the same scale
+  expect(after.x + after.width / 2).toBeCloseTo(before.x + before.width / 2, 3);
+  expect(after.y + after.height / 2).toBeCloseTo(before.y + before.height / 2, 3);
+  expect(after.width).toBeCloseTo(before.width * Math.cos(4 * Math.PI / 180) + before.height * Math.sin(4 * Math.PI / 180), -0.5);
+  expect(after.dataUrl).toMatch(/^data:image\/jpeg/);
+
+  await page.locator('#ref-straighten-btn').click();
+  await expect(toast).toContainText('already straight');
+  await page.locator('#ref-image-tips-toggle').click();
+  for (const id of ['#ref-straighten-btn', '#ref-turn-btn', '#ref-level-btn']) {
+    await page.locator(id).scrollIntoViewIfNeeded();
+    expect(await page.locator(id).evaluate((el) => el.scrollWidth <= el.clientWidth), `${id} shows all its words`).toBe(true);
+  }
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/straighten-panel.png` });
+  await undo(page);
+  expect(await picture(page)).toEqual(before);
+  await expect(page.locator('.reference-image')).toHaveCount(1);
+  await redo(page);
+  expect((await picture(page)).dataUrl).toBe(after.dataUrl);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a straight picture is added without a word, and Snap to image follows one that’s turned', async ({ page }) => {
+  await openEditor(page);
+  await addCrooked(page, 0);
+  await page.waitForTimeout(800);
+  await expect(page.locator('.toast')).toHaveCount(0);
+  await page.locator('#ref-trace-btn').click();
+  await expect(page.locator('#ref-trace-btn')).toHaveAttribute('data-snap-enabled', 'true');
+  const before = await picture(page);
+  await page.locator('#ref-turn-btn').click();
+  await expect.poll(async () => (await picture(page)).width).toBeCloseTo(before.height, 3);
+  const after = await picture(page);
+  expect(after.height).toBeCloseTo(before.width, 3);
+  await expect(page.locator('#ref-trace-btn')).toHaveAttribute('data-snap-enabled', 'true');
+  await expect.poll(async () => (await picture(page)).snapData?.naturalWidth).toBe(1200);
+});
+
+test('a wall marked by hand straightens a picture, and drawn walls stay put', async ({ page }) => {
+  const seen = await openEditor(page);
+  await room(page, 2, 2, 6, 6);
+  const walls = await wallLengths(page);
+  await addCrooked(page, -6);
+  await page.locator('#ref-level-btn').click();
+  await expect(page.locator('#ref-scale-note')).toContainText('should be level or upright');
+  await expect(page.locator('#ref-level-btn')).toHaveAttribute('aria-pressed', 'true');
+  // An upright wall: the middle one, from (400, 100) to (400, 400), turned about (400, 250)
+  const lean = 6 * Math.PI / 180;
+  for (const along of [-150, 150]) await page.mouse.click(...await inPicture(page, 400 + Math.sin(lean) * along, 250 + Math.cos(lean) * along));
+  await expect(page.locator('.toast')).toContainText(/Straightened by [56]\.\d°\. Walls you’ve drawn stay/);
+  expect(Math.abs(await tiltNow(page, (await picture(page)).dataUrl))).toBeLessThan(0.4);
+  await expect(page.locator('#measure-line')).toHaveCount(0);
+  await expect(page.locator('#ref-level-btn')).toHaveAttribute('aria-pressed', 'false');
+  expect(await wallLengths(page)).toEqual(walls);
+  // Setting the scale still asks for a length.
+  await page.locator('#ref-level-btn').click();
+  await page.locator('#ref-scale-btn').click();
+  await expect(page.locator('#ref-level-btn')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#ref-scale-note')).toContainText('a length you know');
+  expect(seen.errors).toEqual([]);
+});
+
+test('a picture with nothing straight in it offers marking a wall', async ({ page }) => {
+  await openEditor(page);
+  await addCrooked(page, 0, '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="#eee"/><circle cx="400" cy="300" r="200" fill="#777"/></svg>');
+  await page.locator('#ref-straighten-btn').click();
+  await expect(page.locator('.toast')).toContainText('No straight lines were found');
+  await page.locator('.toast').getByRole('button', { name: 'Mark a wall' }).click();
+  await expect(page.locator('#ref-level-btn')).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('on a phone, a crooked photo can be straightened as it’s added', async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  const seen = await openEditor(page);
+  await page.setViewportSize({ width: 375, height: 740 });
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(crooked(-3)) });
+  const offer = page.locator('.toast').getByRole('button', { name: 'Straighten' });
+  await expect(offer).toBeInViewport({ ratio: 1 });
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/crooked-phone.png` });
+  await offer.tap();
+  await expect(page.locator('.toast')).toContainText('Straightened by 3.0°.');
+  expect(Math.abs(await tiltNow(page, (await picture(page)).dataUrl))).toBeLessThan(0.1);
+  expect(seen.errors).toEqual([]);
+  await context.close();
+});
