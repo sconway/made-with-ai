@@ -11,6 +11,7 @@ import {
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
 import { findTilt, offLevel } from './straighten.js';
+import { canFlatten, flattenPixels, roomAround, trueRatio } from './flatten.js';
 
 // ==========================================
 // FLOOR PLAN EDITOR
@@ -63,6 +64,8 @@ const FloorPlanEditor = (() => {
     let wallDrawPendingStart = null;
     /** Marking a known length on a traced image: { image, from, to, press }, all but the image filled in as it goes. */
     let measuring = null;
+    /** Dragging four corners to flatten a photo: { image, corners, drag }. */
+    let flattening = null;
     /** Which way the wall being drawn runs, as a unit vector, and where it ends now. */
     let wallAim = null;
     let wallEnd = null;
@@ -1144,6 +1147,11 @@ const FloorPlanEditor = (() => {
             return;
         }
         
+        if (flattening) {
+            if (!e.button) pressFrame(e);
+            e.preventDefault?.();
+            return;
+        }
         if (measuring) {
             if (e.button) return;
             e.preventDefault?.();
@@ -1504,6 +1512,10 @@ const FloorPlanEditor = (() => {
             return;
         }
 
+        if (flattening) {
+            moveFrame(e);
+            return;
+        }
         if (measuring) {
             moveMeasure(e);
             return;
@@ -1731,6 +1743,10 @@ const FloorPlanEditor = (() => {
             return;
         }
         
+        if (flattening) {
+            releaseFrame();
+            return;
+        }
         if (measuring) {
             if (e.type !== 'mouseleave') releaseMeasure(e);
             return;
@@ -1894,7 +1910,7 @@ const FloorPlanEditor = (() => {
         const press = pendingPress;
         pendingPress = null;
         clearTimeout(press.timer);
-        if (currentTool === 'wall' && !measuring && !isTypingLength()) {
+        if (currentTool === 'wall' && !measuring && !flattening && !isTypingLength()) {
             wallTouch = { event: press.event, aiming: !!wallStart() };
             if (wallTouch.aiming) { handleMouseMove(press.event); return; }
         }
@@ -1924,6 +1940,9 @@ const FloorPlanEditor = (() => {
                 // The first finger hadn't done anything yet: nothing to undo.
                 clearTimeout(pendingPress.timer);
                 pendingPress = null;
+            } else if (!pinch && flattening) {
+                isPanning = false;
+                releaseFrame();
             } else if (!pinch && measuring) {
                 // Zooming in for a closer look: only what this finger was marking is dropped
                 if (measuring.press && !measuring.press.second) measuring.from = null;
@@ -1975,7 +1994,7 @@ const FloorPlanEditor = (() => {
         const touch = e.touches[0];
         slideWall(touch);
         handleMouseMove({ clientX: touch.clientX, clientY: touch.clientY });
-        if ((measuring && !measuring.to) || (currentTool === 'wall' && referenceImages.length)) showLoupe(touch);
+        if ((measuring && !measuring.to) || (currentTool === 'wall' && referenceImages.length && !flattening)) showLoupe(touch);
     }
     
     /** What's under the finger, enlarged beside it, while tracing or marking an image. */
@@ -2385,7 +2404,7 @@ const FloorPlanEditor = (() => {
                         </button>
                     </div>
                     <ol class="ref-image-tips-list">
-                        <li><strong>Straighten it.</strong> If the image is crooked, click <em>Straighten</em>. If that misses, use <em>Straighten by a wall</em> and mark one that should be level or upright.</li>
+                        <li><strong>Straighten it.</strong> Click <em>Straighten</em>, or mark a wall it should go by. If the photo was taken at an angle, click <em>Flatten a photo</em> instead.</li>
                         <li><strong>Set the scale.</strong> Click <em>Set scale</em> below, mark a length you know, such as a wall with its size written on it, and type how long it is.</li>
                         <li><strong>Turn on snapping.</strong> Click <em>Snap to image</em> below — it detects the dark lines in your image so the wall tool magnetically locks onto them.</li>
                         <li><strong>Trace with the wall tool.</strong> Switch to the wall tool and click along the image's walls. Snapped corners and lines stay pixel-accurate to the underlying drawing.</li>
@@ -2406,6 +2425,9 @@ const FloorPlanEditor = (() => {
                 </div>
                 <div class="control-row">
                     <button type="button" id="ref-level-btn" class="secondary-btn" aria-pressed="false">Straighten by a wall</button>
+                </div>
+                <div class="control-row">
+                    <button type="button" id="ref-flatten-btn" class="secondary-btn" aria-pressed="false">Flatten a photo</button>
                 </div>
                 <div class="control-row resize-info">
                     <small>
@@ -2458,6 +2480,10 @@ const FloorPlanEditor = (() => {
             const again = measuring?.level;
             if (measuring) cancelDrawing();
             if (!again) startMeasuring(refImage, true);
+        });
+        document.getElementById('ref-flatten-btn').addEventListener('click', () => {
+            if (flattening) cancelDrawing();
+            else startFlattening(refImage);
         });
         document.getElementById('ref-straighten-btn').addEventListener('click', () => straightenImage(refImage));
         document.getElementById('ref-turn-btn').addEventListener('click', () => turnImage(refImage, 90));
@@ -2675,6 +2701,7 @@ const FloorPlanEditor = (() => {
     function startMeasuring(refImage, level = false) {
         cancelDrawing();
         deselectAll(); // its handles would take the clicks
+        dismissImageOffer();
         measuring = { image: refImage, level };
         document.getElementById('layout-canvas-wrapper').classList.add('is-measuring');
         document.getElementById(level ? 'ref-level-btn' : 'ref-scale-btn')?.setAttribute('aria-pressed', 'true');
@@ -2830,6 +2857,8 @@ const FloorPlanEditor = (() => {
         });
         document.getElementById('image-scale-cancel').addEventListener('click', cancelDrawing);
         document.getElementById('measure-bar-cancel').addEventListener('click', cancelDrawing);
+        document.getElementById('flatten-cancel').addEventListener('click', cancelDrawing);
+        document.getElementById('flatten-apply').addEventListener('click', flattenImage);
     }
 
     // ── Straightening ─────────────────────────────────────────────────────
@@ -2875,19 +2904,45 @@ const FloorPlanEditor = (() => {
 
     /** A crooked image that was just added: say so. It's only turned if they want it. */
     const panelsAreAway = () => isPhoneLayout() || isShortTouchScreen();
+    let dismissImageOffer = () => {}; // once something is being done about the image, the offer is in the way
     const thenSetScale = (refImage) => ({ actionLabel: 'Set scale', onAction: () => { if (referenceImages.includes(refImage)) startMeasuring(refImage); } });
 
     async function offerToStraighten(refImage) {
         try {
             const tilt = await tiltOf(refImage);
-            if (!referenceImages.includes(refImage)) return;
+            if (!referenceImages.includes(refImage) || measuring || flattening) return;
             if (tilt === null || Math.abs(tilt) < 0.3) {
                 // On a phone the image's tools are behind a button
-                if (panelsAreAway()) showToast('Image added. Set its scale before you trace it.', 'success', { duration: 10000, ...thenSetScale(refImage) });
+                if (panelsAreAway()) dismissImageOffer = showToast('Image added. Set its scale before you trace it.', 'success', { duration: 10000, ...thenSetScale(refImage) });
                 return;
             }
-            showToast(`This image looks ${Math.abs(tilt).toFixed(1)}° crooked.`, 'info', { actionLabel: 'Straighten', duration: 10000, onAction: () => { if (referenceImages.includes(refImage)) turnImage(refImage, -tilt); } });
+            dismissImageOffer = showToast(`This image looks ${Math.abs(tilt).toFixed(1)}° crooked.`, 'info', { actionLabel: 'Straighten', duration: 10000, onAction: () => { if (referenceImages.includes(refImage)) turnImage(refImage, -tilt); } });
         } catch { /* it's only an offer */ }
+    }
+
+    /** Put a redrawn picture in an image's place, `width` × `height` about the same middle, as one step to undo. */
+    async function replacePicture(refImage, sheet, { width, height }) {
+        const photo = /^data:image\/jpe?g/i.test(refImage.dataUrl);
+        let dataUrl = sheet.toDataURL(photo ? 'image/jpeg' : 'image/png', 0.92);
+        // A photo saved as PNG would come out several times the size
+        if (!photo && dataUrl.length > 2e6) dataUrl = sheet.toDataURL('image/jpeg', 0.92);
+
+        const snapping = refImage.snapData?.enabled, selected = isElementSelected(refImage, 'referenceImage');
+        if (measuring || flattening) cancelDrawing();
+        addToHistory();
+        const old = imageLayer.querySelector(`[data-ref-image-id="${refImage.id}"]`);
+        Object.assign(refImage, {
+            id: newId('ref-image'), // plans are compared by an image's id, not its data
+            dataUrl,
+            x: refImage.x + (refImage.width - width) / 2, y: refImage.y + (refImage.height - height) / 2,
+            width, height, baseWidth: width, baseHeight: height, originalWidth: sheet.width, originalHeight: sheet.height,
+        });
+        delete refImage.snapData;
+        renderReferenceImage(refImage);
+        old?.replaceWith(imageLayer.lastElementChild);
+        if (selected) selectElement(refImage, 'referenceImage');
+        else showReferenceImageControls(refImage);
+        if (snapping) await toggleReferenceImageSnap(refImage);
     }
 
     /**
@@ -2911,31 +2966,167 @@ const FloorPlanEditor = (() => {
             ctx.translate(sheet.width / 2, sheet.height / 2);
             ctx.rotate(degrees * Math.PI / 180);
             ctx.drawImage(img, -refImage.width * sharp / 2, -refImage.height * sharp / 2, refImage.width * sharp, refImage.height * sharp);
-            const photo = /^data:image\/jpe?g/i.test(refImage.dataUrl);
-            let dataUrl = sheet.toDataURL(photo ? 'image/jpeg' : 'image/png', 0.92);
-            // A photo saved as PNG would come out several times the size
-            if (!photo && dataUrl.length > 2e6) dataUrl = sheet.toDataURL('image/jpeg', 0.92);
-
-            const snapping = refImage.snapData?.enabled, selected = isElementSelected(refImage, 'referenceImage');
-            if (measuring) cancelDrawing();
-            addToHistory();
-            const old = imageLayer.querySelector(`[data-ref-image-id="${refImage.id}"]`);
-            Object.assign(refImage, {
-                id: newId('ref-image'), // plans are compared by an image's id, not its data
-                dataUrl,
-                x: refImage.x + (refImage.width - turned.width) / 2, y: refImage.y + (refImage.height - turned.height) / 2,
-                ...turned, baseWidth: turned.width, baseHeight: turned.height, originalWidth: sheet.width, originalHeight: sheet.height,
-            });
-            delete refImage.snapData;
-            renderReferenceImage(refImage);
-            old?.replaceWith(imageLayer.lastElementChild);
-            if (selected) selectElement(refImage, 'referenceImage');
-            else showReferenceImageControls(refImage);
-            if (snapping) await toggleReferenceImageSnap(refImage);
+            await replacePicture(refImage, sheet, turned);
             if (Math.abs(degrees) < 45) showToast(`Straightened by ${Math.abs(degrees).toFixed(1)}°.${walls.length ? ' Walls you’ve drawn stay as they are.' : ''}`, 'success', panelsAreAway() ? { duration: 10000, ...thenSetScale(refImage) } : {});
         } catch (err) {
             console.error('The image was not turned:', err);
             showToast('The image couldn’t be turned. Please try again.', 'error');
+        }
+    }
+
+    // ── A photo taken at an angle ─────────────────────────────────────────
+    const CORNER_NAMES = ['Top left', 'Top right', 'Bottom right', 'Bottom left'];
+
+    function startFlattening(refImage) {
+        cancelDrawing();
+        deselectAll();
+        const { x, y, width, height } = refImage;
+        const at = (u, v) => ({ x: x + width * u, y: y + height * v });
+        dismissImageOffer();
+        flattening = { image: refImage, corners: [at(0.15, 0.15), at(0.85, 0.15), at(0.85, 0.85), at(0.15, 0.85)], drag: null };
+        document.getElementById('layout-canvas-wrapper').classList.add('is-flattening');
+        document.getElementById('flatten-bar').hidden = false;
+        document.getElementById('ref-flatten-btn')?.setAttribute('aria-pressed', 'true');
+        // All of the photo in view, above the bar
+        const { clientWidth, clientHeight } = document.getElementById('layout-canvas-wrapper');
+        const high = clientHeight - document.getElementById('flatten-bar').offsetHeight - 16;
+        const left = x * zoom + panOffset.x, top = y * zoom + panOffset.y;
+        if (left < 0 || top < 0 || left + width * zoom > clientWidth || top + height * zoom > high) {
+            const limits = getZoomLimits();
+            zoom = Math.max(limits.min, Math.min(limits.max, Math.min(clientWidth / width, high / height) * 0.92));
+            panOffset = { x: (clientWidth - width * zoom) / 2 - x * zoom, y: (high - height * zoom) / 2 - y * zoom };
+            const level = document.getElementById('zoom-level');
+            if (level) level.textContent = Math.round(zoom * 100) + '%';
+            applyTransform();
+        }
+        drawFrame();
+    }
+
+    function stopFlattening() {
+        if (!flattening) return;
+        flattening = null;
+        hideLoupe();
+        document.getElementById('flatten-frame')?.remove();
+        document.getElementById('flatten-bar').hidden = true;
+        document.getElementById('layout-canvas-wrapper').classList.remove('is-flattening');
+        document.getElementById('ref-flatten-btn')?.setAttribute('aria-pressed', 'false');
+    }
+
+    /** The four corners and the lines between them, the same size at any zoom. */
+    function drawFrame() {
+        if (!flattening) return;
+        const ns = 'http://www.w3.org/2000/svg', { corners: spots } = flattening;
+        let frame = document.getElementById('flatten-frame');
+        if (!frame) {
+            frame = document.createElementNS(ns, 'g');
+            frame.id = 'flatten-frame';
+            frame.appendChild(document.createElementNS(ns, 'polygon'));
+            CORNER_NAMES.forEach((name, i) => {
+                const handle = frame.appendChild(document.createElementNS(ns, 'circle'));
+                handle.setAttribute('tabindex', '0');
+                handle.setAttribute('role', 'button');
+                handle.setAttribute('aria-label', `${name} corner. Arrow keys move it.`);
+                handle.addEventListener('keydown', (e) => {
+                    const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+                    if (!way || !flattening) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const by = (e.shiftKey ? 10 : 1) / zoom, p = flattening.corners[i];
+                    moveFrameCorner(i, { x: p.x + way[0] * by, y: p.y + way[1] * by });
+                });
+            });
+            document.getElementById('floor-plan-group').appendChild(frame);
+        }
+        const [outline, ...handles] = frame.children, good = canFlatten(spots);
+        outline.setAttribute('points', spots.map(p => `${p.x},${p.y}`).join(' '));
+        outline.setAttribute('stroke-width', 2 / zoom);
+        frame.classList.toggle('is-wrong', !good);
+        handles.forEach((h, i) => {
+            h.setAttribute('cx', spots[i].x);
+            h.setAttribute('cy', spots[i].y);
+            h.setAttribute('r', 9 / zoom);
+            h.setAttribute('stroke-width', 2.5 / zoom);
+        });
+        document.getElementById('flatten-apply').disabled = !good;
+        document.getElementById('flatten-bar-text').textContent = good ? 'Put the dots on the plan’s corners' : 'That isn’t a rectangle';
+    }
+
+    /** A corner stays on its image. */
+    function moveFrameCorner(i, to) {
+        const { image, corners: spots } = flattening;
+        spots[i] = { x: Math.max(image.x, Math.min(image.x + image.width, to.x)), y: Math.max(image.y, Math.min(image.y + image.height, to.y)) };
+        drawFrame();
+    }
+
+    /** The nearest corner within reach follows from wherever it's grabbed; anywhere else moves the view. */
+    function pressFrame(e) {
+        const pos = getMousePos(e, true), reach = 44 / zoom;
+        const far = flattening.corners.map(p => Math.hypot(p.x - pos.x, p.y - pos.y)), i = far.indexOf(Math.min(...far));
+        if (far[i] <= reach) {
+            const p = flattening.corners[i];
+            flattening.drag = { i, dx: p.x - pos.x, dy: p.y - pos.y };
+            showFrameLoupe();
+        } else {
+            isPanning = true;
+            panStart = { x: e.clientX, y: e.clientY };
+        }
+    }
+
+    function moveFrame(e) {
+        if (!flattening.drag) return;
+        const { i, dx, dy } = flattening.drag, pos = getMousePos(e, true);
+        moveFrameCorner(i, { x: pos.x + dx, y: pos.y + dy });
+        showFrameLoupe();
+    }
+
+    function showFrameLoupe() {
+        const p = flattening.corners[flattening.drag.i], rect = svg.getBoundingClientRect();
+        showLoupe({ clientX: p.x * zoom + panOffset.x + rect.left, clientY: p.y * zoom + panOffset.y + rect.top });
+    }
+
+    function releaseFrame() {
+        flattening.drag = null;
+        hideLoupe();
+    }
+
+    async function flattenImage() {
+        if (!flattening || !canFlatten(flattening.corners)) return;
+        const { image, corners: spots } = flattening, button = document.getElementById('flatten-apply');
+        button.disabled = true;
+        try {
+            const img = await loadPicture(image.dataUrl);
+            if (flattening?.image !== image || !referenceImages.includes(image)) return;
+            // The photo as it's shown, no bigger than a phone's browser can work through
+            const natural = img.naturalWidth || image.originalWidth || 1000;
+            const sharp = Math.min(natural / image.width, 3000 / Math.max(image.width, image.height));
+            const from = Object.assign(document.createElement('canvas'), { width: Math.round(image.width * sharp), height: Math.round(image.height * sharp) });
+            const ctx = from.getContext('2d', { willReadFrequently: true });
+            ctx.fillStyle = 'white';
+            ctx.fillRect(0, 0, from.width, from.height);
+            ctx.drawImage(img, 0, 0, from.width, from.height);
+            const photo = ctx.getImageData(0, 0, from.width, from.height);
+            const marks = spots.map(p => ({ x: (p.x - image.x) / image.width * from.width, y: (p.y - image.y) / image.height * from.height }));
+
+            const ratio = trueRatio(marks, photo), around = roomAround(marks, photo);
+            const long = (a, b) => Math.hypot(marks[a].x - marks[b].x, marks[a].y - marks[b].y);
+            // As many pixels as its longest sides had
+            const across = Math.max(long(0, 1), long(3, 2), Math.max(long(0, 3), long(1, 2)) * ratio);
+            const whole = { width: across * (1 + around.left + around.right), height: across / ratio * (1 + around.top + around.bottom) };
+            const by = Math.min(1, 3000 / Math.max(whole.width, whole.height));
+            const sheet = Object.assign(document.createElement('canvas'), { width: Math.max(1, Math.round(whole.width * by)), height: Math.max(1, Math.round(whole.height * by)) });
+            const flat = sheet.getContext('2d').createImageData(sheet.width, sheet.height);
+            flattenPixels(photo, marks, flat, around);
+            sheet.getContext('2d').putImageData(flat, 0, 0);
+
+            // About as big on the plan as it was; how big it really is takes a known length
+            const size = Math.min(image.width / whole.width, image.height / whole.height);
+            await replacePicture(image, sheet, { width: whole.width * size, height: whole.height * size });
+            showToast('Photo flattened. Set its scale next, or again if you had.', 'success', { duration: 10000, ...thenSetScale(image) });
+        } catch (err) {
+            console.error('The photo was not flattened:', err);
+            showToast('The photo couldn’t be flattened. Please try again.', 'error');
+        } finally {
+            button.disabled = false;
         }
     }
 
@@ -2958,6 +3149,7 @@ const FloorPlanEditor = (() => {
     
     function removeReferenceImage(id) {
         if (measuring?.image.id === id) stopMeasuring();
+        if (flattening?.image.id === id) stopFlattening();
         referenceImages = referenceImages.filter(img => img.id !== id);
         
         const imgEl = imageLayer.querySelector(`[data-ref-image-id="${id}"]`);
@@ -4510,6 +4702,7 @@ const FloorPlanEditor = (() => {
         removeMagneticIndicator();
         
         stopMeasuring();
+        stopFlattening();
 
         // Also cancel door/window placement
         openingStartPoint = null;
@@ -5623,7 +5816,7 @@ const FloorPlanEditor = (() => {
             return document.querySelector('.ref-image-controls');
         });
         document.getElementById('layout-toolbar')?.addEventListener('click', (e) => {
-            if (e.target.closest('#ref-scale-btn, #ref-level-btn, #ref-straighten-btn, #ref-turn-btn, #ref-center-btn, #ref-delete-btn')) closeImageTools();
+            if (e.target.closest('#ref-scale-btn, #ref-level-btn, #ref-straighten-btn, #ref-turn-btn, #ref-flatten-btn, #ref-center-btn, #ref-delete-btn')) closeImageTools();
         });
     }
 
@@ -8668,6 +8861,7 @@ const FloorPlanEditor = (() => {
         }
         moveLengthField();
         drawMeasure();
+        drawFrame();
         if (handlesZoom !== zoom && onlyImagesSelected() && document.querySelector('.scale-handle')) showScaleHandles();
         // Keep grid sized to fill viewport regardless of pan/zoom
         const gridBg = document.getElementById('grid-background');

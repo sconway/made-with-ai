@@ -2120,6 +2120,7 @@ test('centering, fading and removing an image can each be undone in one step', a
   expect(Math.abs((b.left + b.right) / 2 - plan.x - plan.width / 2)).toBeLessThan(2);
   expect(Math.abs((b.top + b.bottom) / 2 - plan.y - plan.height / 2)).toBeLessThan(2);
   await page.locator('#ref-center-btn').click(); // already there: nothing to undo
+  await page.locator('#ref-opacity').scrollIntoViewIfNeeded();
   const slider = await page.locator('#ref-opacity').boundingBox();
   await pull(page, slider.x + slider.width / 2, slider.y + slider.height / 2, slider.width / 3, 0);
   expect((await picture(page)).opacity).toBeGreaterThan(0.7);
@@ -2741,3 +2742,185 @@ test('on a phone held sideways an image can be added and set to scale', async ({
   expect(seen.errors).toEqual([]);
   await context.close();
 });
+
+// ── A photo taken at an angle ────────────────────────────────────────────
+
+/** Where a phone, leaned back and to the side over TRACED's middle, sees a spot of it: photo pixels of 1600 × 1200. */
+const LEAN = 28 * Math.PI / 180, SIDE = 14 * Math.PI / 180;
+function seenAt(x, y) {
+  let [u, v, z] = [x - 400, y - 250, 0];
+  [v, z] = [v * Math.cos(LEAN) - z * Math.sin(LEAN), v * Math.sin(LEAN) + z * Math.cos(LEAN)];
+  [u, z] = [u * Math.cos(SIDE) + z * Math.sin(SIDE), -u * Math.sin(SIDE) + z * Math.cos(SIDE)];
+  return [800 + 1280 * u / (z + 800), 600 + 1280 * v / (z + 800)];
+}
+const ROOM = [[100, 100], [700, 100], [700, 400], [100, 400]];
+/** Add that photo. In the plan's units it's still 800 × 600, so inPicture can point at it. */
+async function addAngled(page) {
+  const jpeg = await page.evaluate(async ([svg, sheet]) => {
+    const img = new Image();
+    img.src = `data:image/svg+xml;base64,${btoa(svg)}`;
+    await img.decode();
+    const photo = Object.assign(document.createElement('canvas'), { width: 1600, height: 1200 }), ctx = photo.getContext('2d');
+    ctx.fillStyle = '#8a7a68'; // a table
+    ctx.fillRect(0, 0, 1600, 1200);
+    // Small triangles of the sheet, each where the camera sees it
+    for (const [from, to] of sheet) {
+      const [[x0, y0], [x1, y1], [x2, y2]] = from, [[u0, v0], [u1, v1], [u2, v2]] = to;
+      const under = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
+      const line = (a, b, c) => { const p = ((b - a) * (y2 - y0) - (c - a) * (y1 - y0)) / under, q = ((c - a) * (x1 - x0) - (b - a) * (x2 - x0)) / under; return [p, q, a - p * x0 - q * y0]; };
+      const [a, c, e] = line(u0, u1, u2), [b, d, f] = line(v0, v1, v2);
+      const [mx, my] = [(u0 + u1 + u2) / 3, (v0 + v1 + v2) / 3], out = (x, y) => [mx + (x - mx) * 1.04, my + (y - my) * 1.04]; // no seams
+      ctx.save();
+      ctx.beginPath();
+      to.forEach(([x, y]) => ctx.lineTo(...out(x, y)));
+      ctx.clip();
+      ctx.setTransform(a, b, c, d, e, f);
+      ctx.drawImage(img, 0, 0, 800, 600);
+      ctx.restore();
+    }
+    return photo.toDataURL('image/jpeg', 0.9).split(',')[1];
+  }, [TRACED, Array.from({ length: 16 * 12 }, (_, n) => [n % 16 * 50, Math.floor(n / 16) * 50]).flatMap(([x, y]) => [[[x, y], [x + 50, y], [x, y + 50]], [[x + 50, y + 50], [x, y + 50], [x + 50, y]]]).map((t) => [t, t.map((p) => seenAt(...p))])]);
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(jpeg, 'base64') });
+  await expect(page.locator('.reference-image')).toBeVisible();
+}
+/** Where a corner of the room is on the screen, in the photo as it was taken. */
+const inPhoto = async (page, [x, y]) => { const [px, py] = seenAt(x, y); return inPicture(page, px / 2, py / 2); };
+/** Where the dark lines are, as shares of the picture: the room's left, right, top, bottom and the wall inside, read along two rows and two columns. */
+const wallsIn = (page, dataUrl) => page.evaluate(async (src) => {
+  const img = new Image();
+  img.src = src;
+  await img.decode();
+  const { naturalWidth: w, naturalHeight: h } = img, ctx = Object.assign(document.createElement('canvas'), { width: w, height: h }).getContext('2d');
+  ctx.drawImage(img, 0, 0);
+  const { data } = ctx.getImageData(0, 0, w, h);
+  const along = (n, at) => {
+    const runs = [];
+    for (let i = 0, start = -1; i <= n; i++) {
+      const dark = i < n && data[at(i) * 4] < 75;
+      if (dark && start < 0) start = i;
+      if (!dark && start >= 0) { if (i - start > 3) runs.push((start + i) / 2); start = -1; }
+    }
+    return runs;
+  };
+  return { w, h, rows: [0.4, 0.6].map((v) => along(w, (i) => Math.floor(v * h) * w + i)), columns: [0.35, 0.65].map((u) => along(h, (i) => i * w + Math.floor(u * w))) };
+}, dataUrl);
+/** The room is square and twice as wide as it's deep, with its middle wall in the middle. */
+async function expectFlat(page) {
+  const { rows, columns } = await wallsIn(page, (await picture(page)).dataUrl);
+  for (const row of rows) expect(row).toHaveLength(3);
+  for (const column of columns) expect(column).toHaveLength(2);
+  const [[left, middle, right], below] = rows, [[top, bottom], further] = columns, wide = right - left;
+  for (const [i, x] of [left, middle, right].entries()) expect(Math.abs(below[i] - x) / wide).toBeLessThan(0.01);
+  for (const [i, y] of [top, bottom].entries()) expect(Math.abs(further[i] - y) / wide).toBeLessThan(0.01);
+  expect((middle - left) / wide).toBeCloseTo(0.5, 1);
+  expect(wide / (bottom - top)).toBeGreaterThan(1.92);
+  expect(wide / (bottom - top)).toBeLessThan(2.08);
+}
+const corner = (page, i) => page.locator('#flatten-frame circle').nth(i);
+const centre = async (locator) => { const b = await locator.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+
+test('dragging four corners flattens a photo taken at an angle, and undo takes it back', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addAngled(page);
+  const before = await picture(page);
+  const start = page.locator('#ref-flatten-btn'), bar = page.locator('#flatten-bar'), apply = page.locator('#flatten-apply');
+  await start.click();
+  await expect(bar).toContainText('Put the dots on the plan’s corners');
+  await expect(start).toHaveAttribute('aria-pressed', 'true');
+  for (const [i, spot] of ROOM.entries()) {
+    await page.mouse.move(...await centre(corner(page, i)));
+    await page.mouse.down();
+    await page.mouse.move(...await inPhoto(page, spot), { steps: 4 });
+    await expect(page.locator('#touch-loupe')).toBeVisible();
+    if (i === 2) await shot(page, 'flatten-corners');
+    await page.mouse.up();
+    await expect(page.locator('#touch-loupe')).toBeHidden();
+  }
+  expect(await picture(page)).toEqual(before);
+  await apply.click();
+  await expect(page.locator('.toast')).toContainText('Photo flattened');
+  await expect(bar).toBeHidden();
+  await expect(page.locator('#flatten-frame')).toHaveCount(0);
+  await shot(page, 'flattened');
+  await expectFlat(page);
+  const after = await picture(page);
+  expect(after.x + after.width / 2).toBeCloseTo(before.x + before.width / 2, 3);
+  // Straight on to the next step
+  await page.locator('.toast').getByRole('button', { name: 'Set scale' }).click();
+  await expect(page.locator('#ref-scale-btn')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await undo(page);
+  expect(await picture(page)).toEqual(before);
+  expect(seen.errors).toEqual([]);
+});
+
+test('corners that cross can’t be flattened, the arrow keys move one, and Escape leaves the photo alone', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addAngled(page);
+  const before = await picture(page);
+  await page.locator('#ref-flatten-btn').click();
+  const at0 = await centre(corner(page, 0)), at1 = await centre(corner(page, 1));
+  await pull(page, ...at0, at1[0] - at0[0] + 60, 30);
+  await expect(page.locator('#flatten-apply')).toBeDisabled();
+  await expect(page.locator('#flatten-bar')).toContainText('isn’t a rectangle');
+  await pull(page, ...await centre(corner(page, 0)), at0[0] - at1[0] - 60, -30);
+  await expect(page.locator('#flatten-apply')).toBeEnabled();
+  await corner(page, 2).focus();
+  const was = await centre(corner(page, 2));
+  await page.keyboard.press('ArrowLeft');
+  await page.keyboard.press('Shift+ArrowUp');
+  const now = await centre(corner(page, 2));
+  expect(now[0] - was[0]).toBeCloseTo(-1, 0);
+  expect(now[1] - was[1]).toBeCloseTo(-10, 0);
+  // Away from the dots, a drag moves the view
+  const box = await page.locator('.reference-image').boundingBox();
+  await pull(page, box.x + box.width / 2, box.y + box.height / 2, 30, 20);
+  expect((await page.locator('.reference-image').boundingBox()).x - box.x).toBeCloseTo(30, 0);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#flatten-bar')).toBeHidden();
+  await expect(page.locator('#flatten-frame')).toHaveCount(0);
+  expect(await picture(page)).toEqual(before);
+  // Any other tool ends it as well.
+  await page.locator('#ref-flatten-btn').click();
+  await tool(page, 'wall');
+  await expect(page.locator('#flatten-bar')).toBeHidden();
+  expect(seen.errors).toEqual([]);
+});
+
+for (const [how, width, height] of [['', 375, 740], [' this small', 320, 568], [' held sideways', 844, 390]]) {
+  test(`on a phone${how}, a photo is flattened with a finger`, async ({ browser }) => {
+    const { context, page, seen } = await phone(browser, width, height);
+    await addAngled(page);
+    if (width > 768) await page.locator('#layout-toolbar-toggle').tap();
+    else await page.locator('#image-tools-toggle').tap();
+    await page.locator('#ref-flatten-btn').tap();
+    if (width > 768) await page.locator('#layout-toolbar-toggle').tap();
+    const bar = await page.locator('#flatten-bar').boundingBox(), room = await page.locator('#layout-canvas-wrapper').boundingBox();
+    expect(bar.x).toBeGreaterThanOrEqual(room.x);
+    expect(bar.x + bar.width).toBeLessThanOrEqual(room.x + room.width);
+    expect(bar.height).toBeLessThan(75);
+    // The whole photo is clear of the bar, and the offer to straighten is gone
+    const shown = await page.locator('.reference-image').boundingBox();
+    expect(shown.y).toBeGreaterThanOrEqual(room.y);
+    expect(shown.y + shown.height).toBeLessThanOrEqual(bar.y);
+    await expect(page.locator('.toast')).toHaveCount(0);
+    for (const id of ['#flatten-cancel', '#flatten-apply']) {
+      const b = await page.locator(id).boundingBox();
+      expect(b.height).toBeGreaterThanOrEqual(44);
+      await page.locator(id).click({ trial: true });
+    }
+    for (const [i, spot] of ROOM.entries()) {
+      // Grabbed a little off the dot, it keeps that distance: the finger needn't cover it
+      const [x, y] = await centre(corner(page, i)), [tx, ty] = await inPhoto(page, spot);
+      await slide(page, [x + 12, y + 14], [tx + 12, ty + 14], async () => {
+        await expect(page.locator('#touch-loupe')).toBeVisible();
+        if (i === 1) await shot(page, `flatten-phone-${width}`);
+      });
+    }
+    await page.locator('#flatten-apply').tap();
+    await expect(page.locator('.toast')).toContainText('Photo flattened');
+    await expectFlat(page);
+    expect(seen.errors).toEqual([]);
+    await context.close();
+  });
+}
