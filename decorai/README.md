@@ -453,8 +453,8 @@ and the events only appear in the server log as `[gen] {...}` lines.
 
 ## Server API for the native apps
 
-The iOS and Android apps aren't built yet; these routes are ready for them. The
-web app uses none of them. Every route needs a signed-in account.
+These routes are for the iOS and Android apps in `../decorai-mobile`. The web
+app uses none of them. Every route needs a signed-in account.
 
 | Route | What it does |
 | --- | --- |
@@ -462,6 +462,7 @@ web app uses none of them. Every route needs a signed-in account.
 | `POST /api/jobs` | Start a picture: `{ clientKey, kind, premium, photo, … }`. Answers 202 at once. `kind` is `redesign`, `edit`, `lighting`, `feng-shui`, `region`, `erase`, `upscale` or `room-render`; `lib/jobSpec.js` lists each one's fields. |
 | `GET /api/jobs/<id>?wait=25` | The job, as soon as it's done or after 25 seconds. `GET /api/jobs` lists the latest. |
 | `PUT /api/devices`, `DELETE /api/devices/<token>` | Which phones get "Your design is ready". |
+| `POST /api/purchases` | Something bought in an app: `{ store, product, receipt }`. 204 once it's recorded. |
 | `DELETE /api/account` | Delete the account: `{ "confirm": "DELETE" }`. |
 
 - **Photos by reference.** Wherever a route takes a photo, `photo:<sha256>` or
@@ -479,7 +480,44 @@ web app uses none of them. Every route needs a signed-in account.
 - **Push** goes straight to Apple and Google: `APNS_*` and `FCM_SERVICE_ACCOUNT`
   in `.env.example`. Without them jobs work and nothing is sent.
 - **Subscriptions** are one row per store in `subscription_entitlements`;
-  `user_subscriptions` holds the best of them. Only Stripe writes there so far.
+  `user_subscriptions` holds the best of them.
+
+### Selling in the apps
+
+`lib/storePurchases.js` records what's bought through the App Store and Google
+Play. Until a store is set up here, its app shows nothing for sale. The product
+ids are in `../decorai-mobile/README.md`.
+
+1. Run `sql/subscription_entitlements.sql`, then `sql/store_purchases.sql`.
+2. **Apple.** Set `APPLE_IAP_BUNDLE_ID=app.decorait`. In App Store Connect → the
+   app → App Information → App Store Server Notifications, set both the
+   production and the sandbox URL to `https://www.decorait.app/webhook/apple`,
+   version 2.
+3. **Google.** In Google Cloud, turn on the Google Play Android Developer API
+   and make a service account; in the Play Console → Users and permissions,
+   invite it and let it view financial data and manage orders and
+   subscriptions. Its JSON key goes in `GOOGLE_PLAY_SERVICE_ACCOUNT`, with
+   `GOOGLE_PLAY_PACKAGE_NAME=app.decorait`.
+4. **Google's notifications.** Make a Pub/Sub topic that
+   `google-play-developer-notifications@system.gserviceaccount.com` may publish
+   to, and give it to the Play Console → Monetization setup. Add a push
+   subscription to `https://www.decorait.app/webhook/google` with
+   authentication on. Its service account goes in `GOOGLE_PLAY_PUSH_EMAIL` and
+   its audience in `GOOGLE_PLAY_PUSH_AUDIENCE`.
+
+Google stays off until all four of its settings are there: without the
+notifications, a renewal would never arrive and people would lose a plan they
+pay for.
+
+**Test purchases** cost nothing, so they're refused unless
+`STORE_TEST_PURCHASES=on`. Turn it on for TestFlight, for Google's license
+testers, and **while Apple reviews the app**: the reviewers buy with test
+purchases on the live server, and reject an app where that fails. Testers get
+real tokens meanwhile; `is_test` in `store_purchases` marks them.
+
+A refund takes back the tokens that haven't been spent, and never leaves a
+balance below zero. A deleted account's purchases stay in `store_purchases`
+without the person, so a receipt can't be used again.
 
 ### Deleting an account
 
@@ -510,6 +548,8 @@ Before opening the app to the public, complete this checklist:
    - `sql/subscription_entitlements.sql` — one row per subscription, whichever
      store sold it. Copies today's Stripe subscribers in. Until it is run Stripe
      writes `user_subscriptions` directly.
+   - `sql/store_purchases.sql` — what's bought in the native apps; run it after
+     the one above. Until it is run they have nothing for sale.
 2. **Enable "Confirm email"** in Supabase (Authentication → Providers → Email). The
    server also enforces this on every paid endpoint (`requireConfirmed`), so disposable
    accounts can't farm the AI providers — but the dashboard toggle should be on too.

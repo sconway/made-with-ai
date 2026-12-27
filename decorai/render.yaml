@@ -157,3 +157,17 @@ services:
         sync: false
       - key: FCM_SERVICE_ACCOUNT
         sync: false
+      # Selling in the native apps (optional; README, "Selling in the apps").
+      # Run sql/store_purchases.sql first.
+      - key: APPLE_IAP_BUNDLE_ID
+        sync: false
+      - key: GOOGLE_PLAY_PACKAGE_NAME
+        sync: false
+      - key: GOOGLE_PLAY_SERVICE_ACCOUNT
+        sync: false
+      - key: GOOGLE_PLAY_PUSH_EMAIL
+        sync: false
+      - key: GOOGLE_PLAY_PUSH_AUDIENCE
+        sync: false
+      - key: STORE_TEST_PURCHASES
+        sync: false

@@ -8,8 +8,9 @@
  * Unit-tested in test/unit/push.test.mjs with fake senders.
  */
 
-import { createPrivateKey, createSign, sign } from 'node:crypto';
+import { createPrivateKey, sign } from 'node:crypto';
 import http2 from 'node:http2';
+import { createGoogleSignIn, parseServiceAccount } from './googleAuth.js';
 
 const MAX_DEVICES = 10;
 const b64url = (v) => Buffer.from(v).toString('base64url');
@@ -21,10 +22,8 @@ function apnsConfig(env) {
 
 function fcmConfig(env, warn) {
   if (!env.FCM_SERVICE_ACCOUNT) return null;
-  try {
-    const a = JSON.parse(env.FCM_SERVICE_ACCOUNT);
-    if (a.project_id && a.client_email && a.private_key) return a;
-  } catch { /* fall through */ }
+  const account = parseServiceAccount(env.FCM_SERVICE_ACCOUNT);
+  if (account) return account;
   warn('[push] FCM_SERVICE_ACCOUNT is not a service account JSON — Android notifications are off');
   return null;
 }
@@ -84,27 +83,7 @@ export function createApnsSender(config, { connect = http2.connect, now = Date.n
 
 /** Sends one alert to one Android device. */
 export function createFcmSender(account, { fetchImpl, now = Date.now } = {}) {
-  let access = null;
-  let until = 0;
-  async function bearer() {
-    if (access && now() < until) return access;
-    const iat = Math.floor(now() / 1000);
-    const head = `${b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.${b64url(JSON.stringify({
-      iss: account.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging',
-      aud: 'https://oauth2.googleapis.com/token', iat, exp: iat + 3600,
-    }))}`;
-    const assertion = `${head}.${createSign('RSA-SHA256').update(head).sign(account.private_key, 'base64url')}`;
-    const response = await fetchImpl('https://oauth2.googleapis.com/token', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }).toString(),
-    });
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || !data.access_token) throw new Error(`Google sign-in failed (${response.status})`);
-    access = data.access_token;
-    until = now() + ((data.expires_in || 3600) - 300) * 1000;
-    return access;
-  }
+  const bearer = createGoogleSignIn(account, 'https://www.googleapis.com/auth/firebase.messaging', { fetchImpl, now });
   return async (device, { title, body, data }) => {
     try {
       const response = await fetchImpl(`https://fcm.googleapis.com/v1/projects/${account.project_id}/messages:send`, {

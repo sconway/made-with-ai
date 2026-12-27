@@ -28,6 +28,8 @@ import { createJobStore } from './lib/jobStore.js';
 import { createJobs, createJobsRouter } from './lib/jobs.js';
 import { createPush } from './lib/push.js';
 import { createEntitlements } from './lib/entitlements.js';
+import { createStorePurchases, storeConfig, PurchaseError } from './lib/storePurchases.js';
+import { NotGenuineError } from './lib/appleJws.js';
 import { createAccounts, DeleteAccountError } from './lib/account.js';
 import { createQuota } from './lib/quota.js';
 import { createFreeDailyCap } from './lib/freeDailyCap.js';
@@ -618,6 +620,25 @@ refreshRoomsReady().then((ready) => {
 // sql/subscription_entitlements.sql.
 const entitlements = createEntitlements({ supabase });
 const push = createPush({ supabase, fetchImpl: fetch });
+
+// Purchases made in the apps. Off until a store's settings are there and
+// sql/store_purchases.sql has been run; re-checked like rooms.
+const storePurchases = createStorePurchases({ supabase, fetchImpl: fetch, config: storeConfig(process.env) });
+let storePurchasesReady = false;
+let storePurchasesCheckedAt = 0;
+async function refreshStorePurchasesReady() {
+  if (storePurchasesReady || !storePurchases.stores.length) return storePurchasesReady;
+  if (Date.now() - storePurchasesCheckedAt < 60_000) return false;
+  storePurchasesCheckedAt = Date.now();
+  storePurchasesReady = await storePurchases.probe().catch(() => false);
+  if (storePurchasesReady) console.log(`[purchases] Selling in the apps: ${storePurchases.stores.join(', ')}`);
+  return storePurchasesReady;
+}
+refreshStorePurchasesReady().then((ready) => {
+  if (!ready && supabase && storePurchases.stores.length) {
+    console.warn('[purchases] store_purchases table not found — the apps have nothing for sale. Run sql/store_purchases.sql in Supabase.');
+  }
+});
 const photos = createPhotos({ supabase, bucket: DESIGNS_STORAGE_BUCKET });
 
 /** An image one of this account's requests refers to: a photo it sent, or what one of its jobs made. */
@@ -947,6 +968,33 @@ app.post('/webhook/stripe', express.raw({ type: 'application/json' }), async (re
   }
 
   res.json({ received: true });
+});
+
+// ── The app stores: renewals, cancellations, refunds (lib/storePurchases.js) ──
+// Before the rate limiter, like Stripe. An error has the store send it again.
+const storeBody = express.json({ limit: '1mb' });
+app.post('/webhook/apple', storeBody, async (req, res) => {
+  if (!storePurchases.stores.includes('apple')) return res.status(404).end();
+  try {
+    const result = await storePurchases.hearApple(req.body?.signedPayload);
+    console.log(`[purchases] Apple notification: ${result}`);
+    res.status(200).end();
+  } catch (err) {
+    console.error('[purchases] Apple notification failed:', err?.message || err);
+    res.status(err instanceof NotGenuineError ? 400 : 500).end();
+  }
+});
+app.post('/webhook/google', storeBody, async (req, res) => {
+  if (!storePurchases.stores.includes('google')) return res.status(404).end();
+  try {
+    if (!(await storePurchases.fromGoogle(req.headers.authorization))) return res.status(401).end();
+    const result = await storePurchases.hearGoogle(req.body);
+    console.log(`[purchases] Google notification: ${result}`);
+    res.status(204).end();
+  } catch (err) {
+    console.error('[purchases] Google notification failed:', err?.message || err);
+    res.status(500).end();
+  }
 });
 
 // Request bodies carry base64 images. The browser now downscales every room
@@ -2809,6 +2857,8 @@ app.get('/api/config', (req, res) => {
     roomsEnabled: roomsReady,
     // The native apps' generation jobs (needs sql/generation_jobs.sql).
     jobsEnabled: jobsReady,
+    // The app stores whose purchases can be recorded (needs sql/store_purchases.sql).
+    storePurchases: storePurchasesReady ? storePurchases.stores : [],
     // Drag the furniture on a result: 'on', 'preview' (browsers that opened ?rearrange=1) or 'off'.
     rearrange: process.env.OPENAI_API_KEY ? REARRANGE_MODE : 'off',
   });
@@ -2817,6 +2867,7 @@ app.get('/api/config', (req, res) => {
   refreshShareLinksReady().catch(() => {});
   refreshRoomsReady().catch(() => {});
   refreshJobsReady().catch(() => {});
+  refreshStorePurchasesReady().catch(() => {});
 });
 
 // How many pre-signup generations this visitor has left. Issues the device
@@ -3842,6 +3893,30 @@ app.delete('/api/devices/:token', async (req, res) => {
     res.status(204).end();
   } catch (err) {
     console.error('Error in DELETE /api/devices/:token:', err);
+    res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// A purchase made in one of the apps, right after paying. The app sends it until
+// it gets a 2xx or a code it knows, so it may come more than once.
+const purchaseLimiter = createRateLimiter({
+  name: 'purchases',
+  store: rateStore,
+  windowMs: 10 * ONE_MIN,
+  max: 60,
+  keyFn: (req) => userKey(req) || ipKey(req),
+  message: 'Too many tries. Please wait a few minutes.',
+});
+app.post('/api/purchases', purchaseLimiter, async (req, res) => {
+  try {
+    const user = await getAuthUser(req, res);
+    if (!user) return;
+    if (!(await refreshStorePurchasesReady())) return res.status(503).json({ error: 'Not available', code: 'PURCHASES_OFF' });
+    await storePurchases.take(user.id, req.body || {});
+    res.status(204).end();
+  } catch (err) {
+    if (err instanceof PurchaseError) return res.status(err.status).json({ error: 'That purchase couldn’t be added', code: err.code });
+    console.error('Error in POST /api/purchases:', err?.message || err);
     res.status(500).json({ error: 'Server error' });
   }
 });

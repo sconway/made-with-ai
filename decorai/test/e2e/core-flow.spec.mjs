@@ -5174,3 +5174,51 @@ test('selecting or brushing on a result moves nothing on the page, from the pres
     await context.close();
   }));
 });
+
+test('leaving an editor with unsaved changes moves the header back to Redesign, once it closes', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
+  const page = await context.newPage();
+  await signIn(page);
+  await mockBackend(page);
+  await page.goto('/');
+  const current = page.locator('.workspace-tab[aria-current="page"]');
+  for (const { tab, name, path, screen, back, change } of [
+    {
+      tab: '#layout-editor-btn', name: 'Floor Plan', path: '/plan', screen: '#layout-editor-screen', back: '#layout-editor-back-btn',
+      change: async () => {
+        await page.locator('.floor-tool[data-tool="wall"]').click();
+        const b = await page.locator('#layout-canvas-wrapper').boundingBox();
+        await page.mouse.click(b.x + b.width * 0.4, b.y + b.height * 0.25);
+        await page.mouse.move(b.x + b.width * 0.6, b.y + b.height * 0.25, { steps: 5 });
+        await page.mouse.click(b.x + b.width * 0.6, b.y + b.height * 0.25);
+      },
+    },
+    {
+      tab: '#woodworking-editor-btn', name: 'Woodworking', path: '/build', screen: '#woodworking-editor-screen', back: '#woodworking-editor-screen [data-action="back"]',
+      change: async () => {
+        await page.locator('[data-ww-project-name]').fill('Bookcase');
+        await page.keyboard.press('Enter');
+      },
+    },
+  ]) {
+    await page.locator(tab).click();
+    await expect(page.locator(screen)).toBeVisible();
+    await expect(page).toHaveURL(path);
+    await change();
+
+    // Staying: still in the editor, at its address.
+    await page.locator(back).click();
+    await page.locator('#confirm-modal-cancel').click();
+    await expect(page.locator(screen)).toBeVisible();
+    await expect(current).toHaveText(name);
+    await expect(page).toHaveURL(path);
+
+    await page.locator(back).click();
+    await page.locator('#confirm-modal-confirm').click();
+    await expect(page.locator(screen)).toBeHidden();
+    await expect(current).toHaveText('Redesign');
+    await expect(page.locator('.workspace-tab.is-active')).toHaveText('Redesign');
+    await expect(page).toHaveURL('/');
+  }
+  await context.close();
+});

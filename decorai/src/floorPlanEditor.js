@@ -1013,6 +1013,7 @@ const FloorPlanEditor = (() => {
         layoutEditorScreen.classList.add('hidden');
         document.body.classList.remove('layout-editor-active');
         document.body.style.overflow = '';
+        window.dispatchEvent(new CustomEvent('decorait:editor-closed'));
     }
     
     async function handleBackFromEditor() {

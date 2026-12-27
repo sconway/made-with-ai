@@ -1,7 +1,8 @@
 /**
  * Who sold a subscription, and whether it's still paid for
- * (sql/subscription_entitlements.sql). Stripe's webhook writes through here
- * now; Apple's and Google's will when the apps sell plans.
+ * (sql/subscription_entitlements.sql). Stripe's webhook writes through here;
+ * plans bought in the apps go through sql/store_purchases.sql, which calls the
+ * same function.
  *
  * Unit-tested in test/unit/entitlements.test.mjs.
  */

@@ -262,6 +262,7 @@ const WoodworkingEditor = (() => {
             document.removeEventListener('keydown', keydownListener);
             keydownListener = null;
         }
+        window.dispatchEvent(new CustomEvent('decorait:editor-closed'));
     }
 
     function buildScene() {

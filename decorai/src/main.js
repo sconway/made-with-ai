@@ -5791,14 +5791,12 @@ function initShell() {
         btn.addEventListener('focus', warm, { once: true });
     }
 
-    // Returning from an editor via its own back button must update the URL too.
-    document.getElementById('layout-editor-back-btn')?.addEventListener('click', () => {
-        setTimeout(() => { syncUrl('home'); updateWorkspaceUI(); }, 0);
+    // An editor announces when it has really closed. Its back button is too
+    // early to go by: with unsaved changes it asks first, and may stay open.
+    window.addEventListener('decorait:editor-closed', () => {
+        if (['plan', 'build'].includes(parseRoute(window.location.pathname).name)) syncUrl('home');
+        updateWorkspaceUI();
     });
-    document.querySelector('#woodworking-editor-screen [data-action="back"]')
-        ?.addEventListener('click', () => {
-            setTimeout(() => { syncUrl('home'); updateWorkspaceUI(); }, 0);
-        });
 
     updateWorkspaceUI();
 }
