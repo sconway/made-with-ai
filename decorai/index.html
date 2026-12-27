@@ -987,6 +987,7 @@
                         </defs>
                         <g id="floor-plan-group" transform="translate(0,0) scale(1)">
                             <rect id="grid-background" x="-5000" y="-5000" width="10000" height="10000" fill="url(#grid-large)"/>
+                            <g id="guide-layer"></g>
                             <g id="image-layer"></g>
                             <g id="rooms-layer"></g>
                             <g id="walls-layer"></g>
@@ -1028,6 +1029,21 @@
                             <span>Import</span>
                         </button>
                         <input type="file" id="import-floor-plan-input" accept=".dxf,.dwg,.pdf,application/pdf,image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg" hidden>
+                        <div class="floors" id="floors">
+                            <button type="button" id="floors-btn" class="my-layouts-toggle" aria-expanded="false" aria-controls="floors-menu" aria-label="Floors">
+                                <i data-feather="layers" aria-hidden="true"></i>
+                                <span id="floors-current">Floors</span>
+                            </button>
+                            <div class="floors-menu" id="floors-menu" role="group" aria-label="Floors" hidden>
+                                <ul class="floors-list" id="floors-list"></ul>
+                                <div class="floors-add">
+                                    <button type="button" class="secondary-btn" id="floor-add-above" aria-label="Add a floor above">+ Floor above</button>
+                                    <button type="button" class="secondary-btn" id="floor-add-below" aria-label="Add a basement">+ Basement</button>
+                                </div>
+                                <label class="checkbox-label"><input type="checkbox" id="floor-copy-outer" checked><span>Start with the outside walls</span></label>
+                                <label class="checkbox-label" id="floor-guide-row" hidden><input type="checkbox" id="floor-guide" checked><span id="floor-guide-text">Show the floor below faintly</span></label>
+                            </div>
+                        </div>
                     </div>
                     <div class="canvas-status-start">
                         <div class="canvas-zoom-controls">

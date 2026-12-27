@@ -674,6 +674,205 @@ test('boards changed or added while the account is being asked are never taken f
   expect(seen.errors).toEqual([]);
 });
 
+/** The floors menu, open. */
+async function floorsMenu(page) {
+  if (await page.locator('#floors-menu').isHidden()) await page.locator('#floors-btn').click();
+  return page.locator('#floors-menu');
+}
+const addFloor = async (page, which = 'above') => { await (await floorsMenu(page)).locator(`#floor-add-${which}`).click(); await page.keyboard.press('Escape'); };
+const goTo = async (page, name) => { await (await floorsMenu(page)).getByRole('button', { name, exact: true }).click(); await page.keyboard.press('Escape'); };
+
+test('a second floor starts with the outside walls, over a faint first floor, and each floor keeps its own', async ({ page }) => {
+  const seen = await openEditor(page);
+  await room(page, 5, 5, 20, 20);
+  await room(page, 20, 5, 35, 20);
+  await tool(page, 'door'); await drag(page, 10, 5, 13, 5);
+  await tool(page, 'select');
+  expect((await state(page)).floors, 'one floor is saved as it always was').toBeUndefined();
+  await expect(page.locator('#guide-layer > *')).toHaveCount(0);
+
+  await addFloor(page);
+  await expect(page.locator('#floors-current')).toHaveText('2nd floor');
+  // The wall between the two rooms stays downstairs, and so does the door.
+  await expect(page.locator('.wall-line')).toHaveCount(6);
+  await expect(page.locator('.door-element')).toHaveCount(0);
+  await expect(page.locator('#guide-layer polyline')).toHaveCount(7);
+  await expect(page.locator('.room-area-label')).toHaveCount(1);
+  if (process.env.SHOTS) { await floorsMenu(page); await page.screenshot({ path: `${process.env.SHOTS}/floors.png` }); await page.keyboard.press('Escape'); }
+
+  await room(page, 5, 5, 12, 20);
+  const upstairs = await areas(page);
+  expect(upstairs).toHaveLength(2);
+  await page.keyboard.press('PageDown');
+  await expect(page.locator('#floors-current')).toHaveText('1st floor');
+  await expect(page.locator('.door-element')).toHaveCount(1);
+  await expect(page.locator('.wall-line')).toHaveCount(7);
+  await page.keyboard.press('PageDown'); // nothing below
+  await expect(page.locator('#floors-current')).toHaveText('1st floor');
+  await page.keyboard.press('PageUp');
+  expect(await areas(page)).toEqual(upstairs);
+
+  await (await floorsMenu(page)).locator('#floor-guide').uncheck();
+  await expect(page.locator('#guide-layer > *')).toHaveCount(0);
+  expect(seen.errors).toEqual([]);
+});
+
+test('floors are saved in one plan, with the first where one-floor apps look for it, and open again', async ({ page }) => {
+  const layouts = {};
+  const seen = await openEditor(page, { layouts });
+  await room(page, 5, 5, 25, 20);
+  await addFloor(page);
+  await room(page, 5, 5, 15, 20);
+  await addFloor(page, 'below');
+  await expect(page.locator('#floors-current')).toHaveText('Basement');
+  await save(page);
+  const saved = seen.saves[0].state;
+  expect(saved.walls).toHaveLength(4);
+  expect(saved.floors.map((f) => [f.name, f.plan?.walls.length > 0])).toEqual([['Basement', true], ['1st floor', false], ['2nd floor', true]]);
+
+  // Looking at another floor isn't a change.
+  await goTo(page, '2nd floor');
+  await goTo(page, '1st floor');
+  await page.locator('#layout-editor-back-btn').click();
+  await expect(page.locator('#layout-editor-screen')).toBeHidden(); // nothing asked
+  await page.locator('#layout-editor-btn').click();
+
+  await load(page, square());
+  await expect(page.locator('#floors-current')).toHaveText('Floors');
+  await load(page, layouts.new.state, { id: 'new', name: 'House' });
+  await expect(page.locator('#floors-current')).toHaveText('1st floor');
+  const same = (s) => JSON.parse(JSON.stringify(s, (k, v) => (k === 'wallIds' ? undefined : v))); // in any order
+  expect(same(await state(page))).toEqual(same(saved));
+  await goTo(page, '2nd floor');
+  await expect(page.locator('.room-area-label')).toHaveCount(2);
+  expect(same(await state(page)), 'whichever floor is open').toEqual(same(saved));
+
+  // An app that shows one floor changes that one, and keeps the rest.
+  await load(page, { ...saved, walls: [], corners: [] });
+  await expect(page.locator('.wall-line')).toHaveCount(0);
+  await goTo(page, '2nd floor');
+  await expect(page.locator('.room-area-label')).toHaveCount(2);
+  // One damaged floor doesn't take the plan with it.
+  await load(page, { ...saved, floors: [{ id: 'x', name: 'Odd', plan: { walls: 1 } }, null, ...saved.floors] });
+  expect(same(await state(page))).toEqual(same(saved));
+  expect(seen.errors).toEqual([]);
+});
+
+test('undo follows a change to its floor; clearing and deleting a floor leave the others', async ({ page }) => {
+  const seen = await openEditor(page);
+  await room(page, 5, 5, 25, 20);
+  await addFloor(page);
+  await goTo(page, '1st floor');
+  await room(page, 25, 5, 35, 20);
+  await goTo(page, '2nd floor');
+  await undo(page); // the room downstairs
+  await expect(page.locator('#floors-current')).toHaveText('1st floor');
+  await expect(page.locator('.room-area-label')).toHaveCount(1);
+  await goTo(page, '2nd floor');
+  await redo(page);
+  await expect(page.locator('#floors-current')).toHaveText('1st floor');
+  await expect(page.locator('.room-area-label')).toHaveCount(2);
+
+  await goTo(page, '2nd floor');
+  await page.locator('#layout-clear-btn').click();
+  await expect(page.getByText('Clear 2nd floor? The other floors stay as they are.')).toBeVisible();
+  await page.getByRole('button', { name: 'Clear', exact: true }).last().click();
+  await expect(page.locator('.wall-line')).toHaveCount(0);
+  await undo(page);
+  await expect(page.locator('.wall-line')).toHaveCount(4);
+
+  page.once('dialog', (d) => d.accept('Attic'));
+  await (await floorsMenu(page)).getByRole('button', { name: 'Rename 2nd floor' }).click();
+  await expect(page.locator('#floors-current')).toHaveText('Attic');
+  // The main floor goes: the attic is the plan now.
+  await page.getByRole('button', { name: 'Delete 1st floor' }).click();
+  await expect(page.locator('#floors-current')).toHaveText('Floors');
+  let now = await state(page);
+  expect(now.floors).toBeUndefined();
+  expect(now.walls).toHaveLength(4);
+  await page.locator('.toast').getByRole('button', { name: 'Undo' }).click();
+  await expect(page.locator('#floors-current')).toHaveText('1st floor');
+  now = await state(page);
+  expect(now.floors.map((f) => f.name)).toEqual(['1st floor', 'Attic']);
+  expect(now.walls.length).toBeGreaterThan(4);
+  expect(seen.errors).toEqual([]);
+});
+
+test('walls line up with the floor below, exports show one floor, and a refresh keeps them all', async ({ page }) => {
+  const seen = await openEditor(page);
+  page.on('dialog', (d) => d.accept());
+  // Corners off the grid: only the floor below can put a wall there.
+  const odd = square();
+  odd.corners = odd.corners.map((c) => ({ ...c, x: c.x + 3.7, y: c.y + 4.3 }));
+  await load(page, odd);
+  await (await floorsMenu(page)).locator('#floor-copy-outer').uncheck();
+  await addFloor(page);
+  await expect(page.locator('.wall-line')).toHaveCount(0);
+  const [a, , c] = odd.corners;
+  await tool(page, 'wall');
+  await click(page, (a.x + 3) / 50, (a.y - 3) / 50);
+  await click(page, (c.x - 3) / 50, (c.y + 3) / 50);
+  await page.keyboard.press('Escape');
+  const { corners } = (await state(page)).floors[1].plan;
+  expect(corners.map((k) => [k.x, k.y])).toEqual([[a.x, a.y], [c.x, c.y]]);
+
+  await page.locator('#layout-export-btn').click();
+  const download = page.waitForEvent('download');
+  await page.locator('#export-svg-btn').click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe('floor-plan-2nd-floor.svg');
+  const svg = await readFile(await file.path(), 'utf8');
+  expect(svg.match(/wall-line/g)).toHaveLength(1);
+  expect(svg).not.toContain('polyline');
+
+  await page.waitForTimeout(500);
+  await page.reload();
+  await ready(page);
+  await expect(page.locator('.toast')).toContainText('Your unsaved changes are back.');
+  await page.keyboard.press('PageUp');
+  await expect(page.locator('.wall-line')).toHaveCount(1);
+  expect(seen.errors).toEqual([]);
+});
+
+for (const [how, width, height] of [['upright', 375, 740], ['sideways', 844, 390]]) {
+  test(`the floors menu fits a phone held ${how}, and names the floor`, async ({ browser }) => {
+    const context = await browser.newContext({ hasTouch: true, isMobile: true });
+    const page = await context.newPage();
+    await openEditor(page);
+    await page.setViewportSize({ width, height });
+    await page.reload();
+    await ready(page);
+    await load(page, square());
+    const bar = (await page.locator('.canvas-status').boundingBox()).height;
+    expect(bar, 'one row').toBeLessThan(70);
+    await page.locator('#floors-btn').tap();
+    await page.locator('#floor-add-above').tap();
+    await expect(page.locator('#floors-current')).toBeVisible();
+    await expect(page.locator('#floors-current')).toHaveText('2nd floor');
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/floors-${how}.png` });
+    const box = await page.locator('#floors-menu').boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    const ruler = await page.locator('#ruler-top').boundingBox();
+    expect(box.y).toBeGreaterThanOrEqual(ruler.y + ruler.height);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    // Nothing on the canvas lies over it, or over its button.
+    for (const id of ['floors-menu', 'floors-btn']) {
+      expect(await page.evaluate((k) => {
+        const el = document.getElementById(k), r = el.getBoundingClientRect();
+        return [[4, 4], [r.width - 4, 4], [4, r.height - 4], [r.width / 2, r.height / 2]].every(([x, y]) => el.contains(document.elementFromPoint(r.x + x, r.y + y)));
+      }, id), id).toBe(true);
+    }
+    for (const button of await page.locator('#floors-menu button').all()) {
+      const { width: w, height: h, x } = await button.boundingBox();
+      expect(Math.min(w, h)).toBeGreaterThanOrEqual(44);
+      expect(x + w).toBeLessThanOrEqual(box.x + box.width);
+    }
+    await page.locator('#floors-menu').getByRole('button', { name: '1st floor', exact: true }).tap();
+    await expect(page.locator('#floors-current')).toHaveText('1st floor');
+    await context.close();
+  });
+}
+
 /** Where there's ink in an image, as a share of its width and height. */
 async function inkBounds(page, dataUrl) {
   return page.evaluate(async (src) => {
@@ -1236,7 +1435,7 @@ test('the bar under a plan narrowed by the 3D view keeps its buttons apart', asy
   await page.locator('#plan-3d-btn').click();
   for (const width of [1440, 1100]) {
     await page.setViewportSize({ width, height: 900 });
-    const boxes = await page.locator('.canvas-status button:visible').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.right]).sort((a, b) => a[0] - b[0]));
+    const boxes = await page.locator('.canvas-status button:visible:not(#floors-btn)').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.right]).sort((a, b) => a[0] - b[0]));
     boxes.slice(1).forEach(([left], i) => expect(left).toBeGreaterThanOrEqual(boxes[i][1]));
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/bar-${width}.png` });
     const plan = await page.locator('.layout-canvas-container').boundingBox();
@@ -1264,7 +1463,7 @@ test('on a phone held sideways the 3D view opens beside the plan, with finger-si
     expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
     expect(box.x + box.width).toBeLessThanOrEqual(844);
   }
-  const bar = await page.locator('.canvas-status button:visible').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.right]).sort((a, b) => a[0] - b[0]));
+  const bar = await page.locator('.canvas-status button:visible:not(#floors-btn)').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.right]).sort((a, b) => a[0] - b[0]));
   bar.slice(1).forEach(([left], i) => expect(left).toBeGreaterThanOrEqual(bar[i][1]));
   await context.close();
 });

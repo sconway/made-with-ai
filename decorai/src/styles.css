@@ -5493,6 +5493,70 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 .measure-line { stroke: var(--primary-color); stroke-linecap: round; pointer-events: none; }
 .ref-scale-note { display: block; font-size: 0.75rem; line-height: 1.4; color: var(--color-text-secondary); margin: -4px 0 12px; }
 
+/* A plan's floors */
+.floors { position: relative; }
+.floors-menu {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 0;
+  z-index: 10070;
+  width: 270px;
+  max-width: calc(100vw - 32px);
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  padding: 10px;
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(32, 30, 26, 0.14);
+}
+.floors-menu [hidden], .floors-menu[hidden] { display: none; }
+.floors-list { margin: 0 0 8px; padding: 0; list-style: none; max-height: 40vh; overflow-y: auto; }
+.floors-list li { display: flex; align-items: center; gap: 2px; }
+.floors-list button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--color-text-secondary);
+  font: inherit;
+  cursor: pointer;
+}
+.floors-list button:hover { background: var(--color-bg-tertiary); }
+.floors-list button svg { width: 14px; height: 14px; }
+.floors-list [data-floor-action="show"] {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  padding: 4px 8px;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.floors-list [aria-current] { background: var(--color-bg-tertiary); color: var(--color-text-primary); font-weight: 600; }
+.floors-add { display: flex; gap: 6px; margin-bottom: 8px; }
+.floors-add .secondary-btn { flex: 1; width: auto; padding: 6px 8px; font-size: 0.8125rem; white-space: nowrap; }
+.floors-menu .checkbox-label { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-size: 0.8125rem; }
+.canvas-status #floors-current { max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
+#guide-layer { pointer-events: none; opacity: 0.22; }
+#guide-layer > * { fill: none; stroke: var(--canvas-ink); stroke-linecap: square; }
+#guide-layer rect { stroke-width: 2; stroke-dasharray: 8 6; }
+/* No room in the bar: over the corner of the plan instead */
+@media (max-width: 767px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
+  .floors { position: absolute; left: 44px; bottom: calc(100% + 16px); } /* clear of the ruler */
+  .canvas-status .floors .my-layouts-toggle { background: var(--color-bg-primary); box-shadow: 0 1px 4px rgba(32, 30, 26, 0.18); }
+  .canvas-status .floors .has-floors span { display: inline; }
+}
+@media (max-height: 500px) {
+  .floors-menu { max-height: calc(100dvh - 228px); } /* between the ruler and its button */
+}
+@media (pointer: coarse) {
+  .floors-list button, .floors-add .secondary-btn, .floors-menu .checkbox-label { min-width: 44px; min-height: 44px; }
+}
+
 /* The plan in 3D, beside it */
 .layout-canvas-container { container: plan-area / inline-size; }
 @container plan-area (max-width: 680px) {
@@ -5508,6 +5572,9 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   .canvas-status-start,
   .canvas-status-end { gap: 0; }
   .canvas-status #zoom-level { display: none; }
+  .floors { position: absolute; left: 44px; bottom: calc(100% + 16px); } /* clear of the ruler */
+  .canvas-status .floors .my-layouts-toggle { background: var(--color-bg-primary); box-shadow: 0 1px 4px rgba(32, 30, 26, 0.18); }
+  .canvas-status .floors .has-floors span { display: inline; }
 }
 @media (pointer: coarse) {
   .canvas-status .my-layouts-toggle,

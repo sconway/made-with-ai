@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     clearSpot, openingSpot, scaleImageTo, standardOpeningFeet,
-  carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls,
+  carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
 
@@ -269,4 +269,11 @@ test('copied walls land clear of the plan, as near as they can', () => {
   assert.deepEqual(spot(box, { x1: 5, y1: 0, x2: 20, y2: 20 }), { x: -12, y: 0 });
   assert.deepEqual(spot({ x1: -30, y1: -30, x2: 40, y2: 40 }), { x: 42, y: 0 }, 'surrounded: past everything');
   assert.deepEqual(clearSpot({ x1: 0, y1: 0, x2: 10.1, y2: 8 }, [box], 2, 0.25), { x: 12.25, y: 0 }, 'in whole steps');
+});
+
+test('the outside walls are those with a room on one side only', () => {
+  // Two rooms side by side, a wall that leads nowhere, and a round bay on the left
+  const { walls } = plan([[0, 0], [500, 0], [1000, 0], [1000, 500], [500, 500], [0, 500], [700, 200]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0, { control: { x: -200, y: 250 } }], [1, 4], [2, 6]]);
+  assert.deepEqual(outerWalls(walls, findRooms(walls)).map((w) => w.id), ['w0', 'w1', 'w2', 'w3', 'w4', 'w5']);
+  assert.deepEqual(outerWalls(walls, []), []);
 });

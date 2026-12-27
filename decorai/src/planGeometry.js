@@ -292,6 +292,18 @@ export function findRooms(walls, minAreaPx = 0) {
     });
 }
 
+/** The walls with a room on one side only: the outside of the building. */
+export function outerWalls(walls, rooms) {
+    return walls.filter((wall) => {
+        const points = wallPoints(wall), i = Math.floor(points.length / 2);
+        const a = points[i - 1], b = points[i], length = Math.hypot(b.x - a.x, b.y - a.y);
+        if (!length) return false;
+        const x = (a.x + b.x) / 2, y = (a.y + b.y) / 2, off = TOUCH * 4 / length;
+        const inside = (side) => rooms.some((r) => pointInPolygon(x - (b.y - a.y) * off * side, y + (b.x - a.x) * off * side, r.points));
+        return inside(1) !== inside(-1);
+    });
+}
+
 /** The key a room's name is saved under: its middle, rounded. */
 export function roomKey(points) {
     const mean = (axis) => Math.round(points.reduce((sum, p) => sum + p[axis], 0) / points.length);

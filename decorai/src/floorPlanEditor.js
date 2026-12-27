@@ -3,8 +3,10 @@ import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
-    carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, fromFeet, gridStepFeet, interiorPoint, openingSpot,
-    furnitureFootprint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, clearSpot, scaleImageTo, splitWall, standardOpeningFeet, toFeet, wallPoints,
+    carryRoomFinishes, carryRoomNames, clearSpot, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength,
+    fromFeet, furnitureFootprint, gridStepFeet, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
+    openingSpot, outerWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleImageTo, splitWall,
+    standardOpeningFeet, toFeet, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
@@ -21,7 +23,7 @@ function furnitureAssetUrl(id) {
 
 const FloorPlanEditor = (() => {
     // DOM Elements
-    let svg, wallsLayer, roomsLayer, furnitureLayer, labelsLayer, dimensionsLayer, cornersLayer, imageLayer;
+    let svg, wallsLayer, roomsLayer, furnitureLayer, labelsLayer, dimensionsLayer, cornersLayer, imageLayer, guideLayer;
     let layoutEditorScreen, layoutEditorBtn;
     
     // State
@@ -36,6 +38,17 @@ const FloorPlanEditor = (() => {
     let roomFinishes = {}; // room face key -> { floor, wall } (see room3d/finishes.js)
     let chosenRoom = null; // the key of the room whose floor and walls are open in the panel
     let lastRooms = []; // the rooms as last drawn, so names can follow them when walls move
+    /**
+     * Lowest first. The one on screen is in corners, walls and the rest above;
+     * the others wait here as they were saved (`plan`).
+     */
+    const ONE_FLOOR = { id: 'floor-1', name: '1st floor', plan: null };
+    let floors = [{ ...ONE_FLOOR }];
+    let floorId = ONE_FLOOR.id; // the one on screen
+    /** Saved where a plan with one floor has it, so an app that shows one floor shows this one. */
+    let mainFloorId = ONE_FLOOR.id;
+    /** Corners of the floor drawn faintly underneath, to line up with. */
+    let guideCorners = [];
     let undoStack = [];
     let redoStack = [];
     let hasUnsavedChanges = false;
@@ -317,6 +330,7 @@ const FloorPlanEditor = (() => {
         if (!layoutEditorBtn || !layoutEditorScreen) return;
         
         svg = document.getElementById('layout-svg');
+        guideLayer = document.getElementById('guide-layer');
         imageLayer = document.getElementById('image-layer');
         wallsLayer = document.getElementById('walls-layer');
         roomsLayer = document.getElementById('rooms-layer');
@@ -334,6 +348,7 @@ const FloorPlanEditor = (() => {
         canvasWrapper.addEventListener('dragleave', handleImageDragLeave);
         canvasWrapper.addEventListener('drop', handleImageDrop);
         watchEmptyCanvas();
+        initFloors();
 
         // Back button (warn if unsaved changes)
         document.getElementById('layout-editor-back-btn')?.addEventListener('click', handleBackFromEditor);
@@ -746,6 +761,7 @@ const FloorPlanEditor = (() => {
         { keys: '⌘C / ⌘V', desc: 'Copy / paste, walls and doors too' },
         { keys: '⌘A', desc: 'Select all' },
         { keys: '⌘D', desc: 'Duplicate selection, or the room you clicked' },
+        { keys: 'Page Up / Down', desc: 'Floor above / below' },
         { keys: 'Delete', desc: 'Delete selected' },
         { keys: 'Esc', desc: 'Cancel / deselect' },
         { keys: 'F', desc: 'Reverse door hinge (door selected)' },
@@ -2119,7 +2135,7 @@ const FloorPlanEditor = (() => {
             opacity: 1,
             name: `Original drawing (${analysis.fileName || 'import'})`
         }] : [];
-        restoreState({
+        restoreFloor({
             corners: state.corners,
             walls: state.walls,
             furniture: state.furniture,
@@ -2129,7 +2145,7 @@ const FloorPlanEditor = (() => {
             importedElementsHTML: [],
             roomNames: {}
         });
-        plan = { ...UNSAVED };
+        if (floors.length < 2) plan = { ...UNSAVED };
 
         // Room names: a name that sits inside an enclosed room names that room; the rest stay as labels
         const faces = findEnclosedRoomFaces();
@@ -3031,6 +3047,7 @@ const FloorPlanEditor = (() => {
                 setToolHintMenuOpen(false);
                 return;
             }
+            if (setFloorsOpen(false)) return;
             cancelDrawing();
             deselectAll();
         } else if ((e.key === 'Delete' || e.key === 'Backspace') && !isTyping) {
@@ -3070,6 +3087,12 @@ const FloorPlanEditor = (() => {
             if (/^[\d.,]$/.test(e.key) && !e.altKey && currentTool === 'wall' && isDrawing && wallStart()) {
                 e.preventDefault();
                 openLengthField(e.key);
+                return;
+            }
+            if (e.key === 'PageUp' || e.key === 'PageDown') {
+                e.preventDefault();
+                const next = floors[floors.indexOf(currentFloor()) + (e.key === 'PageUp' ? 1 : -1)];
+                if (next && !windowOpen()) showFloor(next.id);
                 return;
             }
             if (nudgeSelected(e)) {
@@ -3522,6 +3545,13 @@ const FloorPlanEditor = (() => {
             return currentSnapTarget;
         }
 
+        // A corner of the floor drawn faintly underneath
+        const guide = nearestCorner(rawPos, guideCorners);
+        if (guide) {
+            currentSnapTarget = { x: guide.x, y: guide.y, type: 'detected-corner' };
+            return currentSnapTarget;
+        }
+
         // Detected snap on reference-image lines/corners (lowest priority).
         const detected = findNearbyDetectedSnap(rawPos);
         if (detected) {
@@ -3913,7 +3943,7 @@ const FloorPlanEditor = (() => {
         let { x, y } = end;
         const alignTh = axisSnapThreshold();
         let bestAlignX = null, bestAlignY = null;
-        for (const c of corners) {
+        for (const c of [...corners, ...guideCorners]) {
             if (excludeStart && excludeStart.id && c.id === excludeStart.id) continue;
             const ddx = Math.abs(x - c.x);
             const ddy = Math.abs(y - c.y);
@@ -6957,13 +6987,16 @@ const FloorPlanEditor = (() => {
         if (moved.length) addWalls(moved);
     }
 
+    /** Whether a window is open over the editor. */
+    const windowOpen = () => [...document.querySelectorAll('[aria-modal="true"]')].some(el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }));
+
     /** Move what's selected with the arrow keys: a grid step, or a foot (half a meter) with Shift. */
     function nudgeSelected(e) {
         const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
         if (!way || !selectedElements.length || isDragging || isScaling) return false;
         // Not from a control that uses the arrows itself, or behind a window
         if (e.target.closest?.('select, [role="slider"], #plan-3d')) return false;
-        if ([...document.querySelectorAll('[aria-modal="true"]')].some(el => el.checkVisibility({ opacityProperty: true, visibilityProperty: true }))) return false;
+        if (windowOpen()) return false;
         const meters = unit === 'm';
         const feet = e.shiftKey ? (meters ? toFeet(0.5, 'm') : 1) : snapToGrid ? gridStepFeet(unit) : meters ? toFeet(0.01, 'm') : 1 / 12;
         if (!nudge || undoStack.at(-1) !== nudge.step || performance.now() - nudge.at > 1000) {
@@ -7499,7 +7532,19 @@ const FloorPlanEditor = (() => {
     }
     
     // History (Undo/Redo) - State-based snapshots
+    /** The whole plan. With one floor it's that floor and the settings, as it was before there were more. */
     function saveState() {
+        const settings = { unit, wallThickness };
+        if (floors.length < 2) return { ...floorState(), ...settings };
+        const planOf = (f) => (f.id === floorId ? floorState() : f.plan);
+        return {
+            ...planOf(floors.find(f => f.id === mainFloorId)),
+            ...settings,
+            floors: floors.map(f => ({ id: f.id, name: f.name, ...(f.id === mainFloorId ? {} : { plan: planOf(f) }) })),
+        };
+    }
+
+    function floorState() {
         // Create a deep copy of the current state
         return {
             corners: JSON.parse(JSON.stringify(corners.map(c => ({
@@ -7528,16 +7573,32 @@ const FloorPlanEditor = (() => {
                 parentId: el.element.parentNode?.id || 'walls-layer'
             })),
             roomNames: JSON.parse(JSON.stringify(roomNames)),
-            ...(Object.keys(roomFinishes).length ? { roomFinishes: JSON.parse(JSON.stringify(roomFinishes)) } : {}),
-            unit,
-            wallThickness
+            ...(Object.keys(roomFinishes).length ? { roomFinishes: JSON.parse(JSON.stringify(roomFinishes)) } : {})
         };
     }
     
-    function restoreState(state) {
-        if (!state || !state.corners || !state.walls) return;
+    /** Put a whole plan on screen, at floor `show` if it has it, or else its main one. */
+    function restoreState(state, show) {
+        const isPlan = (p) => Array.isArray(p?.corners) && Array.isArray(p?.walls);
+        if (!isPlan(state)) return;
         if (state.wallThickness > 0) wallThickness = state.wallThickness;
         showSettings();
+        const { floors: saved, unit: _unit, wallThickness: _thickness, ...main } = state;
+        const mine = (Array.isArray(saved) && saved.find(f => f?.id && !f.plan)) || ONE_FLOOR;
+        const all = Array.isArray(saved) ? saved.filter(f => f === mine || (f?.id && isPlan(f.plan))) : [];
+        if (!all.includes(mine)) all.unshift(mine);
+        floors = all.map(f => ({ id: f.id, name: String(f.name || 'Floor'), plan: f === mine ? main : f.plan }));
+        if (floors.length < 2) floors[0].name = ONE_FLOOR.name;
+        mainFloorId = mine.id;
+        const shown = floors.find(f => f.id === show) || floors.find(f => f.id === mainFloorId);
+        floorId = shown.id;
+        const { plan } = shown;
+        shown.plan = null;
+        restoreFloor(plan);
+        renderFloors();
+    }
+
+    function restoreFloor(state) {
         corners = [];
         walls = [];
         freeformOpenings = state.freeformOpenings ? state.freeformOpenings.map(o => ({ ...o, start: { ...o.start }, end: { ...o.end } })) : [];
@@ -7601,16 +7662,27 @@ const FloorPlanEditor = (() => {
     
     /** Which saved plan each undo step was, so undoing a Clear or an import goes back to saving over it. */
     const planOf = new WeakMap();
+    /** The floor each step changed, so undoing it shows where. */
+    const changedOn = new WeakMap();
 
     function snapshot() {
         const state = saveState();
         planOf.set(state, plan);
+        changedOn.set(state, floorId);
         return state;
     }
 
     function backTo(state) {
-        restoreState(state);
+        restoreState(state, changedOn.get(state));
         plan = planOf.get(state) || plan;
+    }
+
+    function stepBack(from, to) {
+        const step = from.pop(), now = snapshot();
+        // Coming back the other way changes the same floor, if it's there by then
+        if (floors.some(f => f.id === changedOn.get(step))) changedOn.set(now, changedOn.get(step));
+        to.push(now);
+        backTo(step);
     }
 
     /** Record the plan as it is now, before changing it. */
@@ -7642,9 +7714,9 @@ const FloorPlanEditor = (() => {
         if (before && !sameState(before, saveState())) pushHistory(before);
     }
 
-    /** Images are compared by id, not by their data, which can run to megabytes. */
+    /** Images are compared by id, not by their data, which can run to megabytes. A corner's walls are said by the walls. */
     function sameState(a, b) {
-        const text = (state) => JSON.stringify(state, (key, value) => (key === 'dataUrl' ? undefined : value));
+        const text = (state) => JSON.stringify(state, (key, value) => (key === 'dataUrl' || key === 'wallIds' ? undefined : value));
         return text(a) === text(b);
     }
 
@@ -7669,8 +7741,7 @@ const FloorPlanEditor = (() => {
         const imageId = document.querySelector('.ref-image-controls')?.dataset.imageId;
         resetInteraction();
         if (undoStack.length === 0) { keepImagePanel(imageId); return; }
-        redoStack.push(snapshot());
-        backTo(undoStack.pop());
+        stepBack(undoStack, redoStack);
         markChanged();
         keepImagePanel(imageId);
     }
@@ -7679,8 +7750,7 @@ const FloorPlanEditor = (() => {
         const imageId = document.querySelector('.ref-image-controls')?.dataset.imageId;
         resetInteraction();
         if (redoStack.length === 0) { keepImagePanel(imageId); return; }
-        undoStack.push(snapshot());
-        backTo(redoStack.pop());
+        stepBack(redoStack, undoStack);
         markChanged();
         keepImagePanel(imageId);
     }
@@ -7692,7 +7762,7 @@ const FloorPlanEditor = (() => {
     /** Whose plan is in the editor: the account it was last opened for, until that one signs out. */
     let shownTo = null;
     /** Nothing drawn, and not a plan from the account. */
-    const isBlank = () => !plan.id && [corners, walls, furniture, labels, freeformOpenings, referenceImages, importedElements].every((items) => !items.length);
+    const isBlank = () => !plan.id && floors.length < 2 && [corners, walls, furniture, labels, freeformOpenings, referenceImages, importedElements].every((items) => !items.length);
 
     /** Show a plan as just opened: nothing to undo, nothing unsaved. `saved`: its { id, name } in the account. */
     function openPlan(state, saved) {
@@ -7756,7 +7826,7 @@ const FloorPlanEditor = (() => {
     async function clearAll() {
         if (window.showConfirmDialog) {
             const proceed = await window.showConfirmDialog(
-                'Clear the entire floor plan? You can undo this.',
+                floors.length > 1 ? `Clear ${currentFloor().name}? The other floors stay as they are. You can undo this.` : 'Clear the entire floor plan? You can undo this.',
                 'Clear floor plan',
                 'Clear',
                 'Cancel'
@@ -7765,11 +7835,160 @@ const FloorPlanEditor = (() => {
         }
         resetInteraction();
         addToHistory();
-        restoreState(EMPTY_PLAN);
+        restoreFloor(EMPTY_PLAN);
         // What's drawn next is a new plan, not a new version of this one
-        plan = { ...UNSAVED };
+        if (floors.length < 2) plan = { ...UNSAVED };
     }
     
+    // ── Floors ──
+    const currentFloor = () => floors.find(f => f.id === floorId);
+
+    /** Another floor of the same plan. Looking isn't a change: there's nothing to undo or save. */
+    function showFloor(id) {
+        const next = floors.find(f => f.id === id);
+        if (!next || id === floorId) return;
+        resetInteraction();
+        document.getElementById('feng-shui-panel')?.remove();
+        currentFloor().plan = floorState();
+        floorId = id;
+        const { plan } = next;
+        next.plan = null;
+        restoreFloor(plan);
+        renderFloors();
+    }
+
+    /** A new floor on top of the rest, or under them, starting with the outside walls of the one it's next to. */
+    function addFloor(above) {
+        resetInteraction();
+        addToHistory();
+        const beside = floors.at(above ? -1 : 0);
+        showFloor(beside.id);
+        const outer = document.getElementById('floor-copy-outer').checked ? outerWalls(walls, findEnclosedRoomFaces()) : [];
+        const made = new Map(outer.flatMap(w => [w.start, w.end]).map(c => [c, { id: newId('corner'), x: c.x, y: c.y }]));
+        const plan = {
+            corners: [...made.values()],
+            walls: outer.map(w => ({ id: newId('wall'), startId: made.get(w.start).id, endId: made.get(w.end).id, openings: [], control: w.control || null, ...(w.thickness ? { thickness: w.thickness } : {}) })),
+        };
+        const floor = { id: newId('floor'), name: floorName(above), plan };
+        floors = above ? [...floors, floor] : [floor, ...floors];
+        showFloor(floor.id);
+    }
+
+    /** "3rd floor" on top of the 2nd; "Basement", then "Basement 2", underneath. */
+    function floorName(above) {
+        const taken = new Set(floors.map(f => f.name));
+        const ordinal = (n) => `${n}${['th', 'st', 'nd', 'rd'][n % 100 > 10 && n % 100 < 14 ? 0 : n % 10] || 'th'} floor`;
+        let n = above ? (Number(floors.at(-1).name.match(/^(\d+)(st|nd|rd|th) floor$/)?.[1]) || floors.length) + 1 : 1;
+        const name = () => (above ? ordinal(n) : n > 1 ? `Basement ${n}` : 'Basement');
+        while (taken.has(name())) n++;
+        return name();
+    }
+
+    function renameFloor(id) {
+        const floor = floors.find(f => f.id === id);
+        const name = window.prompt('Floor name:', floor.name)?.trim().slice(0, 40);
+        if (!name || name === floor.name) return;
+        resetInteraction();
+        addToHistory();
+        floors = floors.map(f => (f.id === id ? { ...f, name } : f));
+        renderFloors();
+    }
+
+    function deleteFloor(id) {
+        if (floors.length < 2) return;
+        const at = floors.findIndex(f => f.id === id), { name } = floors[at];
+        resetInteraction();
+        addToHistory();
+        const step = undoStack.at(-1);
+        changedOn.set(step, id); // undoing shows it again
+        if (id === floorId) showFloor((floors[at - 1] || floors[at + 1]).id);
+        floors = floors.filter(f => f.id !== id);
+        if (id === mainFloorId) mainFloorId = floors[0].id;
+        if (floors.length < 2) floors[0].name = ONE_FLOOR.name;
+        renderFloors();
+        showToast(`${name} deleted.`, 'info', { actionLabel: 'Undo', onAction: () => { if (undoStack.at(-1) === step) undo(); } });
+    }
+
+    /** @returns {boolean} whether that changed anything */
+    function setFloorsOpen(open) {
+        const menu = document.getElementById('floors-menu');
+        if (!menu || menu.hidden === !open) return false;
+        menu.hidden = !open;
+        document.getElementById('floors-btn').setAttribute('aria-expanded', String(open));
+        return true;
+    }
+
+    /** The list of floors, the name on its button, and the next floor down drawn faintly under this one. */
+    function renderFloors() {
+        const button = document.getElementById('floors-btn'), many = floors.length > 1;
+        button.classList.toggle('has-floors', many);
+        document.getElementById('floors-current').textContent = many ? currentFloor().name : 'Floors';
+        button.setAttribute('aria-label', many ? `Floors: ${currentFloor().name}` : 'Floors');
+        const icon = (name) => `<i data-feather="${name}" aria-hidden="true"></i>`;
+        const control = (action, id, label, content) => {
+            const el = document.createElement('button');
+            el.type = 'button';
+            Object.assign(el.dataset, { floorAction: action, floorId: id });
+            if (label) el.setAttribute('aria-label', label);
+            if (content) el.innerHTML = content;
+            return el;
+        };
+        document.getElementById('floors-list').replaceChildren(...[...floors].reverse().map(({ id, name }) => {
+            const row = document.createElement('li');
+            const show = control('show', id);
+            show.textContent = name;
+            if (id === floorId) show.setAttribute('aria-current', 'true');
+            row.append(show);
+            if (many) row.append(control('rename', id, `Rename ${name}`, icon('edit-2')), control('delete', id, `Delete ${name}`, icon('trash-2')));
+            return row;
+        }));
+        feather.replace();
+        renderGuide();
+    }
+
+    /** Under the lowest floor there's nothing, so that one is lined up with the floor above it. */
+    function renderGuide() {
+        const at = floors.indexOf(currentFloor()), below = floors[at - 1], floor = below || floors[at + 1];
+        document.getElementById('floor-guide-row').hidden = !floor;
+        document.getElementById('floor-guide-text').textContent = below ? 'Show the floor below faintly' : 'Show the floor above faintly';
+        guideLayer.replaceChildren();
+        guideCorners = [];
+        if (!floor || !document.getElementById('floor-guide').checked) return;
+        const byId = new Map(floor.plan.corners.map(c => [c.id, c]));
+        const add = (tag, attributes) => {
+            const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
+            guideLayer.append(el);
+        };
+        for (const w of floor.plan.walls) {
+            const start = byId.get(w.startId), end = byId.get(w.endId);
+            if (!start || !end) continue;
+            add('polyline', { points: wallPoints({ start, end, control: w.control }).map(p => `${p.x},${p.y}`).join(' '), 'stroke-width': thicknessOf(w) });
+        }
+        // Stairs come up, or go down, in the same place
+        for (const f of (floor.plan.furniture || []).filter(f => f.typeId === 'stairs')) {
+            add('rect', { x: f.x, y: f.y, width: f.width, height: f.height, transform: `rotate(${f.rotation || 0} ${f.x + f.width / 2} ${f.y + f.height / 2})` });
+        }
+        guideCorners = floor.plan.corners.map(({ x, y }) => ({ x, y }));
+    }
+
+    function initFloors() {
+        const list = document.getElementById('floors-list');
+        document.getElementById('floors-btn').addEventListener('click', () => setFloorsOpen(document.getElementById('floors-menu').hidden));
+        document.addEventListener('pointerdown', (e) => { if (!e.target.closest?.('#floors, .toast')) setFloorsOpen(false); });
+        list.addEventListener('click', (e) => {
+            const { floorAction, floorId: id } = e.target.closest('button')?.dataset || {};
+            if (!floorAction) return;
+            ({ show: showFloor, rename: renameFloor, delete: deleteFloor })[floorAction](id);
+            // The list was made again: stay on it
+            (list.querySelector(`[data-floor-action="${floorAction}"][data-floor-id="${id}"]`) || list.querySelector('[aria-current]')).focus();
+        });
+        document.getElementById('floor-add-above').addEventListener('click', () => addFloor(true));
+        document.getElementById('floor-add-below').addEventListener('click', () => addFloor(false));
+        document.getElementById('floor-guide').addEventListener('change', renderGuide);
+        renderFloors();
+    }
+
     // Redraw functions
     /** The rooms the walls enclose, from 2 sq ft up. */
     function findEnclosedRoomFaces() {
@@ -8503,11 +8722,17 @@ const FloorPlanEditor = (() => {
         });
     }
     
+    /** Exports show one floor, so with more than one they say which. */
+    function exportName(type) {
+        const floor = floors.length > 1 ? currentFloor().name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '') : '';
+        return `floor-plan${floor && `-${floor}`}.${type}`;
+    }
+
     function exportSVG() {
         const { svg: exportSvg } = exportWithDimensions();
         const svgString = new XMLSerializer().serializeToString(exportSvg);
         const blob = new Blob([svgString], { type: 'image/svg+xml' });
-        downloadBlob(blob, 'floor-plan.svg');
+        downloadBlob(blob, exportName('svg'));
     }
     
     function exportPNG() {
@@ -8530,7 +8755,7 @@ const FloorPlanEditor = (() => {
         img.onload = () => {
             ctx.drawImage(img, 0, 0);
             canvas.toBlob(blob => {
-                downloadBlob(blob, 'floor-plan.png');
+                downloadBlob(blob, exportName('png'));
             }, 'image/png');
         };
         
