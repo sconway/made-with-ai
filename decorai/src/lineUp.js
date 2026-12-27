@@ -14,6 +14,27 @@ const other = (axis) => (axis === 'x' ? 'y' : 'x');
 /** What two stretches share, or null. */
 const shared = (a, b) => { const from = Math.max(a[0], b[0]), to = Math.min(a[1], b[1]); return to - from > 1 ? [from, to] : null; };
 
+/** The nearest thing to a box one way along `axis`: how far, where across, and the piece if it isn't a wall. */
+function nearest(box, axis, way, solid, walls, thicknessOf) {
+    const across = other(axis), edge = box[axis][way > 0 ? 1 : 0], middle = mid(box[across]);
+    let best = null;
+    for (const o of solid) {
+        const at = shared(o.box[across], box[across]), far = at && (o.box[axis][way > 0 ? 0 : 1] - edge) * way;
+        if (at && far > -1 && (!best || far < best.far)) best = { far, at: mid(at), o };
+    }
+    for (const wall of walls) {
+        const points = wallPoints(wall);
+        points.slice(1).forEach((q, i) => {
+            const p = points[i], span = q[across] - p[across], t = (middle - p[across]) / span;
+            if (!(t >= 0 && t <= 1)) return;
+            // To its face, not its middle
+            const far = (p[axis] + (q[axis] - p[axis]) * t - edge) * way - thicknessOf(wall) / 2 * Math.hypot(q.x - p.x, q.y - p.y) / Math.abs(span);
+            if (far > -1 && (!best || far < best.far)) best = { far, at: middle };
+        });
+    }
+    return best;
+}
+
 /** Every way `box` can line up along `axis`: { by, rank }. A lower rank wins when it's as near. */
 function ways(box, axis, others) {
     const out = [], own = box[axis];
@@ -41,13 +62,19 @@ function ways(box, axis, others) {
  * @param {Array<{ box: object, solid: boolean }>} others `solid` is false for what other things can stand on, like a rug
  * @param {number} within how near counts
  * @param {{ x: boolean, y: boolean }} free the directions it isn't already held in, by a wall
+ * @param {Array} walls to be in the middle between, where no furniture is nearer
  * @returns {{ x: number | null, y: number | null }} how far to move it each way, or null where nothing lines up
  */
-export function lineUp(piece, others, within, free = { x: true, y: true }) {
-    const box = boxOf(piece), out = { x: null, y: null };
+export function lineUp(piece, others, within, free = { x: true, y: true }, walls = [], thicknessOf = () => 0) {
+    const box = boxOf(piece), out = { x: null, y: null }, solid = others.filter((o) => o.solid);
     for (const axis of ['x', 'y']) {
         if (!free[axis]) continue;
-        const near = ways(box, axis, others).filter((w) => Math.abs(w.by) <= within);
+        const all = ways(box, axis, others);
+        if (box.square && walls.length) {
+            const [back, on] = [-1, 1].map((way) => nearest(box, axis, way, solid, walls, thicknessOf));
+            if (back && on && !back.o && !on.o && back.far + on.far > 2) all.push({ by: (on.far - back.far) / 2, rank: 2 });
+        }
+        const near = all.filter((w) => Math.abs(w.by) <= within);
         if (near.length) out[axis] = near.reduce((best, w) => (Math.abs(w.by) - Math.abs(best.by) || w.rank - best.rank) < 0 ? w : best).by;
     }
     return out;
@@ -78,38 +105,18 @@ export function linesFor(piece, others) {
 export function gapsFor(piece, others, walls, thicknessOf, most) {
     const box = boxOf(piece), solid = others.filter((o) => o.solid), sides = [];
     if (!box.square) return [];
-    const nextTo = (b, axis, way, list) => {
-        const across = other(axis), edge = b[axis][way > 0 ? 1 : 0];
-        let best = null;
-        for (const o of list) {
-            const at = shared(o.box[across], b[across]), far = at && (o.box[axis][way > 0 ? 0 : 1] - edge) * way;
-            if (at && far > -1 && (!best || far < best.far)) best = { far, at: mid(at), o };
-        }
-        return best;
-    };
     for (const axis of ['x', 'y']) for (const way of [-1, 1]) {
-        const across = other(axis), edge = box[axis][way > 0 ? 1 : 0], middle = mid(box[across]);
-        let best = nextTo(box, axis, way, solid);
-        for (const wall of walls) {
-            const points = wallPoints(wall);
-            points.slice(1).forEach((q, i) => {
-                const p = points[i], span = q[across] - p[across], t = (middle - p[across]) / span;
-                if (!(t >= 0 && t <= 1)) return;
-                // To its face, not its middle
-                const far = (p[axis] + (q[axis] - p[axis]) * t - edge) * way - thicknessOf(wall) / 2 * Math.hypot(q.x - p.x, q.y - p.y) / Math.abs(span);
-                if (far > -1 && (!best || far < best.far)) best = { far, at: middle };
-            });
-        }
+        const best = nearest(box, axis, way, solid, walls, thicknessOf);
         if (best) sides.push({ axis, way, ...best });
     }
     const gap = (axis, edge, way, { far, at }) => ({ axis, from: Math.min(edge, edge + far * way), to: Math.max(edge, edge + far * way), at });
     const out = [];
     for (const s of sides) {
         const back = sides.find((x) => x.axis === s.axis && x.way === -s.way);
-        const beyond = s.o && nextTo(s.o.box, s.axis, s.way, solid.filter((o) => o !== s.o));
+        const beyond = s.o && nearest(s.o.box, s.axis, s.way, solid.filter((o) => o !== s.o), [], thicknessOf);
         const same = (x) => !!x && s.far > 1 && Math.abs(x.far - s.far) < 0.5;
-        const equal = !!s.o && ((!!back?.o && same(back)) || same(beyond));
-        if (s.far > 1 && s.far <= most) out.push({ ...gap(s.axis, box[s.axis][s.way > 0 ? 1 : 0], s.way, s), equal });
+        const equal = (!!back && !back.o === !s.o && same(back)) || same(beyond);
+        if (s.far > 1 && (s.far <= most || equal)) out.push({ ...gap(s.axis, box[s.axis][s.way > 0 ? 1 : 0], s.way, s), equal });
         if (s.o && same(beyond)) out.push({ ...gap(s.axis, s.o.box[s.axis][s.way > 0 ? 1 : 0], s.way, beyond), equal: true });
     }
     return out;

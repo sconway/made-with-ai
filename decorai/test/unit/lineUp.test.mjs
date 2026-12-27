@@ -61,3 +61,12 @@ test('gaps are to the nearest thing each way: a piece, or the face of a wall, st
   assert.deepEqual(gaps([thing(350, 200, 100, 100), thing(500, 200, 100, 100)]).filter((g) => g[0] === 'x' && g[4]), [['x', 300, 350, 250, true], ['x', 450, 500, 250, true]]);
   assert.deepEqual(gapsFor(piece(200, 200, 100, 100, 30), [], walls, () => 20, 5000), []);
 });
+
+test('a piece settles in the middle between walls, and not between a wall and furniture', () => {
+  const wall = (x1, y1, x2, y2) => ({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 } }), walls = [wall(0, 0, 1000, 0), wall(0, 0, 0, 600), wall(0, 600, 1000, 600), wall(1000, 0, 1000, 600)];
+  const go = (p, others = [], thickness = 20) => { const { x, y } = lineUp(p, others, 10, undefined, walls, () => thickness); return [near(x), near(y)]; };
+  assert.deepEqual(go(piece(406, 253, 200, 100)), [-6, -3]);
+  assert.deepEqual(go(piece(430, 253, 200, 100)), [null, -3]);
+  assert.deepEqual(go(piece(356, 253, 200, 100), [thing(890, 260, 40, 20)]), [null, -3]);
+  assert.deepEqual(gapsFor(piece(400, 250, 200, 100), [], walls, () => 20, 100).map((g) => g.equal), [true, true, true, true]); // however far
+});

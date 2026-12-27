@@ -5005,3 +5005,100 @@ test('furniture lines up under a finger', async ({ browser }) => {
   await expect(guides(page, 'line')).toHaveCount(0);
   await context.close();
 });
+
+test('several pieces line up as one, in the middle of the room, and undo together', async ({ page }) => {
+  await openEditor(page);
+  await load(page, LOUNGE);
+  await page.evaluate(() => document.activeElement?.blur());
+  const before = await state(page), spots = async () => (await state(page)).furniture.map((f) => [f.x, f.y]);
+  await page.mouse.click(...await at(page, 1180 / 50, 975 / 50));
+  await page.keyboard.down('Shift');
+  await page.mouse.click(...await at(page, 750 / 50, 1300 / 50));
+  await page.keyboard.up('Shift');
+  expect(await spots()).toEqual(before.furniture.map((f) => [f.x, f.y]));
+  // Both together are 650 to 1355 across and 900 to 1350 down; the room's middle is 1250, 1000
+  const from = await at(page, 1180 / 50, 975 / 50), to = await at(page, (1180 + 247.5 + 6) / 50, (975 - 125 - 5) / 50);
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  await page.mouse.move(...to, { steps: 5 });
+  const held = await spots();
+  [[1252.5, 775], [897.5, 1125]].forEach((spot, i) => spot.forEach((v, j) => expect(held[i][j]).toBeCloseTo(v, 5)));
+  await expect(guides(page, 'text.is-equal')).toHaveCount(4);
+  await shot(page, 'line-up-group');
+  await page.mouse.up();
+  await expect(guides(page, 'line')).toHaveCount(0);
+  await undo(page);
+  expect(await state(page)).toEqual(before);
+});
+
+test('adding a second piece with Shift and dragging in one go moves both only as far as the pointer', async ({ page }) => {
+  await openEditor(page);
+  await load(page, LOUNGE);
+  await page.mouse.click(...await at(page, 1180 / 50, 975 / 50));
+  await page.keyboard.down('Shift');
+  await hold(page, 'f1', 100, -50);
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+  const [sofa, table] = (await state(page)).furniture;
+  expect(Math.abs(sofa.x - 1105)).toBeLessThan(40);
+  expect(Math.abs(sofa.y - 850)).toBeLessThan(40);
+  expect(table.x - sofa.x).toBeCloseTo(650 - 1005, 5);
+  expect(table.y - sofa.y).toBeCloseTo(1250 - 900, 5);
+});
+
+test('with a real finger, several pieces go all the way it goes', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  await load(page, LOUNGE);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => document.activeElement?.blur());
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(page.locator('.scale-bbox')).toHaveCount(1);
+  // Through the browser, so each touch goes where a finger's would, even once that's been redrawn
+  const touch = await context.newCDPSession(page), send = (type, spot) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: spot ? [{ x: spot[0], y: spot[1] }] : [] });
+  const from = await at(page, 25, 24), to = await at(page, 25, 30);
+  await send('touchStart', from);
+  await page.waitForTimeout(250);
+  for (const t of [0.25, 0.5, 0.75, 1]) await send('touchMove', [from[0], from[1] + (to[1] - from[1]) * t]);
+  await send('touchEnd');
+  expect(Math.abs((await pieceOf(page, 'f0')).y - 1200)).toBeLessThan(20);
+  await context.close();
+});
+
+test('a new piece shows at its real size as it’s dragged in, lines up, and lands there', async ({ page }) => {
+  await openEditor(page);
+  await load(page, { ...LOUNGE, furniture: [LOUNGE.furniture[0]] });
+  const before = await state(page), tile = page.locator('.furniture-item[data-furniture-type="armchair"]');
+  const box = await tile.boundingBox(), ghost = page.locator('[data-furniture-id="new-piece"]'), icon = page.locator('.furniture-in-hand');
+  const start = async () => { await page.mouse.move(box.x + 30, box.y + 30); await page.mouse.down(); await page.mouse.move(box.x + 20, box.y + 60, { steps: 4 }); };
+  await start();
+  await expect(icon).toBeVisible();
+  await expect(ghost).toHaveCount(0);
+  // Its middle by the sofa's, below it
+  const over = await at(page, (1180 + 6) / 50, 1250 / 50);
+  await page.mouse.move(...over, { steps: 6 });
+  await expect(ghost).toHaveCount(1);
+  await expect(icon).toBeHidden();
+  await expect(guides(page, '.line-up').first()).toBeAttached();
+  expect(await state(page)).toEqual(before); // not part of the plan yet
+  await shot(page, 'line-up-new');
+  // Back out: nothing's left
+  await page.mouse.move(box.x + 20, box.y + 60, { steps: 6 });
+  await expect(ghost).toHaveCount(0);
+  await expect(guides(page, 'line')).toHaveCount(0);
+  await page.mouse.move(...over, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await state(page)).furniture.length).toBe(2);
+  const added = (await state(page)).furniture[1];
+  expect(added.typeId).toBe('armchair');
+  expect(added.x + added.width / 2).toBeCloseTo(1180, 5);
+  await expect(ghost).toHaveCount(0);
+  await expect(icon).toHaveCount(0);
+  await expect(guides(page, 'line')).toHaveCount(0);
+  await undo(page);
+  expect(await state(page)).toEqual(before);
+  // Dropped back on the list: nothing
+  await start();
+  await page.mouse.up();
+  await expect(icon).toHaveCount(0);
+  expect(await state(page)).toEqual(before);
+});

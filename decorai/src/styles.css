@@ -6714,6 +6714,12 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   pointer-events: none;
 }
 
+/* A new piece between the list and the plan */
+.furniture-in-hand { position: fixed; top: 0; left: 0; z-index: 10000; pointer-events: none; opacity: 0.8; }
+.furniture-in-hand[hidden] { display: none; }
+/* Not in the way of the drop */
+[data-furniture-id="new-piece"], [data-furniture-id="new-piece"] * { pointer-events: none; }
+
 /* Dragged furniture in line with the rest, and how far it is from it (src/lineUp.js) */
 #furniture-guides { pointer-events: none; }
 #furniture-guides line { stroke: #c2410c; stroke-width: 1.5; vector-effect: non-scaling-stroke; }

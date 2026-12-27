@@ -84,6 +84,7 @@ const FloorPlanEditor = (() => {
     let selectedElements = []; // For multi-selection
     let isDragging = false;
     let dragOffset = { x: 0, y: 0 };
+    let pressedAt = { x: 0, y: 0 };
     let dragTarget = null;
     
     // Marquee selection state
@@ -1223,6 +1224,7 @@ const FloorPlanEditor = (() => {
         }
 
         const pos = getMousePos(e, currentTool === 'select');
+        pressedAt = pos;
         let target = e.target;
         // A press off the moved walls lets go of them. That redraws the plan, so look again at what was pressed.
         if (movedWalls.size && !e.shiftKey && !target.closest('.scale-handle-group, #selection-actions')) {
@@ -1639,19 +1641,13 @@ const FloorPlanEditor = (() => {
                 moveCorner(dragTarget.element, pos);
             } else if (dragTarget.type === 'furniture') {
                 if (selectedElements.length > 1) {
-                    const dx = pos.x - dragOffset.x;
-                    const dy = pos.y - dragOffset.y;
-                    moveSelectedElements(dx, dy);
-                    dragOffset = { x: pos.x, y: pos.y };
+                    dragGroup(pos, e.altKey);
                 } else {
                     dragFurniture(dragTarget.element, pos.x - dragOffset.x, pos.y - dragOffset.y, e.altKey);
                 }
             } else if (dragTarget.type === 'label') {
                 if (selectedElements.length > 1) {
-                    const dx = pos.x - dragOffset.x;
-                    const dy = pos.y - dragOffset.y;
-                    moveSelectedElements(dx, dy);
-                    dragOffset = { x: pos.x, y: pos.y };
+                    dragGroup(pos, e.altKey);
                 } else {
                     moveLabel(dragTarget.element, pos.x - dragOffset.x, pos.y - dragOffset.y);
                 }
@@ -1708,11 +1704,10 @@ const FloorPlanEditor = (() => {
                     moveSelectedElements(stepDx, stepDy);
                     drawAlignmentGuides(pos);
                 } else {
-                    const dx = pos.x - dragOffset.x;
-                    const dy = pos.y - dragOffset.y;
-                    moveSelectedElements(dx, dy);
+                    dragGroup(pos, e.altKey);
                     alignmentGuides = [];
                     removeAlignmentGuides();
+                    return;
                 }
                 dragOffset = { x: pos.x, y: pos.y };
                 showScaleHandles();
@@ -2039,11 +2034,22 @@ const FloorPlanEditor = (() => {
             return;
         }
         if (pinch) return;
+        followTouch(e.target);
         const touch = e.touches[0];
         const event = { clientX: touch.clientX, clientY: touch.clientY, target: document.elementFromPoint(touch.clientX, touch.clientY) };
         pendingPress = { event, timer: setTimeout(startPendingPress, TOUCH_PRESS_DELAY_MS) };
     }
     
+    /** A finger's events go to what it first touched, even once that's been redrawn and is off the page: hear them there too. */
+    function followTouch(touched) {
+        if (!touched || touched === svg) return;
+        const off = new AbortController(), heard = (handler) => (e) => { if (!touched.isConnected) handler(e); };
+        const end = (e) => { heard(handleTouchEnd)(e); if (!e.touches.length) off.abort(); };
+        touched.addEventListener('touchmove', heard(handleTouchMove), { passive: false, signal: off.signal });
+        touched.addEventListener('touchend', end, { signal: off.signal });
+        touched.addEventListener('touchcancel', end, { signal: off.signal });
+    }
+
     function handleTouchMove(e) {
         e.preventDefault();
         if (pinch) {
@@ -2147,6 +2153,8 @@ const FloorPlanEditor = (() => {
         if (isExternalFileDrag(e)) {
             const canvasWrapper = document.getElementById('layout-canvas-wrapper');
             canvasWrapper.classList.add('drag-over');
+        } else if (newPiece) {
+            dragNewPiece(e);
         }
     }
     
@@ -2155,6 +2163,9 @@ const FloorPlanEditor = (() => {
         e.stopPropagation();
         const canvasWrapper = document.getElementById('layout-canvas-wrapper');
         canvasWrapper.classList.remove('drag-over');
+        // This also comes when the pointer goes from one thing on the plan to another
+        const plan = canvasWrapper.getBoundingClientRect();
+        if (e.clientX <= plan.left || e.clientX >= plan.right || e.clientY <= plan.top || e.clientY >= plan.bottom) takeNewPieceOff();
     }
     
     function handleImageDrop(e) {
@@ -2171,11 +2182,13 @@ const FloorPlanEditor = (() => {
                 if (typeof window.__decoraitShowSubscribeModal === 'function') window.__decoraitShowSubscribeModal();
                 return;
             }
-            // Get drop position relative to canvas (account for pan and zoom)
-            const rect = svg.getBoundingClientRect();
-            const x = (e.clientX - rect.left - panOffset.x) / zoom;
-            const y = (e.clientY - rect.top - panOffset.y) / zoom;
-            addFurniture(furnitureType, x, y);
+            const template = furnitureLibrary.find(f => f.id === furnitureType);
+            if (!template) return;
+            if (newPiece?.template !== template) carryNewPiece(template);
+            dragNewPiece(e);
+            const { x, y } = newPiece.item;
+            letGoOfNewPiece();
+            putFurniture(template, { x, y });
             return;
         }
         
@@ -6083,7 +6096,10 @@ const FloorPlanEditor = (() => {
                     return;
                 }
                 e.dataTransfer.setData('furnitureType', item.id);
+                e.dataTransfer.setDragImage(NO_PICTURE, 0, 0); // it's drawn at its real size on the plan instead
+                carryNewPiece(item, div.querySelector('img'), e);
             });
+            div.addEventListener('dragend', letGoOfNewPiece);
 
             div.addEventListener('click', (e) => {
                 if (window.__decoraitHasSubscription !== true) {
@@ -6252,9 +6268,13 @@ const FloorPlanEditor = (() => {
         const shape = { width: template.width * scale, height: template.height * scale, rotation: 0 };
         const wallSnap = snapFurnitureToWall(shape, pos.x, pos.y);
         if (wallSnap) pos = wallSnap;
-        const item = {
-            id: 'furniture-' + Date.now(),
-            typeId: typeId,
+        putFurniture(template, { x: pos.x, y: pos.y });
+    }
+
+    function newFurniture(template, id, pos) {
+        return {
+            id,
+            typeId: template.id,
             name: template.name,
             x: pos.x,
             y: pos.y,
@@ -6263,13 +6283,63 @@ const FloorPlanEditor = (() => {
             rotation: 0,
             color: template.color
         };
-        
+    }
+
+    /** Add a piece exactly there, as one step to undo. */
+    function putFurniture(template, pos) {
+        const item = newFurniture(template, 'furniture-' + Date.now(), pos);
         addToHistory();
         furniture.push(item);
         renderFurniture(item);
         selectElement(item, 'furniture');
     }
     
+    /** A piece on its way from the list: { template, item, icon }. `item` is it on the plan, not part of it yet; `icon` follows the pointer until then. */
+    let newPiece = null;
+    const NO_PICTURE = document.createElement('img');
+    NO_PICTURE.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+    function carryNewPiece(template, picture, e) {
+        letGoOfNewPiece();
+        newPiece = { template, item: null, icon: picture?.cloneNode() };
+        if (!newPiece.icon) return;
+        newPiece.icon.className = 'furniture-in-hand';
+        newPiece.icon.alt = '';
+        document.body.appendChild(newPiece.icon);
+        moveNewPieceIcon(e);
+        document.addEventListener('dragover', moveNewPieceIcon, true);
+    }
+
+    function moveNewPieceIcon(e) {
+        newPiece.icon.style.transform = `translate(${e.clientX}px, ${e.clientY}px) translate(-50%, -50%)`;
+        newPiece.icon.hidden = !!e.target.closest?.('#layout-canvas-wrapper');
+    }
+
+    /** Show the piece where it would go, its middle at the pointer, lined up as any other. */
+    function dragNewPiece(e) {
+        const at = getMousePos(e, true), { template } = newPiece;
+        if (!newPiece.item) {
+            newPiece.item = newFurniture(template, 'new-piece', at);
+            renderFurniture(newPiece.item);
+        }
+        const { item } = newPiece;
+        dragFurniture(item, at.x - item.width / 2, at.y - item.height / 2, e.altKey);
+    }
+
+    function takeNewPieceOff() {
+        if (!newPiece?.item) return;
+        furnitureLayer.querySelector('[data-furniture-id="new-piece"]')?.remove();
+        newPiece.item = null;
+        endFurnitureDrag();
+    }
+
+    function letGoOfNewPiece() {
+        takeNewPieceOff();
+        newPiece?.icon?.remove();
+        document.removeEventListener('dragover', moveNewPieceIcon, true);
+        newPiece = null;
+    }
+
     /** Build SVG elements for furniture on the canvas using cached SVG files. */
     function buildFurnitureBody(item) {
         const w = item.width;
@@ -6425,26 +6495,28 @@ const FloorPlanEditor = (() => {
         else furnitureLayer.appendChild(group);
     }
     
-    function moveFurniture(item, x, y) {
+    function moveFurniture(item, x, y, place) {
         let pos = snapFurniturePosition(x, y);
         const wallSnap = snapFurnitureToWall(item, pos.x, pos.y);
         if (wallSnap) pos = wallSnap;
-        placeFurniture(item, pos);
+        place(item, pos);
         return { x: pos.x, y: pos.y, holds: wallSnap?.holds };
     }
 
     /** What the piece being dragged can line up with: nothing else moves meanwhile. */
     let furnitureDrag = null;
+    /** Several things dragged together: { box, start }, with `box` round the furniture as if it were one piece. */
+    let groupDrag = null;
     /** Gaps wider than this (feet) aren't worth a number. */
     const WIDEST_GAP = 15;
 
-    /** Move a piece with the pointer: against a wall, in line with the furniture round it, or on the grid. `loose` leaves the furniture out of it. */
-    function dragFurniture(item, x, y, loose = false) {
-        const at = moveFurniture(item, x, y);
+    /** Move a piece with the pointer: against a wall, in line with the furniture round it, or on the grid. `loose` leaves the furniture out of it. `moving` is every piece that goes along, and `place` puts them there. */
+    function dragFurniture(item, x, y, loose = false, moving = [item], place = placeFurniture) {
+        const at = moveFurniture(item, x, y, place);
         if (furnitureDrag?.item !== item) {
             furnitureDrag = {
                 item, rooms: findEnclosedRoomFaces(),
-                others: furniture.filter(f => f !== item).map(f => ({ box: boxOf(f), solid: !isRug(f.typeId) && !isOutOfTheWay(f.typeId), middle: { x: f.x + f.width / 2, y: f.y + f.height / 2 } })),
+                others: furniture.filter(f => !moving.includes(f)).map(f => ({ box: boxOf(f), solid: !isRug(f.typeId) && !isOutOfTheWay(f.typeId), middle: { x: f.x + f.width / 2, y: f.y + f.height / 2 } })),
             };
         }
         const roomAt = (p) => furnitureDrag.rooms.find(r => pointInPolygon(p.x, p.y, r.points));
@@ -6453,14 +6525,32 @@ const FloorPlanEditor = (() => {
         if (!loose) {
             // Against a wall it can still line up along it
             const free = { x: !at.holds?.x, y: !at.holds?.y };
-            const by = lineUp({ ...item, x: free.x ? x : at.x, y: free.y ? y : at.y }, near, snapDistance(), free);
-            if (by.x !== null || by.y !== null) placeFurniture(item, { x: by.x === null ? at.x : x + by.x, y: by.y === null ? at.y : y + by.y });
+            const by = lineUp({ ...item, x: free.x ? x : at.x, y: free.y ? y : at.y }, near, snapDistance(), free, walls, thicknessOf);
+            if (by.x !== null || by.y !== null) place(item, { x: by.x === null ? at.x : x + by.x, y: by.y === null ? at.y : y + by.y });
         }
         drawFurnitureGuides(loose ? [] : linesFor(item, near), gapsFor(item, near, walls, thicknessOf, WIDEST_GAP * scale));
     }
 
+    /** Move everything selected with the pointer. Furniture, with any labels among it, goes as one piece. */
+    function dragGroup(pos, loose) {
+        const pieces = selectedElements.filter(s => s.type === 'furniture').map(s => s.element);
+        const asOne = pieces.length && selectedElements.every(s => s.type === 'furniture' || s.type === 'label');
+        if (!groupDrag) {
+            const boxes = pieces.map(boxOf), x = Math.min(...boxes.map(b => b.x[0])), y = Math.min(...boxes.map(b => b.y[0]));
+            const box = { x, y, width: Math.max(...boxes.map(b => b.x[1])) - x, height: Math.max(...boxes.map(b => b.y[1])) - y, rotation: 0 };
+            groupDrag = asOne ? { box, start: { x, y } } : { box: { x: 0, y: 0 }, start: { x: 0, y: 0 } };
+        }
+        const { box, start } = groupDrag, x = start.x + pos.x - pressedAt.x, y = start.y + pos.y - pressedAt.y;
+        const place = (_, to) => { moveSelectedElements(to.x - box.x, to.y - box.y); box.x = to.x; box.y = to.y; };
+        if (asOne) dragFurniture(box, x, y, loose, pieces, place);
+        else place(box, { x, y });
+        showScaleHandles();
+        const guides = document.getElementById('furniture-guides');
+        guides?.parentNode.appendChild(guides); // over the outline
+    }
+
     function endFurnitureDrag() {
-        furnitureDrag = null;
+        furnitureDrag = groupDrag = null;
         document.getElementById('furniture-guides')?.remove();
     }
 
