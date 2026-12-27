@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    openingSpot, standardOpeningFeet,
   carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
@@ -224,4 +225,27 @@ test('a free-standing window off any wall, or in the gap between two, brings its
   assert.deepEqual([gap[2].a.x, gap[2].b.x], [4, 7]);
   // Across a wall rather than along it: not a hole in that wall.
   assert.deepEqual(placeFreeOpenings([wall3d(0, 0, 10, 0)], [free('door', 5, -2, 5, 2)], 0.4).map((w) => w.openings.length), [0, 1]);
+});
+
+test('a door goes where it is asked for, and moves or narrows only to fit', () => {
+  const wall = { from: 0.2, to: 19.8, taken: [], width: 3 };
+  assert.deepEqual(openingSpot({ ...wall, at: 10 }), { center: 10, width: 3 });
+  assert.deepEqual(openingSpot({ ...wall, at: 0 }), { center: 1.7, width: 3 });
+  assert.deepEqual(openingSpot({ ...wall, at: 20 }), { center: 18.3, width: 3 });
+  const taken = [{ from: 8, to: 12 }];
+  assert.deepEqual(openingSpot({ ...wall, taken, at: 7.5 }), { center: 6.5, width: 3 });
+  assert.deepEqual(openingSpot({ ...wall, taken, at: 12.1 }), { center: 13.5, width: 3 });
+  assert.equal(openingSpot({ ...wall, taken, at: 10 }), null, 'on top of another');
+  // Between two others: narrower down to two thirds, then not at all
+  const between = (gap) => openingSpot({ ...wall, taken: [{ from: 1, to: 5 }, { from: 5 + gap, to: 15 }], at: 5.5 });
+  assert.deepEqual(between(2.5), { center: 6.25, width: 2.5 });
+  assert.equal(between(1.9), null);
+  assert.equal(openingSpot({ from: 0.2, to: 1.5, taken: [], at: 1, width: 3 }), null, 'a wall too short');
+  // A door already against the corner leaves nothing to squeeze into
+  assert.equal(openingSpot({ ...wall, taken: [{ from: 0.2, to: 3.2 }], at: 0 }), null);
+});
+
+test('standard doors and windows are round sizes in both units', () => {
+  assert.deepEqual(['door', 'window', 'garage'].map((t) => standardOpeningFeet(t, 'ft')), [3, 4, 9]);
+  assert.deepEqual(['door', 'window', 'garage'].map((t) => +(standardOpeningFeet(t, 'm') * 0.3048).toFixed(6)), [0.9, 1.2, 2.4]);
 });

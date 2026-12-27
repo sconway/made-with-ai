@@ -88,9 +88,9 @@ test('inside walls, doors, windows and garage doors can be clicked with rooms on
   const seen = await openEditor(page);
   await room(page, 5, 5, 20, 25);
   await room(page, 20, 5, 35, 25);
-  await tool(page, 'door'); await click(page, 20, 7); await click(page, 20, 10);
-  await tool(page, 'window'); await click(page, 20, 12); await click(page, 20, 15);
-  await tool(page, 'garage'); await click(page, 20, 17); await click(page, 20, 20);
+  await tool(page, 'door'); await drag(page, 20, 7, 20, 10);
+  await tool(page, 'window'); await drag(page, 20, 12, 20, 15);
+  await tool(page, 'garage'); await drag(page, 20, 17, 20, 20);
   const panel = page.locator('#property-item-name');
   await tool(page, 'select');
   for (const [y, name] of [[8.5, 'Door'], [13.5, 'Window'], [18.5, 'Garage'], [23, 'Wall']]) {
@@ -188,7 +188,7 @@ test('a wall takes a typed length; the room stays square, and nonsense changes n
 test('a size typed for one thing is kept for it when something else is clicked next', async ({ page }) => {
   await openEditor(page);
   await room(page, 5, 5, 25, 20);
-  await tool(page, 'door'); await click(page, 9, 5); await click(page, 12, 5);
+  await tool(page, 'door'); await drag(page, 9, 5, 12, 5);
   const openings = async () => (await state(page)).walls.flatMap((w) => w.openings);
   const drawn = (await openings())[0].width;
   await tool(page, 'select');
@@ -437,7 +437,8 @@ test('a door drawn on a wall and one drawn free-standing show the same swing, be
   await openEditor(page);
   await room(page, 5, 5, 25, 25);
   await tool(page, 'door');
-  await click(page, 10, 5);
+  await page.mouse.move(...await at(page, 10, 5));
+  await page.mouse.down();
   await page.mouse.move(...await at(page, 13, 5));
   const quarter = async (selector) => {
     const d = await page.locator(selector).getAttribute('d');
@@ -448,7 +449,7 @@ test('a door drawn on a wall and one drawn free-standing show the same swing, be
   const outline = (selector) => page.locator(selector).evaluate((el) => { const b = el.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map(Math.round); });
   await quarter('.opening-preview path');
   const preview = await outline('.opening-preview path');
-  await click(page, 13, 5);
+  await page.mouse.up();
   await quarter('.door-swing');
   expect(await outline('.door-swing')).toEqual(preview);
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/door.png` });
@@ -1182,4 +1183,123 @@ test('lengths are typed in meters when the plan is in meters, and the field stay
   await page.keyboard.press('ArrowRight');
   const plan = await page.locator('#layout-canvas-wrapper').boundingBox(), field = await page.locator('#wall-length').boundingBox();
   expect(field.x + field.width).toBeLessThanOrEqual(plan.x + plan.width);
+});
+
+/** Every door and window on a wall: type, width and where its middle is, in feet. */
+const openingsPlaced = async (page) => {
+  const { corners, walls } = await state(page);
+  const spot = Object.fromEntries(corners.map((c) => [c.id, c]));
+  return walls.flatMap((w) => w.openings.map((o) => {
+    const [a, b] = [spot[w.startId], spot[w.endId]];
+    return { type: o.type, width: +(o.width / 50).toFixed(2), x: +((a.x + (b.x - a.x) * o.position) / 50).toFixed(1), y: +((a.y + (b.y - a.y) * o.position) / 50).toFixed(1) };
+  }));
+};
+
+test('one click on a wall places a standard door, window or garage door, exactly where it was shown', async ({ page }) => {
+  const seen = await openEditor(page);
+  await room(page, 5, 5, 35, 25);
+  const outline = (selector) => page.locator(selector).evaluate((el) => { const b = el.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map(Math.round); });
+  await tool(page, 'door');
+  await page.mouse.move(...await at(page, 12, 5.1));
+  const shown = await outline('.opening-preview path');
+  await expect(page.locator('#selection-info')).toHaveText('Drag to set the width');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/door-hover.png` });
+  await page.mouse.down(); await page.mouse.up();
+  expect(await outline('.door-swing')).toEqual(shown);
+  await tool(page, 'window'); await click(page, 35, 12);
+  await tool(page, 'garage'); await click(page, 25, 25);
+  const placed = await openingsPlaced(page);
+  expect(placed.map((o) => [o.type, o.width])).toEqual([['door', 3], ['window', 4], ['garage', 9]]);
+  for (const [i, axis, want] of [[0, 'x', 12], [1, 'y', 12], [2, 'x', 25]]) expect(Math.abs(placed[i][axis] - want)).toBeLessThan(0.2);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/one-click.png` });
+  await undo(page);
+  expect(await openingsPlaced(page)).toHaveLength(2);
+  // Off the wall, or off the plan, nothing is left showing.
+  await tool(page, 'door');
+  await page.mouse.move(...await at(page, 20, 5));
+  await expect(page.locator('.opening-preview')).toHaveCount(1);
+  await page.mouse.move(...await at(page, 20, 15));
+  await expect(page.locator('.opening-preview')).toHaveCount(0);
+  await page.mouse.move(...await at(page, 20, 5));
+  await page.locator('#undo-btn, .floor-tool[data-tool="select"]').first().hover();
+  await expect(page.locator('.opening-preview')).toHaveCount(0);
+  await expect(page.locator('#selection-info')).toHaveText('');
+  expect(seen.errors).toEqual([]);
+});
+
+test('one-click doors keep off corners and each other, and a double click or right click adds no extra', async ({ page }) => {
+  await openEditor(page);
+  await room(page, 5, 5, 20, 20);
+  await tool(page, 'door');
+  await click(page, 5.1, 5); // the corner
+  const [first] = await openingsPlaced(page);
+  const edge = Math.min(...[first.x - 5, first.y - 5].filter((d) => d > 0));
+  expect(edge).toBeGreaterThan(1.5);
+  expect(edge).toBeLessThan(1.8);
+  await undo(page);
+  await page.mouse.dblclick(...await at(page, 10, 5));
+  expect(await openingsPlaced(page)).toHaveLength(1);
+  await expect(page.locator('.opening-preview')).toHaveCount(0);
+  await page.mouse.move(...await at(page, 10.3, 5));
+  await expect(page.locator('#selection-info')).toHaveText('No room for a door');
+  await page.mouse.click(...await at(page, 16, 5), { button: 'right' });
+  expect(await openingsPlaced(page)).toHaveLength(1);
+  await click(page, 12, 5); // half of it would be on the first
+  const [a, b] = (await openingsPlaced(page)).map((o) => o.x).sort((m, n) => m - n);
+  expect(b - a).toBeGreaterThanOrEqual(2.9);
+  expect(b - a).toBeLessThan(3.2);
+});
+
+test('dragging sets the width, off the walls takes two clicks, and Escape places nothing', async ({ page }) => {
+  await openEditor(page);
+  await room(page, 5, 5, 35, 25);
+  await tool(page, 'window');
+  await drag(page, 10, 5, 17, 5.4);
+  const [w] = await openingsPlaced(page);
+  expect(Math.abs(w.width - 7)).toBeLessThan(0.3);
+  await page.mouse.move(...await at(page, 25, 5));
+  await page.mouse.down();
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  expect(await openingsPlaced(page)).toHaveLength(1);
+  await click(page, 15, 15);
+  expect((await state(page)).freeformOpenings).toHaveLength(0);
+  await click(page, 19, 15);
+  expect((await state(page)).freeformOpenings).toHaveLength(1);
+});
+
+test('a curved wall takes no door, instead of saving one that is never drawn', async ({ page }) => {
+  await openEditor(page);
+  await load(page, {
+    corners: [{ id: 'a', x: 250, y: 250 }, { id: 'b', x: 1250, y: 250 }],
+    walls: [{ id: 'w', startId: 'a', endId: 'b', openings: [], control: { x: 750, y: 700 } }], labels: [], furniture: [],
+  });
+  await tool(page, 'door');
+  for (const x of [15, 5]) {
+    await click(page, x, 5);
+    expect(await openingsPlaced(page)).toEqual([]);
+    await page.keyboard.press('Escape');
+  }
+});
+
+test('a tap places a door, and two fingers never do', async ({ page }) => {
+  await openEditor(page);
+  await room(page, 5, 5, 35, 25);
+  await tool(page, 'door');
+  const touch = (type, points) => page.evaluate(([kind, spots]) => {
+    const svg = document.getElementById('floor-plan-group').ownerSVGElement;
+    const list = spots.map(([x, y], identifier) => new Touch({ identifier, target: svg, clientX: x, clientY: y }));
+    svg.dispatchEvent(new TouchEvent(kind, { bubbles: true, cancelable: true, touches: kind === 'touchend' ? [] : list, changedTouches: list }));
+  }, [type, points]);
+  const spot = await at(page, 12, 5), other = await at(page, 20, 5);
+  await touch('touchstart', [spot]);
+  await page.waitForTimeout(400); // held long enough for the press to begin
+  await touch('touchstart', [spot, other]);
+  await touch('touchend', [spot, other]);
+  expect(await openingsPlaced(page)).toEqual([]);
+  await expect(page.locator('.opening-preview')).toHaveCount(0);
+  await touch('touchstart', [spot]);
+  await touch('touchend', [spot]);
+  expect((await openingsPlaced(page)).map((o) => [o.type, o.width])).toEqual([['door', 3]]);
+  await expect(page.locator('.opening-preview')).toHaveCount(0);
 });

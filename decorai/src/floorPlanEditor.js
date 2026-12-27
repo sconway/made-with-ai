@@ -3,8 +3,8 @@ import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
-    carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, fromFeet, gridStepFeet, interiorPoint,
-    furnitureFootprint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, splitWall, toFeet, wallPoints,
+    carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, fromFeet, gridStepFeet, interiorPoint, openingSpot,
+    furnitureFootprint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, splitWall, standardOpeningFeet, toFeet, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { clearPlanDraft, loadPlanDraft, savePlanDraft } from './planDraft.js';
@@ -70,6 +70,8 @@ const FloorPlanEditor = (() => {
     
     // Door/window placement state
     let openingStartPoint = null;
+    /** A press on a wall with a door, window or garage tool: { wall, projected, x, y } (x, y on screen). */
+    let openingPress = null;
     let openingPreview = null;
     
     // Settings
@@ -758,9 +760,9 @@ const FloorPlanEditor = (() => {
         select: 'Click to select · drag to move · Shift+click to multi-select · double-click a room to name it',
         wall: 'Click two points to draw a wall, or click one and type a length · segments chain from the last corner',
         room: 'Click and drag to draw a rectangular room',
-        door: 'Click two points on the same wall to place a door',
-        window: 'Click two points on the same wall to place a window',
-        garage: 'Click two points on the same wall to place a garage door',
+        door: 'Click a wall to place a door · drag along the wall to set its width',
+        window: 'Click a wall to place a window · drag along the wall to set its width',
+        garage: 'Click a wall to place a garage door · drag along the wall to set its width',
         curve: 'Click a corner, then pick two walls meeting there to add a curve',
         stairs: 'Click and drag to place stairs',
         label: 'Click anywhere to add a text label',
@@ -1410,51 +1412,22 @@ const FloorPlanEditor = (() => {
             removePreview();
 
         } else if (currentTool === 'door' || currentTool === 'window' || currentTool === 'garage') {
+            if (e.button) return; // only the main button places
             const rawPos = getMousePos(e, true);
-            
-            if (!openingStartPoint) {
-                const resolved = resolveWallOpeningEndpoint(rawPos);
-                if (resolved) {
-                    openingStartPoint = {
-                        x: resolved.x,
-                        y: resolved.y,
-                        wall: resolved.wall,
-                        projected: resolved.projected
-                    };
-                } else {
-                    const p = snapFreeformOpeningPoint(rawPos);
-                    openingStartPoint = { x: p.x, y: p.y, wall: null, projected: null };
-                }
-                
-                showOpeningStartMarker(openingStartPoint);
-            } else {
-                const resolvedEnd = resolveWallOpeningEndpoint(rawPos);
-                
-                if (openingStartPoint.wall && resolvedEnd && resolvedEnd.wall === openingStartPoint.wall) {
-                    placeOpeningBetweenPoints(
-                        openingStartPoint.wall,
-                        openingStartPoint.projected,
-                        resolvedEnd.projected,
-                        currentTool
-                    );
-                } else {
-                    const startPt = { x: openingStartPoint.x, y: openingStartPoint.y };
-                    let endPt = resolvedEnd
-                        ? { x: resolvedEnd.x, y: resolvedEnd.y }
-                        : snapFreeformOpeningPoint(rawPos);
-                    if (snapToGrid) {
-                        endPt = applyDrawingSnaps(
-                            { x: startPt.x, y: startPt.y, walls: [] },
-                            endPt
-                        );
-                    }
-                    createFreeformOpening(startPt, endPt, currentTool);
-                }
-                
+            const resolved = resolveWallOpeningEndpoint(rawPos);
+            if (openingStartPoint) {
+                createFreeformOpening(openingStartPoint, freeformEnd(rawPos, resolved), currentTool);
                 openingStartPoint = null;
                 removeOpeningPreview();
+            } else if (resolved) {
+                // On a wall: letting go places a standard one, or one as wide as the drag.
+                openingPress = { wall: resolved.wall, projected: resolved.projected, x: e.clientX, y: e.clientY };
+                previewOnWall(resolved);
+            } else {
+                openingStartPoint = snapFreeformOpeningPoint(rawPos);
+                showOpeningStartMarker(openingStartPoint);
             }
-            
+
         } else if (currentTool === 'label') {
             // Create label at click position
             const text = prompt('Enter room label:');
@@ -1670,28 +1643,20 @@ const FloorPlanEditor = (() => {
         }
         
         // Handle door/window placement preview (snapped endpoints match click behavior)
-        if ((currentTool === 'door' || currentTool === 'window' || currentTool === 'garage') && openingStartPoint) {
+        if (currentTool === 'door' || currentTool === 'window' || currentTool === 'garage') {
             const rawPos = getMousePos(e, true);
-            const resolvedEnd = resolveWallOpeningEndpoint(rawPos);
-            
-            if (openingStartPoint.wall && resolvedEnd && resolvedEnd.wall === openingStartPoint.wall) {
-                showWallOpeningPreview(
-                    openingStartPoint.wall,
-                    openingStartPoint.projected,
-                    resolvedEnd.projected,
-                    currentTool
-                );
-            } else {
-                let endPt = resolvedEnd
-                    ? { x: resolvedEnd.x, y: resolvedEnd.y }
-                    : snapFreeformOpeningPoint(rawPos);
-                if (snapToGrid) {
-                    endPt = applyDrawingSnaps(
-                        { x: openingStartPoint.x, y: openingStartPoint.y, walls: [] },
-                        endPt
-                    );
+            if (openingPress) {
+                const end = openingDragEnd(e);
+                if (end) {
+                    showWallOpeningPreview(openingPress.wall, openingPress.projected, end, currentTool);
+                } else {
+                    previewOnWall(openingPress);
                 }
-                showFreeformOpeningPreview(openingStartPoint, endPt, currentTool);
+            } else {
+                const resolved = resolveWallOpeningEndpoint(rawPos);
+                if (openingStartPoint) showFreeformOpeningPreview(openingStartPoint, freeformEnd(rawPos, resolved), currentTool);
+                else if (resolved) previewOnWall(resolved);
+                else clearOpeningHover();
             }
         }
     }
@@ -1748,6 +1713,10 @@ const FloorPlanEditor = (() => {
             return;
         }
         
+        if (openingPress) finishOpeningPress(e);
+        // Off the plan there is nothing to preview
+        if (e.type === 'mouseleave' && !openingStartPoint && ['door', 'window', 'garage'].includes(currentTool)) clearOpeningHover();
+
         if (currentTool === 'room' && isDrawing && drawingStartCorner) {
             const pos = getMousePos(e, true);
             const finalEnd = snapRectPoint(pos, drawingStartCorner);
@@ -1876,6 +1845,7 @@ const FloorPlanEditor = (() => {
             } else if (!pinch) {
                 // It had: finish it where it is, and drop any half-drawn wall.
                 const first = e.touches[0];
+                openingPress = null; // two fingers move the plan; they don't place a door
                 handleMouseUp({ clientX: first.clientX, clientY: first.clientY });
                 cancelDrawing();
             }
@@ -4208,6 +4178,7 @@ const FloorPlanEditor = (() => {
         
         // Also cancel door/window placement
         openingStartPoint = null;
+        openingPress = null;
         removeOpeningPreview();
 
         // Cancel curve fillet in progress
@@ -4267,6 +4238,7 @@ const FloorPlanEditor = (() => {
         let minDist = Infinity;
         
         for (const wall of walls) {
+            if (wall.control) continue; // the straight line between its ends isn't the wall
             const dist = pointToLineDistance(pos, wall.start, wall.end);
             if (dist < minDist && dist < snapDistance()) {
                 minDist = dist;
@@ -4283,10 +4255,12 @@ const FloorPlanEditor = (() => {
      */
     function resolveWallOpeningEndpoint(rawPos) {
         const corner = findNearbyCorner(rawPos);
-        if (corner && corner.walls && corner.walls.length) {
-            let bestWall = corner.walls[0];
+        // Curved walls can't hold doors or windows
+        const straight = corner ? corner.walls.filter(w => !w.control) : [];
+        if (straight.length) {
+            let bestWall = straight[0];
             let bestDist = Infinity;
-            for (const wall of corner.walls) {
+            for (const wall of straight) {
                 const d = pointToLineDistance(rawPos, wall.start, wall.end);
                 if (d < bestDist) {
                     bestDist = d;
@@ -4356,30 +4330,68 @@ const FloorPlanEditor = (() => {
         return Math.sqrt(dx * dx + dy * dy);
     }
     
-    function placeOpening(wall, pos, type) {
-        const width = type === 'door' ? 3 * scale : 4 * scale;
-        
-        // Calculate position along wall
-        const wallLength = Math.sqrt((wall.end.x - wall.start.x) ** 2 + (wall.end.y - wall.start.y) ** 2);
-        const dx = (wall.end.x - wall.start.x) / wallLength;
-        const dy = (wall.end.y - wall.start.y) / wallLength;
-        
-        // Project click point onto wall
-        const t = ((pos.x - wall.start.x) * dx + (pos.y - wall.start.y) * dy) / wallLength;
-        const centerPos = Math.max(width / 2, Math.min(wallLength - width / 2, t * wallLength));
-        
-        const opening = {
-            id: type + '-' + Date.now(),
-            type: type,
-            position: centerPos / wallLength, // Normalized position (0-1)
-            width: width
-        };
-        
-        addToHistory();
-        wall.openings.push(opening);
-        redrawWalls();
+    const OPENING_NAMES = { door: 'door', window: 'window', garage: 'garage door' };
+
+    /** Where a standard door or window goes on `wall` at `projected`: its width and ends, or null if there's no room. */
+    function standardOpening(wall, projected, type) {
+        const length = Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
+        // Clear of the walls it meets at each end
+        const clear = (corner) => Math.max(0, ...corner.walls.filter(w => w !== wall).map(w => thicknessOf(w) / 2));
+        const width = standardOpeningFeet(type, unit) * scale;
+        const spot = openingSpot({
+            from: clear(wall.start),
+            to: length - clear(wall.end),
+            taken: wall.openings.map(o => ({ from: o.position * length - o.width / 2, to: o.position * length + o.width / 2 })),
+            at: projected.t * length,
+            width,
+        });
+        if (!spot) return null;
+        const point = (along) => ({
+            x: wall.start.x + (wall.end.x - wall.start.x) * along / length,
+            y: wall.start.y + (wall.end.y - wall.start.y) * along / length,
+            t: along / length,
+        });
+        return { start: point(spot.center - spot.width / 2), end: point(spot.center + spot.width / 2) };
     }
-    
+
+    /** Show the standard door or window a click here would place. */
+    function previewOnWall({ wall, projected }) {
+        const spot = standardOpening(wall, projected, currentTool);
+        if (spot) showWallOpeningPreview(wall, spot.start, spot.end, currentTool);
+        else removeOpeningPreview();
+        document.getElementById('selection-info').textContent = spot ? 'Drag to set the width' : `No room for a ${OPENING_NAMES[currentTool]}`;
+    }
+
+    function clearOpeningHover() {
+        removeOpeningPreview();
+        document.getElementById('selection-info').textContent = '';
+    }
+
+    /** Where along the pressed wall the pointer has been dragged to, or null while it's still a click. */
+    function openingDragEnd(e) {
+        const { wall, x, y } = openingPress;
+        if (Math.hypot(e.clientX - x, e.clientY - y) < 6) return null;
+        const pos = getMousePos(e, true), resolved = resolveWallOpeningEndpoint(pos);
+        return resolved?.wall === wall ? resolved.projected : projectPointOnWall(wall, pos);
+    }
+
+    /** Let go of a press on a wall: place the door or window. */
+    function finishOpeningPress(e) {
+        const { wall, projected } = openingPress;
+        const end = openingDragEnd(e);
+        const spot = end ? { start: projected, end } : standardOpening(wall, projected, currentTool);
+        openingPress = null;
+        if (!spot) return;
+        clearOpeningHover();
+        placeOpeningBetweenPoints(wall, spot.start, spot.end, currentTool);
+    }
+
+    /** The far end of a door or window drawn off the walls. */
+    function freeformEnd(rawPos, resolved) {
+        const end = resolved ? { x: resolved.x, y: resolved.y } : snapFreeformOpeningPoint(rawPos);
+        return snapToGrid ? applyDrawingSnaps({ ...openingStartPoint, walls: [] }, end) : end;
+    }
+
     // Project a point onto a wall line and return the projected point
     function projectPointOnWall(wall, pos) {
         const wallLength = Math.sqrt((wall.end.x - wall.start.x) ** 2 + (wall.end.y - wall.start.y) ** 2);
@@ -4616,10 +4628,13 @@ const FloorPlanEditor = (() => {
         
         // Show dimension
         const dimLabel = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-        dimLabel.setAttribute('x', centerX + perpX * 20);
-        dimLabel.setAttribute('y', centerY + perpY * 20);
+        // The door swings to one side of the wall; its width goes on the other, the same size on screen at any zoom
+        const away = 22 / zoom + wallThickness / 2;
+        dimLabel.setAttribute('x', centerX + perpX * away);
+        dimLabel.setAttribute('y', centerY + perpY * away);
         dimLabel.setAttribute('text-anchor', 'middle');
-        dimLabel.setAttribute('font-size', '12');
+        dimLabel.setAttribute('dominant-baseline', 'central');
+        dimLabel.setAttribute('font-size', 14 / zoom);
         dimLabel.setAttribute('fill', canvas().ink);
         dimLabel.textContent = formatDimension(width / scale);
         group.appendChild(dimLabel);
@@ -4640,16 +4655,6 @@ const FloorPlanEditor = (() => {
         endMarker.setAttribute('fill', openingMarkerColor(type));
         endMarker.setAttribute('stroke', canvas().ink);
         group.appendChild(endMarker);
-        
-        // "Attached to wall" indicator
-        const indicator = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-        indicator.setAttribute('x', centerX + perpX * 35);
-        indicator.setAttribute('y', centerY + perpY * 35);
-        indicator.setAttribute('text-anchor', 'middle');
-        indicator.setAttribute('font-size', '10');
-        indicator.setAttribute('fill', canvas().snapOk);
-        indicator.textContent = '⚓ On wall';
-        group.appendChild(indicator);
         
         wallsLayer.appendChild(group);
         openingPreview = group;

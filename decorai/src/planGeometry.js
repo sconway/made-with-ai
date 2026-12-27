@@ -50,6 +50,27 @@ export function parseLength(text, unit) {
     return feet > 0 && Number.isFinite(feet) ? feet : null;
 }
 
+/** How wide a door, window or garage door is when it's placed with one click, in feet. */
+export function standardOpeningFeet(type, unit) {
+    const [feet, meters] = { door: [3, 0.9], window: [4, 1.2], garage: [9, 2.4] }[type];
+    return unit === 'm' ? toFeet(meters, 'm') : feet;
+}
+
+/**
+ * Where an opening `width` wide fits on a wall, as near `at` as it can be: { center, width }, or null.
+ * It stays between `from` and `to` and off what's `taken` ([{ from, to }]). In a tighter space it's made
+ * narrower, down to two thirds; it never goes past another opening or on top of one.
+ */
+export function openingSpot({ from, to, taken, at, width }) {
+    const near = Math.max(from, Math.min(to, at));
+    if (taken.some((o) => near > o.from && near < o.to)) return null;
+    const lo = Math.max(from, ...taken.filter((o) => o.to <= near).map((o) => o.to));
+    const hi = Math.min(to, ...taken.filter((o) => o.from >= near).map((o) => o.from));
+    const fits = Math.min(width, hi - lo);
+    if (fits < width * 2 / 3) return null;
+    return { center: Math.max(lo + fits / 2, Math.min(hi - fits / 2, near)), width: fits };
+}
+
 /** What Snap to Grid snaps to, in feet: 3 inches, or 10 cm. */
 export const gridStepFeet = (unit) => (unit === 'm' ? 0.1 / M_PER_FT : 0.25);
 
