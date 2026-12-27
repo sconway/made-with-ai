@@ -10,13 +10,13 @@ import {
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
-import { loadRenders, moveRenders, planKeyOf, removeRenders, renderKeyOf } from './room3d/renders.js';
+import { loadRenders, moveRenders, planKeyOf, removeRenders, renderKeyOf, rendersFor } from './room3d/renders.js';
 import { mirroredPiece, turnPlan } from './planTurn.js';
 import { boxOf, gapsFor, lineUp, linesFor } from './lineUp.js';
 import { FURNITURE_SETS, layOut, setPicture, setWords } from './furnitureSets.js';
 import { findPlace } from './placeFurniture.js';
 import { ROOM_KINDS, furnishRoom, guessKind, kindsOf } from './furnishRoom.js';
-import { finishesFor } from './homeStyles.js';
+import { finishesFor, styleOf } from './homeStyles.js';
 import { findTilt, offLevel } from './straighten.js';
 import { canFlatten, flattenPixels, roomAround, trueRatio } from './flatten.js';
 import { findCorners } from './findCorners.js';
@@ -403,6 +403,7 @@ const FloorPlanEditor = (() => {
             toggleExportMenu();
         });
         document.getElementById('export-pdf-btn')?.addEventListener('click', () => exportAs('pdf'));
+        document.getElementById('export-presentation-btn')?.addEventListener('click', () => exportAs('presentation'));
         document.getElementById('plan-check-btn')?.addEventListener('click', toggleCheck);
         document.getElementById('plan-flip-btn')?.addEventListener('click', () => turnWholePlan('flip'));
         document.getElementById('plan-turn-btn')?.addEventListener('click', () => turnWholePlan('turn'));
@@ -9800,6 +9801,8 @@ const FloorPlanEditor = (() => {
             exportPNG();
         } else if (format === 'pdf') {
             exportPDF();
+        } else if (format === 'presentation') {
+            exportPresentation();
         }
     }
     
@@ -10146,18 +10149,13 @@ const FloorPlanEditor = (() => {
     async function exportPDF() {
         try {
             const { planPdf, shapesOf } = await import('./planPdf.js');
-            const here = floorId, pages = [];
-            for (const { id } of floors) {
-                showFloor(id);
-                pages.push(floorForPaper(shapesOf));
-            }
-            showFloor(here);
+            const pages = floorsForPaper(shapesOf);
             const made = planPdf({
                 title: document.getElementById('layout-name-display')?.textContent.trim() || 'Floor plan',
                 floors: pages, perFoot: scale, unit,
                 paper: document.getElementById('export-paper').value,
                 sizes: document.getElementById('export-opening-sizes').checked,
-                date: new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }),
+                date: today(),
             });
             if (!made) { showExportMessage('Draw a wall first, then export it as a PDF.'); return; }
             downloadBlob(new Blob([made.pdf], { type: 'application/pdf' }), 'floor-plan.pdf');
@@ -10167,8 +10165,56 @@ const FloorPlanEditor = (() => {
         }
     }
 
+    const today = () => new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' });
+
+    let presenting = false;
+    /** The home to show someone: a cover, its floors, and its renders (see presentationPdf.js). */
+    async function exportPresentation() {
+        if (presenting) return;
+        presenting = true;
+        showExportMessage('Making your presentation…');
+        try {
+            const [{ shapesOf }, { presentationPdf, pictureOf, floorSwatch }, { inferRoomName }, { floorOf }] = await Promise.all([
+                import('./planPdf.js'), import('./presentationPdf.js'), import('./room3d/scene.js'), import('./room3d/finishes.js')]);
+            const { owner, of } = await rendersReady();
+            if (shownTo !== owner || plan !== of) return;
+            const pages = floorsForPaper(shapesOf, inferRoomName), style = styleOf(homeStyle), kinds = floors.map(f => kindsOf(f.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(f), isUpstairs(f)));
+            const title = document.getElementById('layout-name-display')?.textContent.trim() || '', paper = document.getElementById('export-paper').value;
+            const all = pages.flatMap((page, i) => page.rooms.map(room => ({ room, floor: floors[i], kind: kinds[i].get(room.key) })));
+            let missed = 0;
+            for (const { room, floor } of all) {
+                const renders = rendersFor({ renderKey: renderKeyOf(owner, of.rendersOf, floor.id, room.key) });
+                const render = renders.findLast(r => r.styleLabel === style?.label) || renders.at(-1);
+                if (!render) continue;
+                try { room.picture = { ...await pictureOf(render.url), style: render.styleLabel }; } catch (err) { missed++; console.error('A render was left out of the presentation:', err); }
+            }
+            const swatches = new Map();
+            for (const is of new Set(all.map(({ room }) => floorOf(room.finish)).filter(Boolean))) swatches.set(is.id, await floorSwatch(is));
+            const facts = [['bedroom', 'bedroom'], ['bathroom', 'bathroom']].map(([kind, said]) => [all.filter(a => a.kind === kind && a.room.name).length, said]).filter(([n]) => n).map(([n, said]) => `${n} ${said}${n === 1 ? '' : 's'}`);
+            for (const { room } of all) room.name ||= 'Unnamed room';
+            const made = presentationPdf({ title: !title || title === 'Untitled layout' ? 'My home' : title, style: style?.label, floors: pages, swatches, facts, perFoot: scale, unit, paper, date: today() });
+            if (!made) { showExportMessage('Draw a wall first, then make a presentation.'); return; }
+            if (shownTo !== owner) return; // signed out since
+            downloadBlob(new Blob([made.pdf], { type: 'application/pdf' }), 'presentation.pdf');
+            showExportMessage(missed ? 'Your presentation is ready, but a render couldn’t be read and was left out.' : made.pictures ? 'Your presentation is ready.' : 'Your presentation is ready. Render some rooms to add pictures to it.');
+        } catch (err) {
+            console.error('The presentation was not made:', err);
+            showExportMessage('The presentation couldn’t be made. Please try again.');
+        } finally {
+            presenting = false;
+        }
+    }
+
+    /** Every floor for the PDFs, lowest first. */
+    function floorsForPaper(shapesOf, nameRoom) {
+        const here = floorId;
+        const pages = floors.map(({ id }) => { showFloor(id); return floorForPaper(shapesOf, nameRoom); });
+        showFloor(here);
+        return pages;
+    }
+
     /** The floor on screen as planPdf wants it. A photo or scan under the plan stays out: it isn't to scale with anything on paper. */
-    function floorForPaper(shapesOf) {
+    function floorForPaper(shapesOf, nameRoom = () => '') {
         const holder = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         holder.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;visibility:hidden';
         const [building, contents] = [wallsLayer, furnitureLayer].map((layer) => {
@@ -10181,12 +10227,12 @@ const FloorPlanEditor = (() => {
         // Furniture in fine lines, so the walls stand out
         const shapes = [...shapesOf(building), ...shapesOf(contents).map(s => ({ ...s, fine: true }))];
         holder.remove();
-        const named = new Map(buildRenderPlan(() => '').rooms.map(r => [r.key, r.name]));
+        const named = new Map(buildRenderPlan(nameRoom).rooms.map(r => [r.key, r.name]));
         return {
             name: currentFloor().name, ceiling: ceilingFt(), shapes, labels: labels.map(l => ({ ...l })),
             walls: walls.map(w => ({ ...w, thickness: thicknessOf(w) })),
             freeOpenings: freeformOpenings.map(o => ({ ...o, thickness: wallThickness })),
-            rooms: findEnclosedRoomFaces().map(r => ({ name: named.get(r.key) || '', points: r.points, areaPx: r.areaPx })),
+            rooms: findEnclosedRoomFaces().map(r => ({ key: r.key, finish: roomFinishes[r.key], name: named.get(r.key) || '', points: r.points, areaPx: r.areaPx })),
         };
     }
 

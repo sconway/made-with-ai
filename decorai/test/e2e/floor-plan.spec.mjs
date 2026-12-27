@@ -2973,13 +2973,13 @@ test('a traced image has no rotate handle, since images do not turn', async ({ p
 // ── PDF to scale ─────────────────────────────────────────────────────────
 
 /** Export the PDF and read it back: each page's size, words and straight lines, in points from the bottom left. */
-async function exportPdf(page, paper) {
+async function exportPdf(page, paper, { button = '#export-pdf-btn', name = 'floor-plan.pdf' } = {}) {
   await page.locator('#layout-export-btn').click();
   if (paper) await page.locator('#export-paper').selectOption(paper);
   const download = page.waitForEvent('download');
-  await page.locator('#export-pdf-btn').click();
+  await page.locator(button).click();
   const file = await download;
-  expect(file.suggestedFilename()).toBe('floor-plan.pdf');
+  expect(file.suggestedFilename()).toBe(name);
   const bytes = await readFile(await file.path());
   if (process.env.SHOTS) await file.saveAs(`${process.env.SHOTS}/pdf-${test.info().title.replace(/\W+/g, '-').slice(0, 40)}.pdf`);
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
@@ -5841,4 +5841,109 @@ test('when a render can’t be kept, the gallery says to download it, and the ol
     return [mine.length, first.url, keys.filter((k) => k.startsWith('render:neighbor ')).length];
   });
   expect(kept).toEqual([150, 'data:,3', 1]);
+});
+
+// ── Presentation PDF ───────────────────────────────────────────────────────
+const present = (page, paper) => exportPdf(page, paper, { button: '#export-presentation-btn', name: 'presentation.pdf' });
+/** With SHOTS, the pages of a PDF as one picture. */
+async function pagesShot(page, bytes, name) {
+  if (!process.env.SHOTS) return;
+  const url = await page.evaluate(async (data) => {
+    const pdfjs = await import('/node_modules/pdfjs-dist/build/pdf.mjs');
+    pdfjs.GlobalWorkerOptions.workerSrc = '/node_modules/pdfjs-dist/build/pdf.worker.mjs';
+    const pdf = await pdfjs.getDocument({ data: Uint8Array.from(atob(data), (c) => c.charCodeAt(0)) }).promise;
+    const drawn = [];
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const sheet = await pdf.getPage(i), viewport = sheet.getViewport({ scale: 1.1 }), canvas = Object.assign(document.createElement('canvas'), { width: viewport.width, height: viewport.height });
+      await sheet.render({ canvas, viewport }).promise;
+      drawn.push(canvas);
+    }
+    const [w, h] = [drawn[0].width + 8, drawn[0].height + 8], all = Object.assign(document.createElement('canvas'), { width: w * 2, height: h * Math.ceil(drawn.length / 2) }), ctx = all.getContext('2d');
+    ctx.fillStyle = '#888'; ctx.fillRect(0, 0, all.width, all.height);
+    drawn.forEach((c, i) => ctx.drawImage(c, (i % 2) * w, Math.floor(i / 2) * h));
+    return all.toDataURL();
+  }, bytes.toString('base64'));
+  await writeFile(`${process.env.SHOTS}/${name}.png`, Buffer.from(url.split(',')[1], 'base64'));
+}
+
+test('a presentation has a cover, the plans, the renders with their finishes, and a list, and changes nothing', async ({ page }) => {
+  const seen = await openEditor(page);
+  const { asked } = await renders(page);
+  await page.locator('#empty-starters-btn').click();
+  await starter(page, 'Two-story house').click();
+  await expect(starters(page)).toHaveCount(0);
+  await page.locator('#layout-name-display').fill('Lake house 湖');
+  await useStyle(page, 'Mid-century');
+  await openGallery(page);
+  for (const box of await gallery(page).locator('.rg-card input').all()) await box.uncheck();
+  await galleryCard(page, 'Living room').locator('input').check();
+  await galleryCard(page, 'Primary bedroom').locator('input').check();
+  await expect(galleryGo(page)).toBeEnabled();
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(2);
+  await asked[0].done(); await asked[1].done();
+  await expect(doneCards(page)).toHaveCount(2);
+  await closeGallery(page);
+  await goTo(page, '2nd floor');
+  const before = await state(page);
+
+  const { pages, bytes, text } = await present(page);
+  await pagesShot(page, bytes, 'presentation');
+  const said = pages.map((p) => p.words.join(' | '));
+  expect(said).toHaveLength(1 + 2 + 2 + 1);
+  expect(said[0]).toContain('4 bedrooms · 2 bathrooms · 2 floors');
+  expect(said[0]).toContain('Mid-century style');
+  expect(said[1]).toContain('1st floor'); expect(said[1]).toContain('Kitchen');
+  expect(said[2]).toContain('2nd floor'); expect(said[2]).toContain('Primary bedroom');
+  expect(said[3]).toContain('Living room'); expect(said[3]).toContain('Walnut');
+  expect(said[4]).toContain('Primary bedroom'); expect(said[4]).toContain('Sage');
+  expect(said[5]).toContain('Floors and walls'); expect(said[5]).toContain('Terracotta');
+  expect(text.match(/\/DCTDecode/g)).toHaveLength(2 + 2); // two renders, and two kinds of floor
+  await expect(page.locator('#export-message')).toContainText('Your presentation is ready.');
+  await expect(page.locator('#floors-current')).toHaveText('2nd floor');
+  const same = (s) => JSON.parse(JSON.stringify(s, (k, v) => (k === 'wallIds' ? undefined : v)));
+  expect(same(await state(page))).toEqual(same(before));
+  expect(seen.errors).toEqual([]);
+});
+
+test('a presentation with no renders says how to add them, one that can’t be read is left out, and no walls make none', async ({ page }) => {
+  await openEditor(page);
+  await page.locator('#layout-export-btn').click();
+  await page.locator('#export-presentation-btn').click();
+  await expect(page.locator('#export-message')).toContainText('Draw a wall first');
+  await load(page, { ...NAMED_PAIR, unit: 'm' });
+  const { pages, bytes } = await present(page);
+  await pagesShot(page, bytes, 'presentation-bare');
+  expect(pages).toHaveLength(2);
+  expect(pages[0].words).toContain('My home');
+  expect(Math.round(pages[0].width)).toBe(842); // A4, on its side
+  await expect(page.locator('#export-message')).toContainText('Render some rooms to add pictures');
+
+  const { asked } = await renders(page);
+  await openGallery(page);
+  await galleryCard(page, 'Bedroom').locator('input').uncheck();
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(1);
+  await asked[0].done();
+  await expect(doneCards(page)).toHaveCount(1);
+  await closeGallery(page);
+  await page.evaluate(async () => { for (const [, list] of (await import('/src/room3d/renders.js')).memory.renders) list[0].url = 'data:image/png;base64,AAAA'; });
+  expect((await present(page)).pages).toHaveLength(2);
+  await expect(page.locator('#export-message')).toContainText('a render couldn’t be read');
+});
+
+test('on a phone the presentation is in the Export menu, within reach', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  await load(page, NAMED_PAIR);
+  await page.locator('#layout-export-btn').tap();
+  const button = page.locator('#export-presentation-btn');
+  await button.scrollIntoViewIfNeeded();
+  const box = await button.boundingBox();
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize().width);
+  await shot(page, 'presentation-phone');
+  const download = page.waitForEvent('download');
+  await button.tap();
+  expect((await download).suggestedFilename()).toBe('presentation.pdf');
+  await context.close();
 });
