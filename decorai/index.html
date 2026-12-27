@@ -860,6 +860,10 @@
                         <i data-feather="chevron-down" class="dropdown-arrow"></i>
                     </button>
                     <div class="export-menu" id="export-menu">
+                        <!-- Shown only when the server offers plan links (/api/config). -->
+                        <div class="export-buttons" id="share-plan-row" hidden>
+                            <button type="button" id="share-plan-btn" data-tooltip="A page anyone can open to look around the plan" aria-label="Share a view-only link to this floor plan">Share a link</button>
+                        </div>
                         <div class="export-option">
                             <label for="export-paper">Paper
                                 <select id="export-paper">
@@ -1496,6 +1500,37 @@
     </div>
 
     <!-- Buy Tokens Modal -->
+    <!-- Share a floor plan as a view-only link (src/planShareDialog.js) -->
+    <div class="modal hidden" id="plan-share-modal" role="dialog" aria-modal="true" aria-labelledby="plan-share-title">
+        <div class="modal-content share-modal-content">
+            <div class="modal-header">
+                <h2 id="plan-share-title">Share this floor plan</h2>
+                <button id="plan-share-close-btn" class="close-modal-btn" type="button" aria-label="Close">
+                    <i data-feather="x"></i>
+                </button>
+            </div>
+            <div class="modal-body">
+                <p class="share-note plan-share-about">Anyone with the link can look at the plan and walk through it in 3D, without an account. They can’t change it. Images you traced and drawings you imported aren’t shown.</p>
+                <div id="plan-share-error" class="auth-error hidden" role="alert"></div>
+                <div id="plan-share-create">
+                    <button type="button" id="plan-share-create-btn" class="primary-btn share-action-btn">Create a link</button>
+                </div>
+                <div id="plan-share-ready" hidden>
+                    <label class="share-link-label" for="plan-share-url">Your link</label>
+                    <div class="share-link-row">
+                        <input type="text" id="plan-share-url" class="share-link-url" readonly spellcheck="false">
+                        <button type="button" id="plan-share-copy-btn" class="secondary-btn">Copy</button>
+                    </div>
+                    <p class="share-note">
+                        It always shows the latest version you’ve saved.
+                        <span id="plan-share-unsaved" hidden>You have changes that aren’t saved yet, so it doesn’t show those.</span>
+                        <button type="button" id="plan-share-stop-btn" class="text-btn share-stop-btn">Stop sharing</button>
+                    </p>
+                </div>
+            </div>
+        </div>
+    </div>
+
     <!-- Share a design: as an image, or as a public link -->
     <div class="modal hidden" id="share-modal" role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
         <div class="modal-content share-modal-content">

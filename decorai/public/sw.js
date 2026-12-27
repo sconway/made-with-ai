@@ -22,11 +22,11 @@ const ASSET_CACHE = `decorait-assets-${CACHE_VERSION}`;
 const OFFLINE_URL = '/';
 
 // Paths whose responses must never be cached or served from cache.
-// /s/ is shared designs: caching one here could keep showing a link its owner
+// /s/ is shared designs and /p/ shared floor plans: caching one here could keep showing a link its owner
 // has since taken down.
 // /privacy and /terms are pages of their own: a navigation is saved as the
 // offline copy of the app, so caching one would open a policy when offline.
-const NEVER_CACHE = [/^\/api\//, /^\/replicate\//, /^\/openai\//, /^\/webhook\//, /^\/health$/, /^\/s\//, /^\/(privacy|terms)(\/|$)/];
+const NEVER_CACHE = [/^\/api\//, /^\/replicate\//, /^\/openai\//, /^\/webhook\//, /^\/health$/, /^\/[sp]\//, /^\/(privacy|terms)(\/|$)/];
 const isBypassed = (pathname) => NEVER_CACHE.some((re) => re.test(pathname));
 
 self.addEventListener('install', (event) => {

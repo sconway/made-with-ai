@@ -170,6 +170,7 @@ export function sanitizeCspReport(body) {
     } catch (_) { /* keep 'unknown' */ }
     // Share pages are /s/<id>; the id is a capability, so don't log it.
     if (page.startsWith('/s/')) page = '/s/:id';
+    if (page.startsWith('/p/')) page = '/p/:id'; // shared floor plans, likewise
     return { directive, blocked, page };
 }
 

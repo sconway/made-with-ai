@@ -27,6 +27,7 @@ import {
 import { track, flushAnalytics } from './analytics.js';
 import { initErrorReporting, reportError } from './errorReporting.js';
 import { initShareDialog, openShareDialog } from './shareDialog.js';
+import { closePlanShare, initPlanShare, openPlanShare, planLinks, stopPlanLink } from './planShareDialog.js';
 import {
     describeGate, formatPrice, saveUpgradeReturn, takeUpgradeReturn, DEFAULT_SUBSCRIPTION, DEFAULT_SAVED_DESIGNS,
 } from './upgrade.js';
@@ -3216,6 +3217,7 @@ function endEditorSessions() {
     savedLayoutState = null;
     savedLayoutId = null;
     savedLayoutName = null;
+    closePlanShare();
     FloorPlanEditor?.endSession();
     WoodworkingEditor?.endSession();
     const panel = document.getElementById('my-layouts-panel');
@@ -3245,8 +3247,9 @@ async function fetchSavedLayout() {
     }
 }
 
+/** @returns {Promise<boolean>} whether it was saved; a failure has been shown */
 async function handleSaveLayout() {
-    if (!currentUser?.email_confirmed_at || !currentSession?.access_token) return;
+    if (!currentUser?.email_confirmed_at || !currentSession?.access_token) return false;
     const name = getLayoutNameDisplay();
     await loadFloorPlanEditor();
     // `plan` is the one open now: the save lands on it even if another is opened meanwhile
@@ -3273,7 +3276,7 @@ async function handleSaveLayout() {
                     'Overwrite',
                     'Cancel'
                 );
-                if (!proceed) return;
+                if (!proceed) return false;
                 targetId = taken;
             }
         }
@@ -3297,8 +3300,10 @@ async function handleSaveLayout() {
         showLayoutSaveToast('Layout saved.');
         FloorPlanEditor.markSaved(state, plan, { id: data.id || targetId, name });
         refreshLayoutsList(true);
+        return true;
     } catch (e) {
         showLayoutSaveToast(`Couldn\u2019t save your layout${e?.message && e.message !== 'Failed to save' ? `: ${e.message}` : '.'}`, true, () => handleSaveLayout());
+        return false;
     }
 }
 
@@ -3393,7 +3398,8 @@ function refreshLayoutsList(bustCache = false) {
     if (!listEl) return;
     listEl.innerHTML = placeholderMarkup('layout-row', { count: layoutsLastCount, label: 'Loading your layouts…' });
     const userId = currentUser?.id;
-    fetchLayouts(bustCache).then(layouts => {
+    const links = planLinks().catch(() => new Map()); // the list is no worse without them
+    Promise.all([fetchLayouts(bustCache), links]).then(([layouts, shared]) => {
         if (currentUser?.id !== userId) return; // signed out meanwhile
         layoutsLastCount = layouts.length;
         listEl.innerHTML = '';
@@ -3447,6 +3453,22 @@ function refreshLayoutsList(bustCache = false) {
             delBtn.setAttribute('aria-label', 'Remove this layout from your saved layouts');
             delBtn.addEventListener('click', () => deleteLayoutById(layout.id));
             actions.append(loadBtn, delBtn);
+            const share = shared.get(layout.id);
+            if (share) {
+                const line = document.createElement('div');
+                line.append(`Shared, ${share.views} view${share.views === 1 ? '' : 's'} · `);
+                const stopBtn = document.createElement('button');
+                stopBtn.type = 'button';
+                stopBtn.className = 'text-btn share-stop-btn';
+                stopBtn.textContent = 'Stop sharing';
+                stopBtn.setAttribute('aria-label', `Turn off the link to ${layout.name || 'this layout'}`);
+                stopBtn.addEventListener('click', async () => {
+                    stopBtn.disabled = true;
+                    try { await stopPlanLink(share.id); refreshLayoutsList(); } catch (err) { stopBtn.disabled = false; showLayoutSaveToast(err.message, true); }
+                });
+                line.append(stopBtn);
+                meta.append(line);
+            }
             row.append(topRow, actions);
             listEl.appendChild(row);
         });
@@ -5287,6 +5309,21 @@ document.addEventListener('DOMContentLoaded', async () => {
         track,
         toast: showToastMessage,
         reportError,
+    });
+    initPlanShare({
+        apiBase: PROXY_SERVER_URL,
+        getAccessToken: () => currentSession?.access_token || null,
+        enabled: () => !!appConfig?.planLinksEnabled,
+        currentPlan: () => ({ id: FloorPlanEditor.getPlan().plan.id, saved: FloorPlanEditor.isSaved() }),
+        save: handleSaveLayout,
+        upgrade: () => openUpgrade('floor-plan'),
+        toast: showToastMessage,
+        track,
+    });
+    document.getElementById('share-plan-btn').addEventListener('click', openPlanShare);
+    // Settings arrive after the page does, so whether links are offered is looked up as the menu opens
+    document.getElementById('layout-export-btn').addEventListener('click', () => {
+        document.getElementById('share-plan-row').hidden = !appConfig?.planLinksEnabled;
     });
     if (wizardFengShuiBtn) {
         wizardFengShuiBtn.addEventListener('click', () => {

@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <title>Floor plan - DecorAIt</title>
+    <meta name="robots" content="noindex">
+    <meta name="referrer" content="same-origin">
+    <meta name="theme-color" content="#fdfcfa">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Instrument+Serif&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/src/viewPlan.css">
+    <link rel="icon" href="/icon-192.png">
+</head>
+
+<!-- A shared floor plan, to look at and walk through (/p/<id>). It's a page of
+     its own, not the editor: nothing here can sign in, save or change a plan. -->
+<body>
+    <header class="v-bar">
+        <a class="v-brand" href="/">DecorAIt</a>
+        <h1 id="v-name">Floor plan</h1>
+        <span class="v-tag">View only</span>
+    </header>
+    <main>
+        <p class="v-message" id="v-message" role="status">Opening the plan…</p>
+        <div class="v-gone" id="v-gone" hidden>
+            <h2>This plan is no longer shared</h2>
+            <p>The person who shared it has turned the link off, or the link is incomplete.</p>
+        </div>
+        <button type="button" class="v-button" id="v-retry" hidden>Try again</button>
+        <div class="v-plan" id="v-plan" hidden>
+            <section class="v-flat" aria-label="Floor plan">
+                <div class="v-tools" id="v-floors" role="group" aria-label="Floors" hidden></div>
+                <div class="v-drawing" id="v-drawing"></div>
+            </section>
+            <section class="v-3d" aria-label="3D view">
+                <div class="v-tools">
+                    <select id="v-room" aria-label="Room to stand in" hidden></select>
+                    <button type="button" class="v-button" id="v-walk" hidden>Walk through</button>
+                </div>
+                <p class="v-hint" id="v-hint" role="status" hidden></p>
+                <div class="v-stage" id="v-stage"></div>
+                <p class="v-message" id="v-3d-message" role="status" hidden></p>
+            </section>
+        </div>
+    </main>
+    <footer class="v-foot">Sizes are as drawn. Measure on site before ordering. <a href="/plan">Draw your own floor plan</a></footer>
+    <script type="module" src="/src/viewPlan.js"></script>
+</body>
+
+</html>

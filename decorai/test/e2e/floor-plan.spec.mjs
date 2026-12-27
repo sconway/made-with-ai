@@ -2,6 +2,7 @@
 // covered in test/unit/planGeometry.test.mjs; the phone in core-flow.spec.mjs.
 import { test, expect } from '@playwright/test';
 import { readFile, writeFile } from 'node:fs/promises';
+import { publicPlan } from '../../lib/planShares.js';
 
 const USER = {
   id: '11111111-1111-1111-1111-111111111111', aud: 'authenticated', role: 'authenticated', email: 'smoke@example.com',
@@ -9,7 +10,7 @@ const USER = {
 };
 
 /** The editor, open for a subscriber, with the server mocked. */
-async function openEditor(page, { layouts = {}, subscribed = true } = {}) {
+async function openEditor(page, { layouts = {}, subscribed = true, links = null } = {}) {
   const seen = { saves: [], errors: [] };
   page.on('pageerror', (e) => seen.errors.push(String(e)));
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -21,7 +22,15 @@ async function openEditor(page, { layouts = {}, subscribed = true } = {}) {
     const { pathname } = new URL(route.request().url());
     const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
     if (pathname === '/health') return json({ ok: true });
-    if (pathname === '/api/config') return json({ supabaseUrl: 'https://smoke-test.supabase.invalid', supabaseAnonKey: 'k', stripePublishableKey: '', tokenPacks: [], subscription: { amount: 1999, monthlyLimit: 50 }, gaMeasurementId: '', anonGenerationsEnabled: true, oauthProviders: [], shareLinksEnabled: true, roomsEnabled: true });
+    if (pathname === '/api/config') return json({ supabaseUrl: 'https://smoke-test.supabase.invalid', supabaseAnonKey: 'k', stripePublishableKey: '', tokenPacks: [], subscription: { amount: 1999, monthlyLimit: 50 }, gaMeasurementId: '', planLinksEnabled: !!links, anonGenerationsEnabled: true, oauthProviders: [], shareLinksEnabled: true, roomsEnabled: true });
+    if (pathname.startsWith('/api/plan-shares')) {
+      const share = (layoutId) => ({ id: links[layoutId], layoutId, url: `http://localhost:5199/p/${links[layoutId]}`, views: 3 });
+      if (route.request().method() === 'GET') return json({ shares: Object.keys(links).map(share) });
+      if (route.request().method() === 'DELETE') { for (const key of Object.keys(links)) if (pathname.endsWith(links[key])) delete links[key]; return route.fulfill({ status: 204 }); }
+      const { layoutId } = route.request().postDataJSON();
+      links[layoutId] ||= 'AbCdEfGhJkLm';
+      return json(share(layoutId), 201);
+    }
     if (pathname === '/api/credits') return json({ credits: 5 });
     if (pathname === '/api/subscription') return json({ isActive: subscribed });
     if (pathname === '/api/layout') return json({ state: null });
@@ -4104,3 +4113,157 @@ for (const [how, width, height] of [['', 375, 740], [' this small', 320, 568], [
     await context.close();
   });
 }
+
+// ── View-only links ─────────────────────────────────────────────────────────
+const LINK = '/p/AbCdEfGhJkLm';
+/** The page behind a link, for someone with no account. Any call but the plan's own is a mistake. */
+async function visit(page, state, { name = 'Our house', status = 200 } = {}) {
+  const seen = { errors: [], calls: [], status };
+  page.on('pageerror', (e) => seen.errors.push(String(e)));
+  await page.route((u) => u.pathname.startsWith('/api/'), (route) => {
+    seen.calls.push(new URL(route.request().url()).pathname);
+    return route.fulfill({ status: seen.status, contentType: 'application/json', body: JSON.stringify(seen.status === 200 ? { name, state } : { error: 'x' }) });
+  });
+  await page.goto(LINK);
+  return seen;
+}
+const stage = (page) => page.locator('#v-stage canvas');
+const you = (page) => page.locator('.p-you').getAttribute('transform');
+
+test('a shared plan opens without an account: both floors, room names and sizes, and a walk through it', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const seen = await visit(page, publicPlan(HOUSE));
+  await expect(page.locator('#v-name')).toHaveText('Our house');
+  await expect(stage(page)).toBeVisible();
+  await expect(page.locator('#v-3d-message')).toBeHidden();
+  const { rooms } = await page.evaluate(async (state) => {
+    const g = await import('/src/planGeometry.js');
+    return g.planIn3D(g.savedFloors(state)[0], { perFoot: 50, unit: 'ft', thickness: 18.75 });
+  }, HOUSE);
+  await expect(page.locator('.p-room')).toHaveCount(rooms.length);
+  await expect(page.locator('.p-text').first()).toHaveText(/\d/);
+  await expect(page.locator('#v-floors button')).toHaveText(['2nd floor', '1st floor']);
+  await shot(page, 'view');
+  await page.getByRole('button', { name: '2nd floor' }).click();
+  await expect(page.locator('.p-drawing image[href="/furniture/queen-bed.svg"]')).toHaveCount(1);
+  await page.getByRole('button', { name: '1st floor' }).click();
+
+  await page.getByRole('button', { name: 'Walk through' }).click();
+  await expect(page.locator('#v-hint')).toContainText('Drag to look around');
+  await expect(page.locator('.p-you')).toBeVisible();
+  const start = await you(page);
+  await page.keyboard.down('ArrowUp'); await page.waitForTimeout(400); await page.keyboard.up('ArrowUp');
+  await expect.poll(() => you(page)).not.toBe(start);
+  await shot(page, 'view-walk');
+  // A room on the plan is a place to go
+  const key = await page.locator('#v-room option').last().getAttribute('value');
+  await page.locator('#v-room').selectOption(key);
+  await expect(page.locator('#v-room')).toHaveValue(key);
+  await page.getByRole('button', { name: 'View from above' }).click();
+  await expect(page.locator('.p-you')).toHaveCount(0);
+  expect(seen.calls).toEqual(['/api/shared-plans/AbCdEfGhJkLm']);
+  expect(seen.errors).toEqual([]);
+  expect(await page.evaluate(() => Object.keys(localStorage))).toEqual([]);
+});
+
+test('names and labels in a shared plan are only ever text', async ({ page }) => {
+  const bad = '<img src=x onerror="window.ran=1">';
+  const seen = await visit(page, publicPlan({ ...HOME, labels: [{ x: 5000, y: 5000, text: bad }] }), { name: bad });
+  await expect(page.locator('#v-name')).toHaveText(bad);
+  await expect(page.locator('.p-name', { hasText: 'onerror' })).toHaveCount(1);
+  expect(await page.evaluate(() => window.ran)).toBeUndefined();
+  expect(seen.errors).toEqual([]);
+});
+
+test('a link that’s off says so, and one that didn’t load can be tried again', async ({ page }) => {
+  const seen = await visit(page, publicPlan(HOME), { status: 404 });
+  await expect(page.getByRole('heading', { name: 'This plan is no longer shared' })).toBeVisible();
+  await expect(page.locator('#v-plan')).toBeHidden();
+  await shot(page, 'view-gone');
+  seen.status = 500;
+  await page.reload();
+  await expect(page.locator('#v-message')).toContainText('didn’t open');
+  seen.status = 200;
+  await page.getByRole('button', { name: 'Try again' }).click();
+  await expect(page.locator('#v-name')).toHaveText('Our house');
+  await expect(stage(page)).toBeVisible();
+});
+
+test('an empty shared plan opens, and says there’s nothing in 3D', async ({ page }) => {
+  const seen = await visit(page, publicPlan({ corners: [], walls: [] }));
+  await expect(page.locator('#v-3d-message')).toContainText('no rooms');
+  await expect(page.locator('#v-walk')).toBeHidden();
+  expect(seen.errors).toEqual([]);
+});
+
+for (const [how, width, height] of [['', 375, 740], [' held sideways', 844, 390]]) {
+  test(`on a phone${how}, a shared plan fits and can be walked with a finger`, async ({ browser }) => {
+    const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width, height } }), page = await context.newPage();
+    const seen = await visit(page, publicPlan(HOUSE));
+    await expect(stage(page)).toBeVisible();
+    expect(await page.evaluate(() => [document.documentElement.scrollWidth <= innerWidth, document.documentElement.scrollHeight <= innerHeight])).toEqual([true, true]);
+    for (const part of ['#v-drawing svg', '#v-stage']) expect((await page.locator(part).boundingBox()).height).toBeGreaterThan(130);
+    await shot(page, `view-phone-${width}`);
+    await page.locator('#v-walk').tap();
+    await expect(page.locator('#v-hint')).toContainText('Tap the floor');
+    const start = await you(page), box = await page.locator('#v-stage').boundingBox();
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height * 0.85);
+    await expect.poll(() => you(page)).not.toBe(start);
+    await shot(page, `view-phone-walk-${width}`);
+    for (const id of ['#v-walk', '#v-room']) expect((await page.locator(id).boundingBox()).height).toBeGreaterThanOrEqual(44);
+    expect(seen.errors).toEqual([]);
+    await context.close();
+  });
+}
+
+const shareButton = async (page) => { await page.locator('#layout-export-btn').click(); await page.locator('#share-plan-btn').click(); };
+
+test('sharing a plan saves it, makes a link to copy, and stops when told to', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const links = {}, seen = await openEditor(page, { links });
+  await load(page, HOME);
+  await shareButton(page);
+  const dialog = page.locator('#plan-share-modal'), url = page.locator('#plan-share-url');
+  await expect(dialog).toContainText('Anyone with the link');
+  await dialog.getByRole('button', { name: 'Save and create a link' }).click();
+  await expect(url).toHaveValue(`http://localhost:5199${LINK}`);
+  expect(seen.saves).toHaveLength(1);
+  expect(links).toEqual({ new: 'AbCdEfGhJkLm' });
+  await dialog.getByRole('button', { name: 'Copy' }).click();
+  await expect(dialog.getByRole('button', { name: 'Copied' })).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`http://localhost:5199${LINK}`);
+  await expect(page.locator('#plan-share-unsaved')).toBeHidden();
+  await shot(page, 'share-dialog');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+
+  // The same link next time, saying what it doesn't show yet
+  await room(page, 60, 5, 70, 15);
+  await shareButton(page);
+  await expect(url).toHaveValue(`http://localhost:5199${LINK}`);
+  await expect(page.locator('#plan-share-unsaved')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Stop sharing' }).click();
+  await expect(dialog.getByRole('button', { name: 'Save and create a link' })).toBeVisible();
+  expect(links).toEqual({});
+  expect(seen.errors).toEqual([]);
+});
+
+test('My layouts says which plans are shared, and can turn a link off', async ({ page }) => {
+  const links = { one: 'AbCdEfGhJkLm' };
+  await openEditor(page, { links, layouts: { one: { name: 'Home', state: HOME }, two: { name: 'Cabin', state: HOME } } });
+  await page.locator('#my-layouts-toggle').click();
+  const row = page.locator('.my-layouts-item', { hasText: 'Home' });
+  await expect(row).toContainText('Shared, 3 views');
+  await expect(page.locator('.my-layouts-item', { hasText: 'Cabin' })).not.toContainText('Shared');
+  await shot(page, 'share-list');
+  await row.getByRole('button', { name: 'Turn off the link to Home' }).click();
+  await expect(row).not.toContainText('Shared');
+  expect(links).toEqual({});
+});
+
+test('without the database script, sharing a plan isn’t offered', async ({ page }) => {
+  await openEditor(page);
+  await page.locator('#layout-export-btn').click();
+  await expect(page.locator('#export-menu')).toBeVisible();
+  await expect(page.locator('#share-plan-btn')).toBeHidden();
+});

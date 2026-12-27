@@ -2,6 +2,7 @@ import express from 'express';
 import nodeFetch from 'node-fetch';
 import cors from 'cors';
 import path from 'path';
+import { readFile } from 'fs/promises';
 import { fileURLToPath } from 'url';
 import { randomUUID, randomBytes, createHmac, timingSafeEqual, createHash } from 'crypto';
 import dotenv from 'dotenv';
@@ -21,6 +22,7 @@ import {
   SHARE_REPORT_REASONS,
   SHARE_CACHE_SECONDS,
 } from './lib/shares.js';
+import { createPlanShares, planPage } from './lib/planShares.js';
 import { createRooms, createRoomsRouter } from './lib/rooms.js';
 import { createPhotos, resolveImageRefs, PHOTO_MAX_BYTES } from './lib/photos.js';
 import { createImageProviders } from './lib/imageProviders.js';
@@ -585,6 +587,25 @@ async function refreshShareLinksReady() {
 refreshShareLinksReady().then((ready) => {
   if (!ready && supabase && MAX_SHARED_LINKS_FREE > 0) {
     console.warn('[share] shared_designs table not found — share links are off. Run sql/shared_designs.sql in Supabase.');
+  }
+});
+
+// A saved floor plan shared as a view-only link: /p/<id>. Logic is in
+// lib/planShares.js, the page is view/index.html, the table sql/shared_plans.sql.
+const planShares = createPlanShares({ supabase, limit: MAX_SHARED_LINKS_SUBSCRIBER, getActiveSubscription });
+let planLinksReady = false;
+let planLinksCheckedAt = 0;
+async function refreshPlanLinksReady() {
+  if (planLinksReady || MAX_SHARED_LINKS_SUBSCRIBER <= 0) return planLinksReady;
+  if (Date.now() - planLinksCheckedAt < 60_000) return false;
+  planLinksCheckedAt = Date.now();
+  planLinksReady = await planShares.probe().catch(() => false);
+  if (planLinksReady) console.log('[plan-share] Floor plan links enabled');
+  return planLinksReady;
+}
+refreshPlanLinksReady().then((ready) => {
+  if (!ready && supabase && MAX_SHARED_LINKS_SUBSCRIBER > 0) {
+    console.warn('[plan-share] shared_plans table not found — floor plan links are off. Run sql/shared_plans.sql in Supabase.');
   }
 });
 
@@ -2853,6 +2874,8 @@ app.get('/api/config', (req, res) => {
     oauthProviders: AUTH_OAUTH_PROVIDERS,
     // Offer "Create a link" for a design (needs sql/shared_designs.sql).
     shareLinksEnabled: shareLinksReady,
+    // Offer view-only links to floor plans (needs sql/shared_plans.sql).
+    planLinksEnabled: planLinksReady,
     // Keep each redesign as a room on the account (needs sql/rooms.sql).
     roomsEnabled: roomsReady,
     // The native apps' generation jobs (needs sql/generation_jobs.sql).
@@ -2865,6 +2888,7 @@ app.get('/api/config', (req, res) => {
   // Not awaited: this request reports the current state, and the re-check
   // (if one is due) is ready for the next.
   refreshShareLinksReady().catch(() => {});
+  refreshPlanLinksReady().catch(() => {});
   refreshRoomsReady().catch(() => {});
   refreshJobsReady().catch(() => {});
   refreshStorePurchasesReady().catch(() => {});
@@ -4141,6 +4165,94 @@ app.delete('/api/layouts/:id', async (req, res) => {
   } catch (err) {
     console.error('Error in DELETE /api/layouts/:id:', err);
     res.status(500).json({ error: 'Server error' });
+  }
+});
+
+// ── View-only floor plan links ─────────────────────────────────────────────
+
+// The link to a saved plan, made if it has none. Body: { layoutId }.
+app.post('/api/plan-shares', shareCreateLimiter, async (req, res) => {
+  try {
+    const user = await getAuthUser(req, res, { requireConfirmed: true });
+    if (!user) return;
+    if (!(await refreshPlanLinksReady())) return res.status(503).json({ error: 'Plan links are not available right now.' });
+    const result = await planShares.createShare(user.id, req.body?.layoutId);
+    if (!result.ok) return res.status(result.status).json({ error: result.error, code: result.code });
+    res.status(201).json({ id: result.id, url: `${publicBaseUrl(req)}/p/${result.id}` });
+  } catch (err) {
+    console.error('Error in POST /api/plan-shares:', err);
+    res.status(500).json({ error: 'Could not create the link' });
+  }
+});
+
+// The caller's own live plan links.
+app.get('/api/plan-shares', async (req, res) => {
+  try {
+    const user = await getAuthUser(req, res);
+    if (!user) return;
+    const base = publicBaseUrl(req);
+    const rows = await planShares.listShares(user.id);
+    res.set('Cache-Control', 'no-store');
+    res.json({ shares: rows.map((row) => ({ id: row.id, layoutId: row.layout_id, url: `${base}/p/${row.id}`, createdAt: row.created_at, views: row.view_count || 0 })) });
+  } catch (err) {
+    console.error('Error in GET /api/plan-shares:', err);
+    res.status(500).json({ error: 'Could not load your links' });
+  }
+});
+
+// Stop sharing. 404 covers both "not yours" and "not there".
+app.delete('/api/plan-shares/:id', async (req, res) => {
+  try {
+    const user = await getAuthUser(req, res);
+    if (!user) return;
+    if (!(await planShares.revokeShare(user.id, req.params.id))) return res.status(404).json({ error: 'Link not found' });
+    res.status(204).end();
+  } catch (err) {
+    console.error('Error in DELETE /api/plan-shares/:id:', err);
+    res.status(500).json({ error: 'Could not stop sharing' });
+  }
+});
+
+// What the view page shows. Public: the id is the permission. Never cached,
+// so a link that's turned off is off at once.
+app.get('/api/shared-plans/:id', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const shared = await planShares.getSharedPlan(req.params.id);
+    if (!shared) return res.status(404).json({ error: 'This plan is no longer shared' });
+    planShares.recordView(req.params.id);
+    res.json(shared);
+  } catch (err) {
+    console.error('Error in GET /api/shared-plans/:id:', err);
+    res.status(500).json({ error: 'Could not load the plan' });
+  }
+});
+
+// The page only runs this site's own files, and talks only to this site.
+const PLAN_PAGE_CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "connect-src 'self'",
+  "img-src 'self' data: blob:",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  'font-src https://fonts.gstatic.com',
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+app.get('/p/:id', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.set('Content-Security-Policy', PLAN_PAGE_CSP);
+  res.removeHeader('Content-Security-Policy-Report-Only');
+  try {
+    const shared = await planShares.getSharedPlan(req.params.id, { nameOnly: true });
+    const template = await readFile(path.join(__dirname, 'dist', 'view', 'index.html'), 'utf8');
+    // With the link off, the page itself says so
+    res.status(shared ? 200 : 404).type('html').send(shared ? planPage(template, { id: req.params.id, name: shared.name, baseUrl: publicBaseUrl(req) }) : template);
+  } catch (err) {
+    console.error('Error in GET /p/:id:', err);
+    res.status(500).type('text').send('The plan could not be opened. Please try again.');
   }
 });
 

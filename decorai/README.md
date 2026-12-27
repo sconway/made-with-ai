@@ -416,6 +416,18 @@ and emailed to `FEEDBACK_TO_EMAIL` when the feedback mail settings are
 configured, with the SQL to take the image down. Nothing is hidden
 automatically, so a handful of reports can't remove someone's design.
 
+### Floor plan links
+
+**Export → Share a link** in the floor plan editor makes a view-only link to a
+saved plan, `/p/<id>`: the plan, its 3D view and the walk-through, with no
+account needed. It shows the latest saved version. Traced photos and imported
+drawings are never sent (`lib/planShares.js` lists exactly what is). A link ends
+when it's turned off (in the same window, or in My layouts) or its plan is deleted.
+
+Making one needs a subscription, as saving a plan does. Run
+`sql/shared_plans.sql` once to turn this on. `MAX_SHARED_LINKS_SUBSCRIBER` caps
+these links too, counted apart from shared designs.
+
 ## Tests
 
 ```bash

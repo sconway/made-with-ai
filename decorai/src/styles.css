@@ -11986,6 +11986,7 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
   color: var(--color-text-tertiary);
 }
 
+.plan-share-about { margin: 0 0 var(--space-4); }
 .share-link-label {
   display: block;
   margin-bottom: var(--space-1);

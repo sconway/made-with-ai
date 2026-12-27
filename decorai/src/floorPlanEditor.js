@@ -4,7 +4,7 @@ import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
-    fromFeet, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
+    fromFeet, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
     standardOpeningFeet, toFeet, wallPoints,
 } from './planGeometry.js';
@@ -8868,47 +8868,9 @@ const FloorPlanEditor = (() => {
         return (all ? floors : [currentFloor()]).map(f => (f.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(f)));
     }
 
-    /** What the 3D view needs to know of a door or window besides where it is: its heights, and for a door that's more than an open doorway, its kind. */
-    const lookOf = (o) => ({ ...inFeet(o), ...(o.type !== 'door' || doorKind(o) === 'swing' ? {} : { ...(o.double ? { double: true } : { kind: o.kind }), swingRight: !!o.swingRight, out: !!o.swingInvert }) });
-
     /** The whole floor in feet for the render dialog: rooms, walls with openings, furniture. */
-    function buildRenderPlan(inferRoomName, { walls, furniture, labels, freeformOpenings, roomNames, roomFinishes, ceiling } = onScreen()) {
-        const ft = (v) => v / scale;
-        const faces = findRooms(walls, scale * scale * 2);
-        const plan = {
-            rooms: faces.map(face => {
-                const { key } = face;
-                return { id: key, key, name: roomNames[key] || '', finish: roomFinishes[key] || null, points: face.points.map(p => ({ x: ft(p.x), y: ft(p.y) })) };
-            }),
-            // The 3D view only builds straight walls, so a curved one goes over as short pieces
-            walls: placeFreeOpenings(walls.flatMap(w => wallPoints(w).slice(1).map((b, i) => {
-                const a = wallPoints(w)[i];
-                return {
-                    a: { x: ft(a.x), y: ft(a.y) },
-                    b: { x: ft(b.x), y: ft(b.y) },
-                    thickness: ft(thicknessOf(w)),
-                    openings: w.control ? [] : (w.openings || []).map(o => ({ position: o.position, width: ft(o.width), ...lookOf(o) }))
-                };
-            })), freeformOpenings.map(o => ({
-                start: { x: ft(o.start.x), y: ft(o.start.y) },
-                end: { x: ft(o.end.x), y: ft(o.end.y) },
-                ...lookOf(o)
-            })), ft(wallThickness)),
-            unit,
-            ceiling: ceilingHeight(ft(ceiling)),
-            furniture: furniture.map(f => ({
-                typeId: f.typeId,
-                cx: ft(f.x + f.width / 2), cy: ft(f.y + f.height / 2),
-                w: ft(f.width), h: ft(f.height), rotation: f.rotation || 0
-            }))
-        };
-        // Free labels sitting in an unnamed room name it; otherwise guess from what's in it
-        for (const room of plan.rooms) {
-            if (room.name) continue;
-            const label = labels.find(l => pointInPolygon(ft(l.x), ft(l.y), room.points));
-            room.name = label ? label.text : inferRoomName(plan, room);
-        }
-        return plan;
+    function buildRenderPlan(inferRoomName, floor = onScreen()) {
+        return planIn3D(floor, { perFoot: scale, unit, thickness: wallThickness, nameRoom: inferRoomName });
     }
 
     /** `own`: what someone walking through the 3D view sees, to start with (see live.js). */
@@ -11259,6 +11221,7 @@ const FloorPlanEditor = (() => {
         confirmReplace,
         getPreviewDataURL,
         getPlan,
+        isSaved: () => !!plan.id && !hasUnsavedChanges,
         markSaved,
         forgetSaved,
         endSession

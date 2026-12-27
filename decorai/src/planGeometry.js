@@ -686,3 +686,58 @@ export function placeFreeOpenings(walls, free, thickness) {
     }
     return [...out, ...pieces];
 }
+
+// ── A floor in feet ────────────────────────────────────────────────────────
+
+/** What 3D needs to know of a door or window besides where it is: its heights, and for a door that's more than an open doorway, its kind. */
+const lookOf = (o, ft) => ({
+    type: o.type,
+    ...(o.height == null ? {} : { height: ft(o.height) }), ...(o.sill == null ? {} : { sill: ft(o.sill) }),
+    ...(o.type !== 'door' || doorKind(o) === 'swing' ? {} : { ...(o.double ? { double: true } : { kind: o.kind }), swingRight: !!o.swingRight, out: !!o.swingInvert }),
+});
+
+/**
+ * A whole floor as 3D takes it, in feet: rooms, walls with their openings, furniture.
+ * @param {object} floor walls with their `start` and `end` corners, and the rest as saved
+ * @param {{ perFoot: number, unit: string, thickness: number, nameRoom?: (plan: object, room: object) => string }} options
+ *   `thickness` is of walls without their own; `nameRoom` guesses at a room nobody named
+ */
+export function planIn3D({ walls, furniture, labels, freeformOpenings, roomNames, roomFinishes, ceiling }, { perFoot, unit, thickness, nameRoom = () => '' }) {
+    const ft = (v) => v / perFoot, at = (p) => ({ x: ft(p.x), y: ft(p.y) });
+    const plan = {
+        rooms: findRooms(walls, perFoot * perFoot * 2).map(({ key, points }) => ({ id: key, key, name: roomNames[key] || '', finish: roomFinishes[key] || null, points: points.map(at) })),
+        // Only straight walls are built, so a curved one goes over as short pieces
+        walls: placeFreeOpenings(walls.flatMap((w) => {
+            const points = wallPoints(w);
+            return points.slice(1).map((b, i) => ({
+                a: at(points[i]), b: at(b), thickness: ft(w.thickness > 0 ? w.thickness : thickness),
+                openings: w.control ? [] : (w.openings || []).map((o) => ({ position: o.position, width: ft(o.width), ...lookOf(o, ft) })),
+            }));
+        }), freeformOpenings.map((o) => ({ start: at(o.start), end: at(o.end), ...lookOf(o, ft) })), ft(thickness)),
+        unit,
+        ceiling: ceilingHeight(ft(ceiling)),
+        furniture: furniture.map((f) => ({ typeId: f.typeId, cx: ft(f.x + f.width / 2), cy: ft(f.y + f.height / 2), w: ft(f.width), h: ft(f.height), rotation: f.rotation || 0 })),
+    };
+    // Free labels sitting in an unnamed room name it; otherwise guess from what's in it
+    for (const room of plan.rooms) {
+        if (room.name) continue;
+        const label = labels.find((l) => pointInPolygon(ft(l.x), ft(l.y), room.points));
+        room.name = label ? label.text : nameRoom(plan, room);
+    }
+    return plan;
+}
+
+/** A saved plan's floors, lowest first, with their walls joined to their corners. `main` is the one a plan with one floor has. */
+export function savedFloors(state) {
+    const { floors, ...main } = state;
+    const all = Array.isArray(floors) && floors.some((f) => !f.plan) ? floors : [{ id: 'floor-1', name: '1st floor' }];
+    return all.map(({ id, name, plan }) => {
+        const from = plan || main, corners = new Map(from.corners.map((c) => [c.id, c]));
+        return {
+            id, name, main: !plan,
+            walls: from.walls.map((w) => ({ ...w, start: corners.get(w.startId), end: corners.get(w.endId), openings: w.openings || [] })).filter((w) => w.start && w.end),
+            furniture: from.furniture || [], labels: from.labels || [], freeformOpenings: from.freeformOpenings || [],
+            roomNames: from.roomNames || {}, roomFinishes: from.roomFinishes || {}, ceiling: from.ceiling,
+        };
+    });
+}
