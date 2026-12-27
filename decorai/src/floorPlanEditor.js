@@ -99,9 +99,6 @@ const FloorPlanEditor = (() => {
     let alignmentGuides = []; // [{ corner, axis }] — extension lines shown while drawing
     let zoom = 1;
     
-    /** Reference image corner resize handles (SVG px) — larger = easier to grab / touch */
-    const REF_IMAGE_HANDLE_SIZE = 32;
-    const REF_IMAGE_HANDLE_HALF = REF_IMAGE_HANDLE_SIZE / 2;
     
     // Panning state
     let isPanning = false;
@@ -1044,7 +1041,6 @@ const FloorPlanEditor = (() => {
         } else {
             wrapper.style.cursor = 'crosshair';
             imageLayer.querySelectorAll('.reference-image').forEach(img => img.classList.remove('selectable'));
-            removeRefImageHandles();
         }
         
         // Cancel any drawing in progress
@@ -1127,6 +1123,10 @@ const FloorPlanEditor = (() => {
                 isScaling = true;
                 scaleHandle = corner;
                 scaleBBoxStart = getSelectionBBox();
+                scaleGrab = {
+                    x: pos.x - scaleBBoxStart.x - (corner.includes('e') ? scaleBBoxStart.width : 0),
+                    y: pos.y - scaleBBoxStart.y - (corner.includes('s') ? scaleBBoxStart.height : 0),
+                };
                 scaleStartPositions = snapshotPositions();
                 beginGesture();
                 svg.style.cursor = target.style.cursor;
@@ -1548,7 +1548,6 @@ const FloorPlanEditor = (() => {
                         imgEl.setAttribute('x', ref.x);
                         imgEl.setAttribute('y', ref.y);
                     }
-                    updateAllHandlePositions(ref);
                 } else {
                     const dx = pos.x - dragOffset.x;
                     const dy = pos.y - dragOffset.y;
@@ -2265,6 +2264,7 @@ const FloorPlanEditor = (() => {
         
         const controls = document.createElement('div');
         controls.className = 'ref-image-controls';
+        controls.dataset.imageId = refImage.id;
         const tipsDismissed = (() => {
             try { return localStorage.getItem('decorait-ref-image-tips-dismissed') === '1'; }
             catch { return false; }
@@ -2328,6 +2328,7 @@ const FloorPlanEditor = (() => {
         
         // Opacity slider
         document.getElementById('ref-opacity').addEventListener('input', (e) => {
+            if (!gestureStart) beginGesture(); // the whole slide is one step
             const opacity = e.target.value / 100;
             refImage.opacity = opacity;
             document.getElementById('ref-opacity-value').textContent = e.target.value + '%';
@@ -2342,6 +2343,8 @@ const FloorPlanEditor = (() => {
             else startMeasuring(refImage);
         });
         showImageSize(refImage);
+
+        document.getElementById('ref-opacity').addEventListener('change', commitGesture);
 
         // Center button
         document.getElementById('ref-center-btn').addEventListener('click', () => {
@@ -2369,6 +2372,8 @@ const FloorPlanEditor = (() => {
         
         // Delete button
         document.getElementById('ref-delete-btn').addEventListener('click', () => {
+            deselectAll(); // or its handles would stay behind
+            addToHistory();
             removeReferenceImage(refImage.id);
             controls.remove();
         });
@@ -2672,8 +2677,7 @@ const FloorPlanEditor = (() => {
         addToHistory();
         Object.assign(image, sized);
         stopMeasuring();
-        const el = imageLayer.querySelector(`[data-ref-image-id="${image.id}"]`);
-        for (const [name, value] of Object.entries(sized)) el?.setAttribute(name, value);
+        placeImage(image);
         fitToContent();
         showToast(`Scale set. The image is ${size}.`, 'success');
     }
@@ -2690,143 +2694,21 @@ const FloorPlanEditor = (() => {
         document.getElementById('image-scale-cancel').addEventListener('click', cancelDrawing);
     }
 
-    // Add resize handles to reference image
-    function addResizeHandles(refImage) {
-        // Remove existing handles
-        document.querySelectorAll('.ref-image-handle').forEach(h => h.remove());
-        
-        const imgEl = imageLayer.querySelector(`[data-ref-image-id="${refImage.id}"]`);
-        if (!imgEl) return;
-        
-        const handles = ['nw', 'ne', 'se', 'sw'];
-        
-        handles.forEach(pos => {
-            const handle = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-            handle.classList.add('ref-image-handle');
-            handle.dataset.handle = pos;
-            handle.dataset.refImageId = refImage.id;
-            handle.setAttribute('width', REF_IMAGE_HANDLE_SIZE);
-            handle.setAttribute('height', REF_IMAGE_HANDLE_SIZE);
-            handle.setAttribute('rx', '4');
-            handle.setAttribute('ry', '4');
-            
-            updateHandlePosition(handle, refImage, pos);
-            
-            cornersLayer.appendChild(handle);
-            
-            // Make handle draggable for resize
-            setupResizeHandle(handle, refImage, pos);
-        });
-    }
-    
-    function updateHandlePosition(handle, refImage, pos) {
-        const h = REF_IMAGE_HANDLE_HALF;
-        const x = pos.includes('w') ? refImage.x - h : refImage.x + refImage.width - h;
-        const y = pos.includes('n') ? refImage.y - h : refImage.y + refImage.height - h;
-        handle.setAttribute('x', x);
-        handle.setAttribute('y', y);
-    }
-    
-    function updateAllHandlePositions(refImage) {
-        document.querySelectorAll(`.ref-image-handle[data-ref-image-id="${refImage.id}"]`).forEach(handle => {
-            updateHandlePosition(handle, refImage, handle.dataset.handle);
-        });
-    }
-    
-    function removeRefImageHandles() {
-        document.querySelectorAll('.ref-image-handle').forEach(h => h.remove());
-    }
-    
-    function setupResizeHandle(handle, refImage, corner) {
-        let isResizing = false;
-        let startX, startY, startWidth, startHeight, startImgX, startImgY;
-        
-        handle.addEventListener('mousedown', (e) => {
-            isResizing = true;
-            startX = e.clientX;
-            startY = e.clientY;
-            startWidth = refImage.width;
-            startHeight = refImage.height;
-            startImgX = refImage.x;
-            startImgY = refImage.y;
-            e.stopPropagation();
-            e.preventDefault();
-        });
-        
-        const onMouseMove = (e) => {
-            if (!isResizing) return;
-            
-            const dx = e.clientX - startX;
-            const dy = e.clientY - startY;
-            
-            // Maintain aspect ratio
-            const aspectRatio = refImage.baseWidth / refImage.baseHeight;
-            let newWidth, newHeight, newX, newY;
-            
-            if (corner === 'se') {
-                newWidth = Math.max(50, startWidth + dx);
-                newHeight = newWidth / aspectRatio;
-                newX = startImgX;
-                newY = startImgY;
-            } else if (corner === 'sw') {
-                newWidth = Math.max(50, startWidth - dx);
-                newHeight = newWidth / aspectRatio;
-                newX = startImgX + startWidth - newWidth;
-                newY = startImgY;
-            } else if (corner === 'ne') {
-                newWidth = Math.max(50, startWidth + dx);
-                newHeight = newWidth / aspectRatio;
-                newX = startImgX;
-                newY = startImgY + startHeight - newHeight;
-            } else if (corner === 'nw') {
-                newWidth = Math.max(50, startWidth - dx);
-                newHeight = newWidth / aspectRatio;
-                newX = startImgX + startWidth - newWidth;
-                newY = startImgY + startHeight - newHeight;
-            }
-            
-            refImage.width = newWidth;
-            refImage.height = newHeight;
-            refImage.x = newX;
-            refImage.y = newY;
-            
-            // Update image element
-            const imgEl = imageLayer.querySelector(`[data-ref-image-id="${refImage.id}"]`);
-            if (imgEl) {
-                imgEl.setAttribute('x', newX);
-                imgEl.setAttribute('y', newY);
-                imgEl.setAttribute('width', newWidth);
-                imgEl.setAttribute('height', newHeight);
-            }
-            
-            // Update all handles
-            updateAllHandlePositions(refImage);
-            showImageSize(refImage);
-        };
-        
-        const onMouseUp = () => {
-            if (isResizing) {
-                isResizing = false;
-            }
-        };
-        
-        document.addEventListener('mousemove', onMouseMove);
-        document.addEventListener('mouseup', onMouseUp);
-    }
-    
+    /** Put an image in the middle of what's on screen. */
     function centerReferenceImage(refImage) {
         const wrapper = document.getElementById('layout-canvas-wrapper');
-        const canvasWidth = wrapper.clientWidth;
-        const canvasHeight = wrapper.clientHeight;
-        
-        refImage.x = (canvasWidth - refImage.width) / 2;
-        refImage.y = (canvasHeight - refImage.height) / 2;
-        
-        const imgEl = imageLayer.querySelector(`[data-ref-image-id="${refImage.id}"]`);
-        if (imgEl) {
-            imgEl.setAttribute('x', refImage.x);
-            imgEl.setAttribute('y', refImage.y);
-        }
+        beginGesture();
+        refImage.x = (wrapper.clientWidth / 2 - panOffset.x) / zoom - refImage.width / 2;
+        refImage.y = (wrapper.clientHeight / 2 - panOffset.y) / zoom - refImage.height / 2;
+        commitGesture();
+        placeImage(refImage);
+        if (document.querySelector('.scale-handle-group')) showScaleHandles();
+    }
+
+    /** Move and size an image's picture to match it. */
+    function placeImage(refImage) {
+        const el = imageLayer.querySelector(`[data-ref-image-id="${refImage.id}"]`);
+        for (const name of ['x', 'y', 'width', 'height']) el?.setAttribute(name, refImage[name]);
     }
     
     function removeReferenceImage(id) {
@@ -5915,7 +5797,6 @@ const FloorPlanEditor = (() => {
         } else if (type === 'referenceImage') {
             const el = imageLayer.querySelector(`[data-ref-image-id="${element.id}"]`);
             if (el) el.classList.add('selected');
-            addResizeHandles(element);
             showReferenceImageControls(element);
         }
         
@@ -5954,7 +5835,6 @@ const FloorPlanEditor = (() => {
                 showPropertiesForWall(selectedElement.element);
             } else if (selectedElement.type === 'referenceImage') {
                 showReferenceImageControls(selectedElement.element);
-                addResizeHandles(selectedElement.element);
             }
         } else {
             selectedElement = null;
@@ -5984,8 +5864,6 @@ const FloorPlanEditor = (() => {
         } else if (type === 'referenceImage') {
             const el = imageLayer.querySelector(`[data-ref-image-id="${element.id}"]`);
             if (el) on ? el.classList.add('selected') : el.classList.remove('selected');
-            if (on) addResizeHandles(element);
-            else removeRefImageHandles();
         }
     }
     
@@ -6048,7 +5926,6 @@ const FloorPlanEditor = (() => {
         imageLayer.querySelectorAll('.reference-image.selected').forEach(el => el.classList.remove('selected'));
         removeRotationHandle();
         removeScaleHandles();
-        removeRefImageHandles();
         hideProperties();
         closeRoomPanel();
         updateSelectionActionsPanel();
@@ -6111,8 +5988,8 @@ const FloorPlanEditor = (() => {
                 if (selectedElement.type === 'wall') showPropertiesForWall(selectedElement.element);
                 showScaleHandles();
             } else if (selectedElement.type === 'referenceImage') {
-                addResizeHandles(selectedElement.element);
                 showReferenceImageControls(selectedElement.element);
+                showScaleHandles();
             }
         } else {
             hideProperties();
@@ -6123,6 +6000,10 @@ const FloorPlanEditor = (() => {
     
     // --- Scale handles for selected elements ---
     let isScaling = false;
+    /** From the corner being dragged to where it was grabbed, so it doesn't jump to the pointer. */
+    let scaleGrab = { x: 0, y: 0 };
+    let handlesZoom = 0;
+    const onlyImagesSelected = () => selectedElements.length > 0 && selectedElements.every(s => s.type === 'referenceImage');
     let scaleHandle = null;
     let scaleOrigin = null; // The anchor corner (opposite of the handle being dragged)
     let scaleBBoxStart = null; // Bounding box at drag start
@@ -6188,7 +6069,9 @@ const FloorPlanEditor = (() => {
         if (!bbox) return;
         // Show bbox + rotation for any selection; corner scale handles only when selection has scalable elements
         const pad = 6;
-        const handleSize = 10;
+        // An image's handles stay the same size on screen: it's often traced zoomed far out
+        const handleSize = onlyImagesSelected() ? (matchMedia('(pointer: coarse)').matches ? 26 : 14) / zoom : 10;
+        handlesZoom = zoom;
         const positions = {
             nw: { x: bbox.x - pad, y: bbox.y - pad },
             ne: { x: bbox.x + bbox.width + pad, y: bbox.y - pad },
@@ -6401,8 +6284,8 @@ const FloorPlanEditor = (() => {
         if (Math.abs(origW) < 1 || Math.abs(origH) < 1) return;
         
         // Distance from anchor to current handle position
-        let newW = mousePos.x - anchorX;
-        let newH = mousePos.y - anchorY;
+        let newW = mousePos.x - scaleGrab.x - anchorX;
+        let newH = mousePos.y - scaleGrab.y - anchorY;
         
         // Prevent the handle from crossing over the anchor, which would flip the geometry.
         // This keeps scaling on the side being dragged and avoids the line "jumping" to the opposite side.
@@ -6421,7 +6304,9 @@ const FloorPlanEditor = (() => {
         // Uniform scale based on the larger axis change
         const sx = newW / origW;
         const sy = newH / origH;
-        const uniScale = Math.max(0.1, (Math.abs(sx) + Math.abs(sy)) / 2);
+        let uniScale = Math.max(0.1, (Math.abs(sx) + Math.abs(sy)) / 2);
+        // An image keeps its shape, and at least a foot of its shorter side
+        for (const o of Object.values(scaleStartPositions.referenceImages)) uniScale = Math.max(uniScale, Math.min(1, scale / Math.min(o.width, o.height)));
         // Always keep the scale factor positive so geometry stays on the same side
         const finalSx = uniScale;
         const finalSy = uniScale;
@@ -6454,21 +6339,15 @@ const FloorPlanEditor = (() => {
                 if (o) {
                     r.x = anchorX + (o.x - anchorX) * finalSx;
                     r.y = anchorY + (o.y - anchorY) * finalSy;
-                    r.width = Math.max(20, o.width * finalSx);
-                    r.height = Math.max(20, o.height * finalSy);
-                    const imgEl = imageLayer.querySelector(`[data-ref-image-id="${r.id}"]`);
-                    if (imgEl) {
-                        imgEl.setAttribute('x', r.x);
-                        imgEl.setAttribute('y', r.y);
-                        imgEl.setAttribute('width', r.width);
-                        imgEl.setAttribute('height', r.height);
-                    }
-                    updateAllHandlePositions(r);
+                    r.width = o.width * finalSx;
+                    r.height = o.height * finalSy;
+                    placeImage(r);
+                    showImageSize(r);
                 }
             }
         }
         
-        redrawAll();
+        if (!onlyImagesSelected()) redrawAll(); // nothing else moves with an image
         showScaleHandles();
     }
     
@@ -6702,8 +6581,8 @@ const FloorPlanEditor = (() => {
             } else if (selectedElement.type === 'wall') {
                 showPropertiesForWall(selectedElement.element);
             } else if (selectedElement.type === 'referenceImage') {
-                addResizeHandles(selectedElement.element);
                 showReferenceImageControls(selectedElement.element);
+                showScaleHandles();
             }
         } else if (selectedElements.length > 1) {
             selectedElement = null;
@@ -6828,7 +6707,6 @@ const FloorPlanEditor = (() => {
                     imgEl.setAttribute('x', r.x);
                     imgEl.setAttribute('y', r.y);
                 }
-                updateAllHandlePositions(r);
             }
         }
         
@@ -7680,20 +7558,30 @@ const FloorPlanEditor = (() => {
         deselectAll();
     }
     
+    /** Undoing puts new objects on the plan: show the panel again for the same image, if it's still there. */
+    function keepImagePanel(id) {
+        const image = referenceImages.find(r => r.id === id);
+        if (image) showReferenceImageControls(image);
+    }
+
     function undo() {
+        const imageId = document.querySelector('.ref-image-controls')?.dataset.imageId;
         resetInteraction();
-        if (undoStack.length === 0) return;
+        if (undoStack.length === 0) { keepImagePanel(imageId); return; }
         redoStack.push(snapshot());
         backTo(undoStack.pop());
         markChanged();
+        keepImagePanel(imageId);
     }
     
     function redo() {
+        const imageId = document.querySelector('.ref-image-controls')?.dataset.imageId;
         resetInteraction();
-        if (redoStack.length === 0) return;
+        if (redoStack.length === 0) { keepImagePanel(imageId); return; }
         undoStack.push(snapshot());
         backTo(redoStack.pop());
         markChanged();
+        keepImagePanel(imageId);
     }
 
     const UNSAVED = { id: null, name: '' };
@@ -8203,6 +8091,7 @@ const FloorPlanEditor = (() => {
         }
         moveLengthField();
         drawMeasure();
+        if (handlesZoom !== zoom && onlyImagesSelected() && document.querySelector('.scale-handle')) showScaleHandles();
         // Keep grid sized to fill viewport regardless of pan/zoom
         const gridBg = document.getElementById('grid-background');
         const wrapper = document.getElementById('layout-canvas-wrapper');

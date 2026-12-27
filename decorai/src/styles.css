@@ -6602,34 +6602,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   pointer-events: none;
 }
 
-/* Resize handles — large hit target for reference image corners */
-.ref-image-handle {
-  fill: var(--color-text-inverse);
-  stroke: var(--indigo-500);
-  stroke-width: 2.5;
-  cursor: nwse-resize;
-  pointer-events: all;
-  touch-action: none;
-  filter: drop-shadow(0 1px 2px rgba(32, 30, 26, 0.15));
-}
-
-.ref-image-handle:hover {
-  fill: var(--color-accent-primary-subtle);
-  stroke: var(--color-accent-primary);
-  stroke-width: 3;
-  filter: drop-shadow(0 2px 4px rgba(79, 70, 229, 0.35));
-}
-
-.ref-image-handle[data-handle="ne"],
-.ref-image-handle[data-handle="sw"] {
-  cursor: nesw-resize;
-}
-
-.ref-image-handle[data-handle="nw"],
-.ref-image-handle[data-handle="se"] {
-  cursor: nwse-resize;
-}
-
 .room-fill {
   fill: rgba(99, 102, 241, 0.05);
   stroke: none;

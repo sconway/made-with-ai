@@ -1427,3 +1427,93 @@ test('the tools stay in reach beside an image being traced', async ({ page }) =>
     expect(inside, `Remove Image at ${width}`).toBe(true);
   }
 });
+
+const pictureBox = async (page) => { const { x, y, width, height } = await picture(page); return { x, y, width, height }; };
+/** The picture's sides on the screen. */
+const sides = async (page) => { const b = await page.locator('.reference-image').boundingBox(); return { left: b.x, top: b.y, right: b.x + b.width, bottom: b.y + b.height, ratio: b.width / b.height }; };
+const pull = async (page, x, y, dx, dy) => { await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx, y + dy, { steps: 5 }); await page.mouse.up(); };
+
+test('an image\'s corner follows the mouse at any zoom, wherever it is grabbed, and undo takes it back', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addPicture(page);
+  await tool(page, 'select');
+  await page.mouse.click(...await inPicture(page, 250, 250));
+  for (const zoomed of [false, true]) {
+    if (zoomed) {
+      for (let i = 0; i < 3; i++) await page.getByRole('button', { name: 'Zoom in' }).click();
+      await page.locator('#ref-center-btn').click();
+    }
+    const handle = await page.locator('.scale-handle[data-scale-corner="se"]').boundingBox();
+    expect(Math.abs(handle.width - 14), 'the same size on screen').toBeLessThan(3);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/image-handles-${zoomed}.png` });
+    // From the middle of the handle, and from near its outer edge, where a second handle used to get in the way
+    for (const off of [0, 5]) {
+      const before = await pictureBox(page), was = await sides(page);
+      await pull(page, handle.x + handle.width / 2 + off, handle.y + handle.height / 2 + off, -40, -30);
+      const now = await sides(page);
+      expect(Math.abs(now.right - was.right + 40)).toBeLessThan(2.5);
+      expect(Math.abs(now.bottom - was.bottom + 30)).toBeLessThan(2.5);
+      expect(Math.abs(now.left - was.left)).toBeLessThan(0.5);
+      expect(now.ratio).toBeCloseTo(4 / 3, 2);
+      await undo(page);
+      expect(await pictureBox(page)).toEqual(before);
+      await expect(page.locator('#ref-scale-note'), 'its panel stays open').toContainText('The image is');
+      await redo(page);
+      expect((await pictureBox(page)).width).toBeLessThan(before.width);
+      await undo(page);
+      await page.mouse.click(...await inPicture(page, 250, 250));
+    }
+  }
+  expect(seen.errors).toEqual([]);
+});
+
+test('an image shrunk as far as it goes keeps its shape', async ({ page }) => {
+  await openEditor(page);
+  await addPicture(page);
+  await tool(page, 'select');
+  await page.mouse.click(...await inPicture(page, 250, 250));
+  for (let i = 0; i < 3; i++) {
+    const h = await page.locator('.scale-handle[data-scale-corner="se"]').boundingBox(), b = await sides(page);
+    await pull(page, h.x + h.width / 2, h.y + h.height / 2, b.left - b.right - 60, b.top - b.bottom - 60);
+  }
+  const { width, height } = await pictureBox(page);
+  expect(width / height).toBeCloseTo(4 / 3, 5);
+  expect(height).toBeCloseTo(50, 3);
+});
+
+test('centering, fading and removing an image can each be undone in one step', async ({ page }) => {
+  await openEditor(page);
+  await addPicture(page);
+  const start = await picture(page);
+  await page.locator('#ref-center-btn').click();
+  const plan = await page.locator('#layout-canvas-wrapper').boundingBox(), b = await sides(page);
+  expect(Math.abs((b.left + b.right) / 2 - plan.x - plan.width / 2)).toBeLessThan(2);
+  expect(Math.abs((b.top + b.bottom) / 2 - plan.y - plan.height / 2)).toBeLessThan(2);
+  await page.locator('#ref-center-btn').click(); // already there: nothing to undo
+  const slider = await page.locator('#ref-opacity').boundingBox();
+  await pull(page, slider.x + slider.width / 2, slider.y + slider.height / 2, slider.width / 3, 0);
+  expect((await picture(page)).opacity).toBeGreaterThan(0.7);
+  await tool(page, 'select');
+  await page.mouse.click(...await inPicture(page, 250, 250));
+  await page.locator('#ref-delete-btn').click();
+  expect((await state(page)).referenceImages).toEqual([]);
+  await expect(page.locator('.scale-handle-group')).toHaveCount(0);
+  await undo(page);
+  expect((await picture(page)).opacity).toBeGreaterThan(0.7);
+  await expect(page.locator('.reference-image')).toHaveCount(1);
+  await undo(page);
+  expect((await picture(page)).opacity).toBe(0.5);
+  expect((await picture(page)).x).not.toBe(start.x);
+  await undo(page);
+  expect(await picture(page)).toMatchObject({ x: start.x, y: start.y });
+  await redo(page); await redo(page); await redo(page);
+  expect((await state(page)).referenceImages).toEqual([]);
+});
+
+test('selecting everything on a plan with only an image shows its handles', async ({ page }) => {
+  await openEditor(page);
+  await addPicture(page);
+  await tool(page, 'select');
+  await page.keyboard.press('ControlOrMeta+a');
+  await expect(page.locator('.scale-handle')).toHaveCount(4);
+});
