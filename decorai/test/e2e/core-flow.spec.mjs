@@ -2217,7 +2217,8 @@ test('Paint color: a tapped wall takes the exact color chosen, previewed first, 
   await tapToSelect(page, 0.5, 0.2, 'Selected: Wall');
 
   await menu.getByRole('button', { name: 'Paint color…' }).click();
-  await expect(menu.getByRole('button', { name: 'Paint', exact: true })).toBeDisabled();
+  // "Paint as selected" as soon as the wall's exact outline can't be had, which may be already
+  await expect(menu.getByRole('button', { name: /^Paint( as selected)?$/ })).toBeDisabled();
   // A code typed in is named by its swatch when it has one, by its code when not.
   const code = menu.getByRole('textbox', { name: 'Color code' });
   await code.fill('#b7684c');
