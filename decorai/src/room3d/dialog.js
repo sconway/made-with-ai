@@ -273,7 +273,7 @@ export function openRoomRenderDialog(plan, { generate, onMade, onQuota, onRedesi
     // ── render ──────────────────────────────────────────────────────────
     async function render() {
         if (state.busy || !state.guide || !state.view) return;
-        const room = state.room, view = state.view, style = state.style, guide = state.guide;
+        const room = state.room, view = state.view, style = state.style, guide = state.guide, finishes = finishBrief(room.finish);
         state.busy = true;
         state.shown = 'guide';
         $('.rr-working').hidden = false;
@@ -282,10 +282,10 @@ export function openRoomRenderDialog(plan, { generate, onMade, onQuota, onRedesi
         modal.classList.add('is-busy');
         drawViews(); drawStyles(); drawStage();
         try {
-            const entry = await whileMaking(room, async () => {
-                const url = await generate(guide, { stylePrompt: style.prompt, roomBrief: roomBrief(plan, room, view), finishes: finishBrief(room.finish), roomName: room.name || '' });
+            const entry = await whileMaking(room, style.label, async () => {
+                const url = await generate(guide, { stylePrompt: style.prompt, roomBrief: roomBrief(plan, room, view), finishes, roomName: room.name || '' });
                 if (!url) throw new Error('The render came back empty. Try again.');
-                return addRender(room, { url, viewLabel: view.label, styleLabel: style.label });
+                return addRender(room, { url, viewLabel: view.label, styleLabel: style.label, finishes });
             });
             onMade?.();
             if (state.room === room) { state.current = entry; state.shown = 'render'; }

@@ -15564,3 +15564,15 @@ html.combined-composer #results-section.has-selection .results-live-hint { displ
 }
 @media (max-width: 480px) { .rg-grid { grid-template-columns: 1fr 1fr; gap: 0.625rem; } .rg-room { padding: 8px; } }
 .rg-card[hidden], .rg-room input[hidden] { display: none; }
+
+/* Compare styles (src/room3d/compareStyles.js) */
+.rg-pick { flex-wrap: wrap; }
+.rg-pick select { max-width: 100%; }
+.rg-board[hidden], .rg-heading[hidden], .rg-use[hidden] { display: none; }
+.rg-together { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
+.rg-heading { margin: 1.25rem 0 0.75rem; font-size: 0.875rem; font-weight: 600; }
+.rg-use { width: calc(100% - 24px); margin: 0 12px 12px; }
+@media (max-width: 480px) {
+  .rg-together { grid-template-columns: 1fr; }
+  .rg-pick { display: grid; grid-template-columns: auto minmax(0, 1fr); }
+}

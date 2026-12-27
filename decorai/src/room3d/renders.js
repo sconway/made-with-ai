@@ -13,11 +13,11 @@ export const renderKeyOf = (owner, plan, floor, room) => `${planKeyOf(owner, pla
 
 /**
  * Those of the plans opened since the page was.
- * `renders`: a room's `renderKey` → [{ id, url, viewLabel, styleLabel, roomName, kept }], oldest
- *   first. `kept` is false if it's only in this tab.
- * `making`: a room's `renderKey` → a promise that settles once the render on its way is in, or has failed.
+ * `renders`: a room's `renderKey` → [{ id, url, viewLabel, styleLabel, finishes, roomName, kept }], oldest
+ *   first. `finishes` is the floor and walls it was made with, in words. `kept` is false if it's only in this tab.
+ * `making`: { key, styleLabel, settled } for each on its way: a room's `renderKey`, and a promise for when it's in, or has failed.
  */
-export const memory = { styleId: 'modern', renders: new Map(), making: new Map() };
+export const memory = { styleId: 'modern', renders: new Map(), making: new Set() };
 
 /** Plans' keys that have changed, as when one is first saved, for renders that were on their way. */
 const moved = new Map();
@@ -39,8 +39,8 @@ function inTurn(what, fn) {
 export const rendersFor = (room) => memory.renders.get(keyNow(room.renderKey)) || [];
 
 /** Remember a render at once, and keep it on the device. Resolves once `entry.kept` says whether it could be. */
-export function addRender(room, { url, viewLabel, styleLabel }) {
-    const entry = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, url, viewLabel, styleLabel, roomName: room.name || '' };
+export function addRender(room, { url, viewLabel, styleLabel, finishes = '' }) {
+    const entry = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, url, viewLabel, styleLabel, finishes, roomName: room.name || '' };
     const key = keyNow(room.renderKey);
     memory.renders.set(key, [...rendersFor(room), entry]);
     entry.keeping = inTurn('keep a render', async () => {
@@ -80,7 +80,7 @@ export function moveRenders(from, to, { copy = false } = {}) {
         if (!copy) memory.renders.delete(key);
     }
     if (!copy) {
-        for (const [key, making] of [...memory.making]) if (key.startsWith(from)) { memory.making.delete(key); memory.making.set(to + key.slice(from.length), making); }
+        for (const making of memory.making) if (making.key.startsWith(from)) making.key = to + making.key.slice(from.length);
         moved.set(from, to);
     }
     return inTurn('move the renders', () => withStore('readwrite', (store) => {
@@ -104,12 +104,18 @@ export function removeRenders(planKey) {
 // Leaving the page would lose what's being made, and it has been paid for
 if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('beforeunload', (e) => { if (memory.making.size) e.preventDefault(); });
 
-/** `make()`, remembered as on its way for this room until it settles. */
-export function whileMaking(room, make) {
-    const made = make();
-    const settled = made.then(() => {}, () => {}).finally(() => { for (const [key, making] of memory.making) if (making === settled) memory.making.delete(key); });
-    memory.making.set(keyNow(room.renderKey), settled);
+/** `make()`, remembered as on its way for this room in this style until it settles. */
+export function whileMaking(room, styleLabel, make) {
+    const made = make(), making = { key: keyNow(room.renderKey), styleLabel };
+    making.settled = made.then(() => {}, () => {}).finally(() => memory.making.delete(making));
+    memory.making.add(making);
     return made;
+}
+
+/** A promise for when what's on its way for a room is in, in one style or in any; null if nothing is. */
+export function makingFor(room, styleLabel) {
+    const key = keyNow(room.renderKey), on = [...memory.making].filter((m) => m.key === key && (!styleLabel || m.styleLabel === styleLabel));
+    return on.length ? Promise.all(on.map((m) => m.settled)) : null;
 }
 
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '-');

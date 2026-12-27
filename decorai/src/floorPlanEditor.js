@@ -417,6 +417,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('export-layout-file-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); downloadLayoutFile(); });
         document.getElementById('generate-3d-room-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); openRoom3DModal(); });
         document.getElementById('render-all-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); openRenderAll(); });
+        document.getElementById('compare-styles-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); openCompareStyles(); });
 
         // Close export menu when clicking outside
         document.addEventListener('click', (e) => {
@@ -9279,33 +9280,47 @@ const FloorPlanEditor = (() => {
         });
     }
 
-    /** Renders of the whole home, every floor of it (see room3d/gallery.js). */
-    async function openRenderAll() {
+    /** What the windows that render many at once need: every floor, and ways to make a render and pay for it. Null if there's nothing to render, which it says. */
+    async function toRender() {
         const { owner, of } = await rendersReady();
-        const [{ openRenderGallery, roomsToRender }, { inferRoomName }] = await Promise.all([import('./room3d/gallery.js'), import('./room3d/scene.js')]);
-        if (shownTo !== owner || plan !== of || document.querySelector('.rr-modal')) return;
+        const [{ roomsToRender }, { inferRoomName }] = await Promise.all([import('./room3d/gallery.js'), import('./room3d/scene.js')]);
+        if (shownTo !== owner || plan !== of || document.querySelector('.rr-modal')) return null;
         const all = floors.map(f => {
             const built = f.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(f);
             // Copies: a floor put away is built once, and kept
             const rooms = built.rooms.map(r => ({ ...r, name: r.name || inferRoomName(built, r), renderKey: renderKeyOf(owner, of.rendersOf, f.id, r.key) }));
-            return { name: f.name, plan: { ...built, rooms }, upstairs: isUpstairs(f) };
+            return { name: f.name, plan: { ...built, rooms }, upstairs: isUpstairs(f), finishesIn: (style) => finishesFor(style, built, isUpstairs(f)) };
         });
         if (!roomsToRender(all).length) {
             showLayoutFileMessage('Draw an enclosed room first to render it in 3D.');
-            return;
+            return null;
         }
-        openRenderGallery(all, {
-            planKey: planKeyOf(owner, of.rendersOf),
-            onMade: () => renderMade(of),
-            styleId: homeStyle,
-            generate: async (guide, opts) => {
-                if (typeof window.__decoraitGenerateRoomRender !== 'function') throw new Error('Image generation is unavailable right now.');
-                return window.__decoraitGenerateRoomRender(guide, opts);
+        return {
+            floors: all, keyOf: (key) => renderKeyOf(owner, of.rendersOf, floorId, key), planKey: planKeyOf(owner, of.rendersOf),
+            host: {
+                styleId: homeStyle,
+                onMade: () => renderMade(of),
+                generate: async (guide, opts) => {
+                    if (typeof window.__decoraitGenerateRoomRender !== 'function') throw new Error('Image generation is unavailable right now.');
+                    return window.__decoraitGenerateRoomRender(guide, opts);
+                },
+                left: async () => (await window.__decoraitPremiumLeft?.()) ?? null,
+                onQuota: () => window.__decoraitShowSubscribeModal?.(),
+                onRedesign: (url, opts) => window.__decoraitRedesignRender(url, opts)
             },
-            left: async () => (await window.__decoraitPremiumLeft?.()) ?? null,
-            onQuota: () => window.__decoraitShowSubscribeModal?.(),
-            onRedesign: (url, opts) => window.__decoraitRedesignRender(url, opts)
-        });
+        };
+    }
+
+    /** Renders of the whole home, every floor of it (see room3d/gallery.js). */
+    async function openRenderAll() {
+        const { openRenderGallery } = await import('./room3d/gallery.js'), it = await toRender();
+        if (it) openRenderGallery(it.floors, { ...it.host, planKey: it.planKey });
+    }
+
+    /** One room in several styles, starting with the chosen one (see room3d/compareStyles.js). */
+    async function openCompareStyles() {
+        const { openStyleComparison } = await import('./room3d/compareStyles.js'), it = await toRender();
+        if (it) openStyleComparison(it.floors, { ...it.host, roomKey: chosenRoom && it.keyOf(chosenRoom), onUse: useHomeStyle });
     }
 
     // ── Live 3D view ──────────────────────────────────────────────────────
@@ -10174,7 +10189,7 @@ const FloorPlanEditor = (() => {
         presenting = true;
         showExportMessage('Making your presentation…');
         try {
-            const [{ shapesOf }, { presentationPdf, pictureOf, floorSwatch }, { inferRoomName }, { floorOf }] = await Promise.all([
+            const [{ shapesOf }, { presentationPdf, pictureOf, floorSwatch }, { inferRoomName }, { floorOf, finishBrief }] = await Promise.all([
                 import('./planPdf.js'), import('./presentationPdf.js'), import('./room3d/scene.js'), import('./room3d/finishes.js')]);
             const { owner, of } = await rendersReady();
             if (shownTo !== owner || plan !== of) return;
@@ -10184,7 +10199,9 @@ const FloorPlanEditor = (() => {
             let missed = 0;
             for (const { room, floor } of all) {
                 const renders = rendersFor({ renderKey: renderKeyOf(owner, of.rendersOf, floor.id, room.key) });
-                const render = renders.findLast(r => r.styleLabel === style?.label) || renders.at(-1);
+                // One that shows the floor and walls it has now, if there is one
+                const asIs = renders.filter(r => r.finishes === finishBrief(room.finish)), inStyle = (r) => r.styleLabel === style?.label;
+                const render = asIs.findLast(inStyle) || asIs.at(-1) || renders.findLast(inStyle) || renders.at(-1);
                 if (!render) continue;
                 try { room.picture = { ...await pictureOf(render.url), style: render.styleLabel }; } catch (err) { missed++; console.error('A render was left out of the presentation:', err); }
             }

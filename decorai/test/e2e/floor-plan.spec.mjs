@@ -5947,3 +5947,169 @@ test('on a phone the presentation is in the Export menu, within reach', async ({
   expect((await download).suggestedFilename()).toBe('presentation.pdf');
   await context.close();
 });
+
+// ── Compare styles ─────────────────────────────────────────────────────────
+const openCompare = async (page) => { await page.locator('#compare-styles-btn').evaluate((el) => el.click()); await expect(gallery(page)).toBeVisible(); };
+const together = (page) => gallery(page).locator('.rg-together .rg-card');
+const tickStyles = async (page, ...names) => { for (const name of names) await galleryCard(page, name).locator('input').check(); };
+
+test('one room is compared in several styles, side by side, and the one liked is used for the whole home', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const seen = await openEditor(page);
+  const { asked } = await renders(page, 5);
+  await page.locator('#empty-starters-btn').click();
+  await starter(page, 'Two-story house').click();
+  await expect(starters(page)).toHaveCount(0);
+  await openCompare(page);
+
+  // Starts with nothing ticked, so nothing is spent by accident
+  await expect(gallery(page).locator('.rg-card')).toHaveCount(9);
+  await expect(gallery(page).locator('.rg-card input:checked')).toHaveCount(0);
+  await expect(galleryGo(page)).toBeDisabled();
+  await page.locator('#rc-room').selectOption({ label: 'Living room, 1st floor' });
+  await tickStyles(page, 'Mid-century', 'Farmhouse');
+  await expect(galleryNote(page)).toContainText('This uses 2 premium generations of the 5 you have left');
+  await expect(galleryGo(page)).toHaveText('Render 2 styles');
+  await expect(galleryGo(page)).toBeEnabled();
+  expect(asked).toHaveLength(0);
+  await expect.poll(() => gallery(page).locator('.rg-picture img[src]').count()).toBe(9);
+  await shot(page, 'compare-pick');
+  // Each style's own floor and walls are in its guide
+  const guides = await gallery(page).locator('.rg-picture img').evaluateAll((all) => all.map((i) => i.src));
+  expect(new Set(guides).size).toBeGreaterThan(5);
+
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(2);
+  expect(asked[0].prompt).not.toBe(asked[1].prompt);
+  const midCentury = asked.find((a) => /walnut/i.test(a.prompt));
+  expect(midCentury).toBeTruthy();
+  await expect(together(page)).toHaveCount(2);
+  await expect(page.locator('#rc-room')).toBeDisabled();
+  for (const a of asked) await a.done();
+  await expect(doneCards(page)).toHaveCount(2);
+  await expect(galleryNote(page)).not.toContainText('of 2 done');
+  const [a, b] = [await together(page).nth(0).boundingBox(), await together(page).nth(1).boundingBox()];
+  expect(Math.abs(a.y - b.y)).toBeLessThan(2);
+  expect(b.x).toBeGreaterThan(a.x + a.width);
+  await gallery(page).locator('.rg-body').evaluate((el) => { el.scrollTop = 0; });
+  await shot(page, 'compare-done');
+
+  // Big, one after the other
+  await galleryCard(page, 'Farmhouse').locator('.rg-picture').click();
+  await expect(gallery(page).locator('.rg-big-name')).toHaveText('Living room, Farmhouse');
+  await gallery(page).locator('[data-action="next"]').click();
+  await expect(gallery(page).locator('.rg-big-name')).toHaveText('Living room, Mid-century');
+  await shot(page, 'compare-big');
+  const before = looks(await state(page));
+  await gallery(page).locator('[data-action="use"]').click();
+  await expect(gallery(page)).toHaveCount(0);
+  expect((await state(page)).homeStyle).toBe('midcentury');
+  expect(looks(await state(page))).not.toEqual(before);
+
+  // They're there next time, and count as renders of the room as it is now
+  await openCompare(page);
+  await page.locator('#rc-room').selectOption({ label: 'Living room, 1st floor' });
+  await expect(doneCards(page)).toHaveCount(2);
+  await expect(galleryCard(page, 'Mid-century')).toContainText('Your home’s style');
+  // From another place, or in another room, they'd not be a fair comparison
+  if (await page.locator('#rc-view option').count() > 1) {
+    await page.locator('#rc-view').selectOption('1');
+    await expect(doneCards(page)).toHaveCount(0);
+    await page.locator('#rc-view').selectOption('0');
+    await expect(doneCards(page)).toHaveCount(2);
+  }
+  await tickStyles(page, 'Coastal');
+  await page.locator('#rc-room').selectOption({ label: 'Kitchen, 1st floor' });
+  await expect(doneCards(page)).toHaveCount(0);
+  await expect(galleryCard(page, 'Coastal').locator('input')).toBeChecked();
+  await closeGallery(page);
+  await undo(page);
+  expect(looks(await state(page))).toEqual(before);
+  expect(asked).toHaveLength(2);
+  expect(seen.errors).toEqual([]);
+});
+
+test('comparing styles says when there aren’t enough generations, stops when told, and leaves a style alone that failed', async ({ page }) => {
+  await openEditor(page);
+  const { asked } = await renders(page, 3);
+  await load(page, NAMED_PAIR);
+  await openCompare(page);
+  await tickStyles(page, 'Modern', 'Farmhouse', 'Coastal', 'Mid-century');
+  await expect(galleryNote(page)).toContainText('You have 3 premium generations left. Untick 1 style');
+  await expect(galleryGo(page)).toBeDisabled();
+  await galleryCard(page, 'Mid-century').locator('input').uncheck();
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(2);
+  await galleryGo(page).click(); // Stop
+  await expect(galleryNote(page)).toContainText('Stopping');
+  await asked[0].done();
+  await asked[1].fail();
+  await expect(galleryGo(page)).toHaveText('Render 2 styles'); // the one that failed, and the one not begun
+  expect(asked).toHaveLength(2);
+  await expect(doneCards(page)).toHaveCount(1);
+  await expect(gallery(page).locator('[data-state="failed"]')).toHaveCount(1);
+  await expect(galleryNote(page)).toContainText('of the 2 you have left');
+
+  // Kept through a reload, and a render of the room in a style is in "Render every room" too
+  await closeGallery(page);
+  await openGallery(page);
+  await expect(page.locator('#rg-style option', { hasText: '(1 rendered)' })).toHaveCount(1);
+});
+
+test('a style being made when the window closes is still being made when it’s opened again', async ({ page }) => {
+  await openEditor(page);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR);
+  await openCompare(page);
+  await tickStyles(page, 'Coastal');
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(1);
+  await closeGallery(page);
+  await openCompare(page);
+  await expect(galleryCard(page, 'Coastal')).toHaveAttribute('data-state', 'making');
+  await expect(gallery(page).locator('[data-state="making"]')).toHaveCount(1);
+  await expect(galleryCard(page, 'Modern').locator('input')).toBeEnabled();
+  await asked[0].done();
+  await expect(galleryCard(page, 'Coastal')).toHaveAttribute('data-state', 'done');
+  expect(asked).toHaveLength(1);
+});
+
+test('comparing starts with the room that’s chosen, and with no room says so', async ({ page }) => {
+  await openEditor(page);
+  await page.locator('#compare-styles-btn').evaluate((el) => el.click());
+  await expect(page.locator('body')).toContainText('Draw an enclosed room first');
+  await expect(gallery(page)).toHaveCount(0);
+  await load(page, NAMED_PAIR);
+  await openCompare(page);
+  const usual = await page.locator('#rc-room option:checked').textContent();
+  await closeGallery(page);
+  const other = ['Bedroom', 'Living room'].find((n) => n !== usual);
+  const spot = await page.locator('#canvas text, svg text').filter({ hasText: new RegExp(`^${other}$`) }).first().boundingBox();
+  await page.mouse.click(spot.x + spot.width / 2, spot.y - 30);
+  await openCompare(page);
+  await expect(page.locator('#rc-room option:checked')).toHaveText(other);
+});
+
+test('styles are compared on a phone, one under the other, with nothing off the screen', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR);
+  await openCompare(page);
+  await tickStyles(page, 'Farmhouse', 'Coastal');
+  await shot(page, 'compare-phone-pick');
+  await galleryGo(page).tap();
+  await expect.poll(() => asked.length).toBe(2);
+  for (const a of asked) await a.done();
+  await expect(doneCards(page)).toHaveCount(2);
+  await gallery(page).locator('.rg-body').evaluate((el) => { el.scrollTop = 0; });
+  await shot(page, 'compare-phone');
+  const wide = page.viewportSize().width;
+  for (const box of await gallery(page).locator('button:visible, select:visible').evaluateAll((all) => all.map((el) => { const r = el.getBoundingClientRect(); return [r.left, r.right, r.height]; }))) {
+    expect(box[0]).toBeGreaterThanOrEqual(0);
+    expect(box[1]).toBeLessThanOrEqual(wide);
+  }
+  await galleryCard(page, 'Coastal').locator('.rg-use').tap();
+  await expect(gallery(page)).toHaveCount(0);
+  expect((await state(page)).homeStyle).toBe('coastal');
+  await context.close();
+});
