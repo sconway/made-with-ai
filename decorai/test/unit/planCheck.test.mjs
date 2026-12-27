@@ -1,0 +1,83 @@
+// What the plan check says about plans with one thing wrong, and that it says
+// nothing about ordinary ones.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { checkPlan } from '../../src/planCheck.js';
+import { readPlan } from '../../src/planDrawing.js';
+
+/** A room in feet, `openings` as [side 0-3 from the top clockwise, type, share along it, width, more], furniture as [typeId, middle x, y, w, h, turn]. */
+function plan({ w = 14, h = 12, openings = [[2, 'door', 0.5, 3]], furniture = [], name, more = {} }) {
+  const corners = [[0, 0], [w, 0], [w, h], [0, h]].map(([x, y], i) => ({ id: `c${i}`, x: x * 50, y: y * 50 }));
+  const walls = corners.map((c, i) => ({ id: `w${i}`, startId: c.id, endId: corners[(i + 1) % 4].id, openings: openings.filter(([side]) => side === i).map(([, type, position, width, rest], n) => ({ id: `o${i}${n}`, type, position, width: width * 50, ...rest })) }));
+  return {
+    corners, walls, freeformOpenings: [], unit: 'ft', wallThickness: 20, labels: name ? [{ x: w * 25, y: h * 25, text: name }] : [],
+    furniture: furniture.map(([typeId, x, y, fw, fh, rotation = 0], i) => ({ id: `f${i}`, typeId, x: (x - fw / 2) * 50, y: (y - fh / 2) * 50, width: fw * 50, height: fh * 50, rotation })), ...more,
+  };
+}
+const check = (p) => checkPlan(readPlan(plan(p)));
+const titles = (p) => check(p).map((i) => i.title);
+
+const BEDROOM = { openings: [[0, 'window', 0.5, 4], [2, 'door', 0.2, 2.5, { swingInvert: true }]], furniture: [['queen-bed', 7, 3.5, 5, 6.5], ['nightstand', 3.4, 1.3, 2, 2], ['nightstand', 10.6, 1.3, 2, 2], ['dresser', 3, 10.8, 5, 2, 180]] };
+
+test('ordinary rooms have nothing wrong with them', () => {
+  assert.deepEqual(titles(BEDROOM), []);
+  // A sofa with a coffee table close by, a plant in the corner behind an armchair, a rug under it all
+  assert.deepEqual(titles({ w: 16, h: 14, furniture: [['area-rug', 8, 5, 8, 5], ['sofa', 8, 1.8, 7, 3], ['coffee-table', 8, 5.5, 4, 2], ['armchair', 14.2, 3, 3, 3, 90], ['floor-plant', 15, 1, 1.5, 1.5], ['floor-lamp', 1, 1, 1.3, 1.3]] }), []);
+  // Chairs pushed under a table, one of them in front of the door
+  assert.deepEqual(titles({ furniture: [['dining-table', 7, 5, 6, 3.5], ['dining-chair', 5, 7, 1.5, 1.5], ['dining-chair', 7, 10, 1.5, 1.5]] }), []);
+  // A 5 by 8 ft bathroom
+  assert.deepEqual(titles({ w: 5.4, h: 8.4, openings: [[2, 'door', 0.35, 2.5]], furniture: [['bathtub', 2.7, 1.5, 2.5, 5, 90], ['toilet', 1.5, 4, 1.5, 2.5, 270], ['sink-bath', 1, 6, 2, 1.5, 270]] }), []);
+  // A closet with a wardrobe right behind its door
+  assert.deepEqual(titles({ w: 5, h: 3, openings: [[2, 'door', 0.5, 2.5]], furniture: [['wardrobe', 2.5, 1.2, 4, 2]] }), []);
+});
+
+test('furniture drawn into a wall is found, however it is turned, and not when it only touches', () => {
+  const [issue, ...rest] = check({ furniture: [['bookshelf', 0.2, 6, 4, 1, 90]] });
+  assert.deepEqual([issue.title, issue.pieceId, issue.floorId, rest.length], ['Bookshelf runs into a wall', 'f0', 'floor-1', 0]);
+  assert.ok(Math.abs(issue.x) < 0.3 && Math.abs(issue.y - 6) < 0.3, `at ${issue.x}, ${issue.y}`);
+  assert.deepEqual(titles({ furniture: [['bookshelf', 0.7, 6, 4, 1, 90]] }), []);
+  // An L-shaped sofa in the corner of a room
+  assert.deepEqual(titles({ w: 20, h: 16, furniture: [['sectional', 4.7, 3.7, 9, 7]] }), []);
+});
+
+test('a door is blocked by what is in front of it, on either side, and hits what is in its way', () => {
+  assert.deepEqual(titles({ furniture: [['sofa', 7, 10, 7, 3]] }), ['A door in Living room is blocked']);
+  assert.deepEqual(titles({ furniture: [['sofa', 7, 14, 7, 3]] }), ['A door in Room is blocked']);
+  // Past the way in front of it, but where its leaf comes
+  assert.deepEqual(titles({ openings: [[2, 'door', 0.5, 3]], furniture: [['dresser', 7, 8.4, 5, 2]] }).filter((t) => /all the way/.test(t)).length + titles({ openings: [[2, 'door', 0.5, 3, { swingInvert: true }]], furniture: [['dresser', 7, 8.4, 5, 2]] }).filter((t) => /all the way/.test(t)).length, 1);
+  // Sliding doors don't come out into the room
+  assert.deepEqual(['sliding', 'pocket', 'open'].flatMap((kind) => [true, false].flatMap((swingInvert) => titles({ openings: [[2, 'door', 0.5, 5, { kind, swingInvert }]], furniture: [['dresser', 7, 8.4, 5, 2]] }).filter((t) => /all the way/.test(t)))), []);
+});
+
+test('a way through that is too narrow is found, with about how wide it is, and one that is shut', () => {
+  const wall = (gap) => ({ w: 20, h: 12, openings: [[1, 'door', 0.5, 3], [3, 'door', 0.5, 3]], furniture: [['bookshelf', 10, (11.8 - gap) / 2 + 0.2, 11.8 - gap, 1, 90]] });
+  assert.deepEqual(titles(wall(3)), []);
+  const [narrow, ...others] = check(wall(1.75));
+  assert.equal(others.length, 0);
+  assert.match(narrow.title, /^A narrow way through /);
+  const width = +narrow.detail.match(/about (\d+)'/)[1] + +(narrow.detail.match(/' (\d+)"/)?.[1] || 0) / 12;
+  assert.ok(Math.abs(width - 1.75) < 0.3, narrow.detail);
+  assert.ok(Math.abs(narrow.x - 10) < 1.2 && narrow.y > 9, `at ${narrow.x}, ${narrow.y}`);
+  assert.match(check(wall(0.3))[0].title, /^No clear way through /);
+});
+
+test('a bedroom without a window, and a room without a way in once there are doors', () => {
+  assert.deepEqual(titles({ ...BEDROOM, openings: BEDROOM.openings.slice(1) }), ['Bedroom has no window']);
+  assert.deepEqual(titles({ name: 'Bedroom 2' }), ['Bedroom 2 has no window']);
+  assert.deepEqual(titles({ name: 'Den', openings: [] }), []); // still being drawn
+});
+
+test('what is wrong on each floor is told apart, and an empty plan has nothing wrong', () => {
+  const bad = plan({ furniture: [['bookshelf', 0.2, 6, 4, 1, 90]] });
+  const two = { ...bad, floors: [{ id: 'a', name: '1st floor' }, { id: 'b', name: '2nd floor', plan: bad }] };
+  assert.deepEqual(checkPlan(readPlan(two)).map((i) => i.floorId), ['a', 'b']);
+  assert.deepEqual(checkPlan(readPlan({ corners: [], walls: [], furniture: [], labels: [] })), []);
+});
+
+test('a big, full floor is checked quickly', () => {
+  const furniture = Array.from({ length: 80 }, (_, i) => ['desk', 6 + (i % 10) * 9, 6 + Math.floor(i / 10) * 9, 5, 2.5]);
+  const read = readPlan(plan({ w: 100, h: 80, furniture })), from = performance.now();
+  checkPlan(read);
+  const took = performance.now() - from;
+  assert.ok(took < 1500, `${took} ms`);
+});

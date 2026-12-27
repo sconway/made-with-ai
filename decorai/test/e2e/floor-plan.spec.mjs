@@ -2155,9 +2155,12 @@ test('the bar under a plan narrowed by the 3D view keeps its buttons apart', asy
   await page.locator('#plan-3d-btn').click();
   for (const width of [1440, 1100]) {
     await page.setViewportSize({ width, height: 900 });
-    const boxes = await page.locator('.canvas-status button:visible:not(#floors-btn)').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.right]).sort((a, b) => a[0] - b[0]));
+    const boxes = await page.locator('.canvas-status button:visible:not(#floors-btn, #plan-check-btn)').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.right]).sort((a, b) => a[0] - b[0]));
     boxes.slice(1).forEach(([left], i) => expect(left).toBeGreaterThanOrEqual(boxes[i][1]));
     if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/bar-${width}.png` });
+    // The plan check is over the corner of the plan, clear of the bar
+    const check = await page.locator('#plan-check-btn').boundingBox(), under = await page.locator('.canvas-status').boundingBox();
+    expect(check.y + check.height).toBeLessThan(under.y);
     const plan = await page.locator('.layout-canvas-container').boundingBox();
     expect(boxes.at(-1)[1]).toBeLessThanOrEqual(plan.x + plan.width);
   }
@@ -2183,7 +2186,7 @@ test('on a phone held sideways the 3D view opens beside the plan, with finger-si
     expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
     expect(box.x + box.width).toBeLessThanOrEqual(844);
   }
-  const bar = await page.locator('.canvas-status button:visible:not(#floors-btn)').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.right]).sort((a, b) => a[0] - b[0]));
+  const bar = await page.locator('.canvas-status button:visible:not(#floors-btn, #plan-check-btn)').evaluateAll((els) => els.map((e) => e.getBoundingClientRect()).map((r) => [r.left, r.right]).sort((a, b) => a[0] - b[0]));
   bar.slice(1).forEach(([left], i) => expect(left).toBeGreaterThanOrEqual(bar[i][1]));
   await context.close();
 });
@@ -4550,4 +4553,128 @@ test('signing out closes the comparison', async ({ page }) => {
   // From under the window, as signing out in another tab does
   await page.evaluate(() => document.getElementById('logout-btn').click());
   await expect(comparing(page)).toHaveCount(0);
+});
+
+// ── What's wrong with a plan ───────────────────────────────────────────────
+const checkBtn = (page) => page.locator('#plan-check-btn');
+const problems = (page) => page.locator('.plan-check-list button');
+const problemTitles = (page) => page.locator('.plan-check-list strong').allInnerTexts();
+/** HOME, with the bookshelf standing in the wall between its rooms. */
+const FAULTY = { ...HOME, furniture: HOME.furniture.map((f) => (f.typeId === 'bookshelf' ? { ...f, name: 'Bookshelf', x: 1300 } : f)) };
+
+test('the plan check lists what is wrong, goes to it, and keeps up with changes', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, HOME);
+  const before = JSON.stringify(await state(page));
+  await checkBtn(page).click();
+  await expect(page.locator('.plan-check-said')).toHaveText('No problems found.');
+  await expect(checkBtn(page)).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.locator('.check-marks > g')).toHaveCount(0);
+
+  await load(page, FAULTY);
+  await expect(page.locator('.plan-check-said')).toHaveText('1 thing to look at');
+  expect(await problemTitles(page)).toEqual(['Bookshelf runs into a wall']);
+  await expect(page.locator('.check-marks text')).toHaveText('1');
+  await problems(page).click();
+  const mark = await page.locator('.check-marks circle').boundingBox(), list = await page.locator('#plan-check').boundingBox();
+  expect(mark.x + mark.width).toBeLessThan(list.x);
+  await expect(page.locator('.furniture-item.selected, [data-furniture-id].selected')).toHaveCount(1);
+  await page.locator('#zoom-in-btn').click();
+  expect((await page.locator('.check-marks circle').boundingBox()).width).toBeCloseTo(mark.width, 0); // the same size at any zoom
+  await page.locator('#zoom-fit-btn').click();
+  await page.waitForTimeout(300);
+  await shot(page, 'check');
+
+  // Deleting what was picked out settles it, and undoing brings it back
+  await problems(page).click();
+  await page.keyboard.press('Delete');
+  await expect(page.locator('.plan-check-said')).toHaveText('No problems found.');
+  await undo(page);
+  await expect(problems(page)).toHaveCount(1);
+
+  await page.getByRole('button', { name: 'Close the plan check' }).click();
+  await expect(page.locator('#plan-check, .check-marks')).toHaveCount(0);
+  await expect(checkBtn(page)).toHaveAttribute('aria-expanded', 'false');
+  await load(page, HOME);
+  expect(JSON.stringify(await state(page))).toBe(before); // looking changes nothing
+  expect(seen.errors || []).toEqual([]);
+});
+
+test('the plan check covers every floor, and goes to the one a problem is on', async ({ page }) => {
+  await openEditor(page);
+  const [first, second] = HOUSE.floors;
+  await load(page, { ...HOME, floors: [first, { ...second, plan: FAULTY }] });
+  await checkBtn(page).click();
+  await expect(problems(page)).toHaveCount(1);
+  await expect(page.locator('.plan-check-floor')).toHaveText('2nd floor');
+  await expect(page.locator('.check-marks > g')).toHaveCount(0); // it isn't on this floor
+  await problems(page).click();
+  await expect(page.locator('#floors-current')).toHaveText('2nd floor');
+  await expect(page.locator('.check-marks > g')).toHaveCount(1);
+  await expect(page.locator('[data-furniture-id].selected')).toHaveCount(1);
+});
+
+test('a blocked door is picked out, and the marks stay out of exports', async ({ page }) => {
+  await openEditor(page);
+  await load(page, HOUSE);
+  await checkBtn(page).click();
+  await expect(problems(page)).toHaveCount(2);
+  expect(await problemTitles(page)).toEqual(['A door in Living room is blocked', 'The door between Bedroom and Living room is blocked']);
+  await problems(page).first().click();
+  await expect(page.locator('.door-element.selected')).toHaveCount(1);
+  await page.waitForTimeout(300);
+  await shot(page, 'check-doors');
+  await page.locator('#layout-export-btn').click();
+  const [file] = await Promise.all([page.waitForEvent('download'), page.locator('#export-svg-btn').click()]);
+  const svg = await readFile(await file.path(), 'utf8');
+  expect(svg).toContain('<svg');
+  expect(svg).not.toContain('check-marks');
+});
+
+for (const [width, height] of [[375, 740], [320, 568], [844, 390]]) test(`the plan check fits a phone, ${width} wide`, async ({ browser }) => {
+  const { context, page } = await phone(browser, width, height);
+  await load(page, HOUSE);
+  await page.waitForTimeout(300);
+  await shot(page, `check-phone-${width}-shut`);
+  const button = await checkBtn(page).boundingBox(), floors = await page.locator('#floors-btn').boundingBox();
+  expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
+  expect(button.x).toBeGreaterThanOrEqual(floors.x + floors.width);
+  expect(button.x + button.width).toBeLessThanOrEqual(width);
+  await checkBtn(page).tap();
+  await expect(problems(page)).toHaveCount(2);
+  await problems(page).nth(1).tap();
+  await page.waitForTimeout(300);
+  await shot(page, `check-phone-${width}`);
+  const mark = await page.locator('.check-marks > g').nth(1).boundingBox(), list = await page.locator('#plan-check').boundingBox();
+  expect(mark.y + mark.height <= list.y || mark.x + mark.width <= list.x).toBe(true); // not under the list
+  await page.getByRole('button', { name: 'Close the plan check' }).tap();
+  await expect(page.locator('#plan-check')).toHaveCount(0);
+  await context.close();
+});
+
+test('signing out closes the plan check', async ({ page }) => {
+  await openEditor(page);
+  const { signedOutElsewhere } = await mockSignIn(page);
+  await load(page, FAULTY);
+  await checkBtn(page).click();
+  await expect(problems(page)).toHaveCount(1);
+  await signedOutElsewhere();
+  await expect(page.locator('#plan-check, .check-marks')).toHaveCount(0);
+});
+
+test('the plan check has room in the bar at any width, or stands over the plan', async ({ page }) => {
+  await openEditor(page);
+  await load(page, HOUSE);
+  for (const width of [1440, 1366, 1320, 1280, 1265, 1230, 1180, 1100, 1024, 960, 900, 800, 375, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.waitForTimeout(100);
+    const [button, ...others] = await Promise.all(['#plan-check-btn', '#floors-btn', '#import-floor-plan-btn', '#zoom-out-btn', '#tool-hint-btn'].map((id) => page.locator(id).boundingBox()));
+    for (const other of others) {
+      const apart = other.x >= button.x + button.width || button.x >= other.x + other.width || other.y >= button.y + button.height || button.y >= other.y + other.height;
+      expect(apart, `at ${width}`).toBe(true);
+    }
+    const plan = await page.locator('.layout-canvas-container').boundingBox();
+    expect(button.x + button.width).toBeLessThanOrEqual(plan.x + plan.width);
+    expect(others.at(-1).x + others.at(-1).width, `the hint button at ${width}`).toBeLessThanOrEqual(plan.x + plan.width);
+  }
 });

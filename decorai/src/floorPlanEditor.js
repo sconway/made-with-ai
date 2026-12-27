@@ -394,6 +394,7 @@ const FloorPlanEditor = (() => {
             toggleExportMenu();
         });
         document.getElementById('export-pdf-btn')?.addEventListener('click', () => exportAs('pdf'));
+        document.getElementById('plan-check-btn')?.addEventListener('click', toggleCheck);
         document.getElementById('materials-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); showMaterials(); });
         document.getElementById('export-paper')?.addEventListener('change', (e) => { e.target.dataset.chosen = '1'; });
         document.getElementById('export-png-btn')?.addEventListener('click', () => exportAs('png'));
@@ -9306,6 +9307,7 @@ const FloorPlanEditor = (() => {
         if (group) {
             group.setAttribute('transform', `translate(${panOffset.x}, ${panOffset.y}) scale(${zoom})`);
         }
+        check?.sizeMarks(zoom);
         moveLengthField();
         drawMeasure();
         drawFrame();
@@ -9652,6 +9654,50 @@ const FloorPlanEditor = (() => {
     const materialsIn = (state) => (state.materials && typeof state.materials === 'object' ? JSON.parse(JSON.stringify(state.materials)) : {});
     let materialsTurn = 0, closeMaterials = null;
 
+    // ── What's wrong with the plan (see planCheckPanel.js) ──────────────────
+    let check = null, checkTurn = 0;
+    function closeCheck() { checkTurn++; check?.close(); }
+
+    async function toggleCheck() {
+        if (check) { closeCheck(); return; }
+        const turn = ++checkTurn, button = document.getElementById('plan-check-btn');
+        try {
+            const { openCheck } = await import('./planCheckPanel.js');
+            if (turn !== checkTurn) return;
+            document.getElementById('feng-shui-panel')?.remove(); // it's in the same corner
+            // Whatever changes the plan redraws it, as for the 3D view
+            const watch = new MutationObserver(() => check?.refresh());
+            check = openCheck({
+                container: document.querySelector('.layout-canvas-container'), group: document.getElementById('floor-plan-group'), scale,
+                plan: saveState, floor: () => floorId, go: goToIssue,
+                onClose: () => { watch.disconnect(); check = null; button.setAttribute('aria-expanded', 'false'); },
+            });
+            check.sizeMarks(zoom);
+            for (const layer of [wallsLayer, furnitureLayer, roomsLayer, labelsLayer]) {
+                watch.observe(layer, { childList: true, subtree: true, attributes: true, attributeFilter: ['transform', 'd', 'x1', 'y1', 'x2', 'y2', 'points'] });
+            }
+            button.setAttribute('aria-expanded', 'true');
+        } catch (err) {
+            console.error('The plan check did not open:', err);
+            showToast('The plan check didn’t open. Please try again.', 'error');
+        }
+    }
+
+    /** Show where something's wrong: its floor, the thing itself picked out, in the middle of what the list leaves free. */
+    function goToIssue({ floorId: id, pieceId, doorId, x, y }) {
+        if (id !== floorId) showFloor(id);
+        const piece = pieceId && furniture.find(f => f.id === pieceId);
+        const wall = doorId && walls.find(w => w.openings?.some(o => o.id === doorId));
+        if (piece) selectElement(piece, 'furniture');
+        else if (wall) selectElement({ wall, opening: wall.openings.find(o => o.id === doorId) }, 'opening');
+        else deselectAll();
+        const area = document.getElementById('layout-canvas-wrapper').getBoundingClientRect(), list = check.panel.getBoundingClientRect();
+        const below = list.width > area.width * 0.7; // along the bottom, on a phone
+        panOffset.x = (below ? area.width : list.left - area.left) / 2 - x * scale * zoom;
+        panOffset.y = (below ? list.top - area.top : area.height) / 2 - y * scale * zoom;
+        applyTransform();
+    }
+
     /** Every floor to scale, a page each (see planPdf.js). */
     async function exportPDF() {
         try {
@@ -9901,6 +9947,7 @@ const FloorPlanEditor = (() => {
         
         // Create a temporary canvas to render the SVG
         const svgClone = svg.cloneNode(true);
+        svgClone.querySelector('.check-marks')?.remove();
         const serializer = new XMLSerializer();
         const svgStr = serializer.serializeToString(svgClone);
         const blob = new Blob([svgStr], { type: 'image/svg+xml' });
@@ -10971,6 +11018,7 @@ const FloorPlanEditor = (() => {
     }
     
     function showFengShuiPanel() {
+        closeCheck();
         document.getElementById('feng-shui-panel')?.remove();
         
         const container = document.querySelector('.layout-canvas-container');
@@ -11182,6 +11230,7 @@ const FloorPlanEditor = (() => {
         document.querySelector('.rr-modal [data-action="close"]')?.click();
         materialsTurn++;
         closeMaterials?.();
+        closeCheck();
         const unsaved = hasUnsavedChanges && { state: getState(), name: document.getElementById('layout-name-display')?.textContent.trim() || '', saved: { ...plan } };
         openPlan(EMPTY_PLAN);
         clearTimeout(draftTimer);
