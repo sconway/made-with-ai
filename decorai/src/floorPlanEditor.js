@@ -14,6 +14,7 @@ import { mirroredPiece, turnPlan } from './planTurn.js';
 import { boxOf, gapsFor, lineUp, linesFor } from './lineUp.js';
 import { FURNITURE_SETS, layOut, setPicture, setWords } from './furnitureSets.js';
 import { findPlace } from './placeFurniture.js';
+import { ROOM_KINDS, furnishRoom, guessKind } from './furnishRoom.js';
 import { findTilt, offLevel } from './straighten.js';
 import { canFlatten, flattenPixels, roomAround, trueRatio } from './flatten.js';
 import { findCorners } from './findCorners.js';
@@ -6281,6 +6282,63 @@ const FloorPlanEditor = (() => {
         return rooms.find(r => r.key === chosenRoom) || (last && at({ x: last.x + last.width / 2, y: last.y + last.height / 2 })) || (rooms.length === 1 ? rooms[0] : at(view));
     }
 
+    /** The floor on screen, as findPlace has it. */
+    const floorToFurnish = () => ({ walls, furniture, freeformOpenings, thickness: wallThickness, in3D: planIn3D(onScreen(), { perFoot: scale, unit, thickness: wallThickness }) });
+
+    /** What "Furnish this room" last put in each room, by its key: { kind, go, pieces, was, before }. `was` is the pieces as text, to tell if they've been changed, and `before` the plan until then. */
+    const furnished = new Map();
+    /** That, if it's all still there just as it was put. */
+    function lastFurnished(key) {
+        const last = furnished.get(key), here = last && last.pieces.map(p => furniture.find(f => f.id === p.id));
+        return last && here.every(Boolean) && JSON.stringify(here) === last.was ? { ...last, pieces: here } : null;
+    }
+
+    function showFurnish() {
+        const picker = document.getElementById('furnish-kind'), last = lastFurnished(chosenRoom);
+        const room = planIn3D(onScreen(), { perFoot: scale, unit, thickness: wallThickness }).rooms.find(r => r.key === chosenRoom);
+        if (!room) return;
+        if (picker.dataset.room !== chosenRoom) {
+            picker.dataset.room = chosenRoom;
+            picker.value = last?.kind || guessKind(room.name, findEnclosedRoomFaces().find(r => r.key === chosenRoom).areaPx / scale / scale);
+            document.getElementById('furnish-said').textContent = '';
+        }
+        document.getElementById('furnish-btn').textContent = last ? 'Try another layout' : 'Furnish this room';
+    }
+
+    /** Fill the chosen room with what its kind usually has, or do it another way. However many ways are tried, it's one step to undo. */
+    function furnishChosenRoom(key = chosenRoom) {
+        if (window.__decoraitHasSubscription !== true) {
+            if (typeof window.__decoraitShowSubscribeModal === 'function') window.__decoraitShowSubscribeModal();
+            return;
+        }
+        const kind = document.getElementById('furnish-kind').value, last = lastFurnished(key), floor = floorToFurnish(), room = floor.in3D.rooms.find(r => r.key === key);
+        if (!room) return;
+        const others = furniture.filter(f => !last?.pieces.includes(f)), same = last?.kind === kind;
+        const made = furnishRoom(kind, room, { ...floor, furniture: others }, furnitureLibrary, same ? last.go : 0, same ? last.pieces : []);
+        const say = (text) => {
+            document.getElementById('furnish-said').textContent = text;
+            // On a phone the panel is over the plan: put it away, with the next step in the message
+            if (isPhoneLayout()) {
+                setFurnitureSheetOpen(false);
+                showToast(text, 'info', made ? { actionLabel: 'Try another', onAction: () => furnishChosenRoom(key) } : {});
+            }
+        };
+        if (!made) {
+            say(last ? 'There’s no other layout that fits.' : 'There’s no clear space for more here, or it has it all already.');
+            return;
+        }
+        // Another go takes the place of the last one, if nothing's been done since
+        if (last && undoStack.at(-1) === last.before) { redoStack = []; markChanged(); } else addToHistory();
+        const at = Date.now(), pieces = made.pieces.map((p, i) => ({ id: `furniture-${at}-${i}`, ...p }));
+        furniture = [...others, ...pieces];
+        furnished.set(key, { kind, go: made.go, pieces, was: JSON.stringify(pieces), before: undoStack.at(-1) });
+        last?.pieces.forEach(p => furnitureLayer.querySelector(`[data-furniture-id="${p.id}"]`)?.remove());
+        pieces.forEach(renderFurniture);
+        bringIntoView(pieces);
+        if (chosenRoom === key) showFurnish();
+        say(`Added ${pieces.length} pieces. Move or delete any of them, or undo to clear them all.`);
+    }
+
     /** Add a piece or a set from the list: where it fits in the room being furnished, or else at `x`, `y`, the middle of the view. */
     function addFurniture(typeId, x, y) {
         const template = templateOf(typeId);
@@ -6288,8 +6346,8 @@ const FloorPlanEditor = (() => {
         const room = roomToFurnish({ x, y });
         const made = newFurniture(template, 'furniture-' + Date.now(), { x, y });
         if (room) {
-            const in3D = planIn3D(onScreen(), { perFoot: scale, unit, thickness: wallThickness });
-            const place = findPlace(layOut(template, furnitureLibrary), in3D.rooms.find(r => r.key === room.key), { walls, furniture, freeformOpenings, thickness: wallThickness, in3D });
+            const floor = floorToFurnish();
+            const place = findPlace(layOut(template, furnitureLibrary), floor.in3D.rooms.find(r => r.key === room.key), floor);
             if (place) {
                 made.items.forEach((item, i) => Object.assign(item, place[i]));
             } else {
@@ -9332,6 +9390,8 @@ const FloorPlanEditor = (() => {
         const own = document.getElementById('finish-wall-custom');
         own.addEventListener('input', () => { changeFinish({ wall: own.value }, { record: !picking }); picking = true; });
         own.addEventListener('change', () => { if (!picking) changeFinish({ wall: own.value }); picking = false; });
+        document.getElementById('furnish-kind').replaceChildren(...ROOM_KINDS.map(k => new Option(k.name, k.id)));
+        document.getElementById('furnish-btn').addEventListener('click', () => furnishChosenRoom());
         document.getElementById('finish-everywhere').addEventListener('click', () => {
             const finish = roomFinishes[chosenRoom];
             addToHistory();
@@ -9383,6 +9443,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('finish-floor-picked').textContent = floorOf(finish)?.name || 'Not picked';
         document.getElementById('finish-wall-picked').textContent = wall?.name || 'Not picked';
         document.getElementById('finish-everywhere').disabled = !finish;
+        showFurnish();
         if (wall) document.getElementById('finish-wall-custom').value = wall.color;
         for (const [list, id] of [['finish-floors', floorOf(finish)?.id], ['finish-walls', wall?.custom ? 'custom' : finish?.wall]]) {
             document.querySelectorAll(`#${list} button`).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.finish === (id || ''))));

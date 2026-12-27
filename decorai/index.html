@@ -1223,6 +1223,11 @@
                 <!-- A room's floor and walls (shown when a room is clicked) -->
                 <div class="properties-panel room-panel hidden" id="room-panel" role="group" aria-labelledby="room-panel-name">
                     <h4 id="room-panel-name">Room</h4>
+                    <div class="furnish-row">
+                        <select id="furnish-kind" aria-label="What the room is for"></select>
+                        <button type="button" class="secondary-btn" id="furnish-btn">Furnish this room</button>
+                    </div>
+                    <p class="furnish-said" id="furnish-said" role="status"></p>
                     <div class="finish-head"><span id="finish-floor-label">Floor</span><span class="finish-picked" id="finish-floor-picked"></span></div>
                     <div class="finish-swatches" id="finish-floors" role="group" aria-labelledby="finish-floor-label"></div>
                     <div class="finish-head"><span id="finish-wall-label">Walls</span><span class="finish-picked" id="finish-wall-picked"></span></div>

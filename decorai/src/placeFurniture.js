@@ -1,6 +1,6 @@
 // Where a new piece of furniture, or a set, goes in a room: its back to a wall if
 // that's how it's used, clear of doors and of what's already there. All in feet.
-import { interiorPoint, isOutOfTheWay, isRug, pointInPolygon } from './planGeometry.js';
+import { furnitureFootprint, interiorPoint, isOutOfTheWay, isRug, pointInPolygon } from './planGeometry.js';
 import { FOOT, areaOf, common, cornersOf, depth, doorsOf, piecesOf, shapeAt, solids, sweeps, tightSpots } from './planShapes.js';
 
 /** Used from all round, or from no side in particular: these go in the middle of a room. */
@@ -10,7 +10,7 @@ const FITTED = new Set(['fridge', 'stove', 'sink-kitchen', 'dishwasher', 'counte
 /** Tall enough to cover a window. */
 const TALL = new Set(['bookshelf', 'wardrobe', 'fridge', 'pantry', 'wall-oven', 'china-cabinet', 'bunk-bed', 'shower', 'walk-in-shower', 'fireplace', 'floor-mirror', 'tv-stand']);
 /** What goes right before what, with how far off and whether they face each other. */
-const BEFORE = { 'coffee-table': [SOFAS, 1.5, 0], 'office-chair': [DESKS, 0.1, 180] };
+const BEFORE = { 'area-rug': [SOFAS, 0, 0], 'coffee-table': [SOFAS, 1.5, 0], 'office-chair': [DESKS, 0.1, 180] };
 /** What goes right beside what along a wall, with the space between. */
 const besideWhat = (id) => (id === 'nightstand' ? [BEDS, 0.25] : FITTED.has(id) ? [FITTED, 0] : null);
 /** How far in front of a door is kept clear, and how much two things may touch. */
@@ -52,10 +52,12 @@ function sidesOf(room, floor) {
  * @param {object} layout from layOut (furnitureSets.js)
  * @param {{ points: Array<{ x: number, y: number }> }} room one of `floor.in3D.rooms`
  * @param {object} floor its walls, furniture, freeformOpenings and thickness as saved, with `in3D` as planIn3D has it
+ * @param {{ away?: number[], strict?: boolean, afloat?: boolean }} [options] `away` are ways to face that are better not used again;
+ *   `strict` takes no place that leaves a way through too narrow, or that's away from the walls for what goes to one, unless it's fine `afloat`
  * @returns {Array<{ x: number, y: number, rotation: number }> | null} where each piece's top left corner goes, in
  *   the plan's own units, or null if there's no clear place for it
  */
-export function findPlace(layout, room, floor) {
+export function findPlace(layout, room, floor, { away = [], strict = false, afloat = false } = {}) {
     const first = layout.pieces.map((p) => p.template.id).find((id) => !isRug(id) && !isOutOfTheWay(id)) || layout.pieces[0].template.id;
     const flat = layout.pieces.every((p) => isRug(p.template.id) || isOutOfTheWay(p.template.id));
     const pieces = piecesOf(floor), walls = solids({ walls: floor.in3D.walls, furniture: [] }), doors = doorsOf(floor, ['door', 'garage']);
@@ -76,6 +78,11 @@ export function findPlace(layout, room, floor) {
         const own = piecesOf({ furniture: set }).flatMap((p) => p.boxes);
         return own.every((b) => !pieces.some((p) => p.boxes.some((q) => depth(b, q) > TOUCH)) && !keptClear.some((zone) => areaOf(common(cornersOf(b), zone)) > 0.02));
     };
+    /** Whether there's room to pull the chairs out all round. */
+    const roomRound = ({ at, turn }) => {
+        const a = turn * Math.PI / 180;
+        return cornersOf({ ...at, cos: Math.cos(a), sin: Math.sin(a), w: width / 2 + 1.5, h: height / 2 + 1.5 }).every((p) => pointInPolygon(p.x, p.y, room.points));
+    };
     /** How much of the floor before a piece is taken, or not in the room at all. */
     const shut = (at, n, u) => {
         let taken = 0;
@@ -93,8 +100,10 @@ export function findPlace(layout, room, floor) {
 
     const before = single && BEFORE[first];
     if (before) for (const p of inRoom.filter((q) => before[0].has(q.typeId))) {
-        const far = p.h / 2 + before[1] + height / 2;
-        add({ x: p.x + p.front.x * far, y: p.y + p.front.y * far }, p.turn + before[2], 100);
+        // An L-shaped one has its front in the crook
+        const shape = furnitureFootprint(p.typeId, p.w, p.h), arm = shape.length > 1 ? shape[0].height : 0;
+        const aside = arm / 2, far = (arm ? arm - p.h / 2 : p.h / 2) + before[1] + height / 2;
+        add({ x: p.x + p.front.x * far + p.front.y * aside, y: p.y + p.front.y * far - p.front.x * aside }, p.turn + before[2], 100);
     }
 
     const sides = sidesOf(room, floor);
@@ -124,7 +133,9 @@ export function findPlace(layout, room, floor) {
                     const dx = at.x - p.x, dy = at.y - p.y, ahead = dx * p.front.x + dy * p.front.y, aside = Math.abs(dx * p.front.y - dy * p.front.x);
                     if (ahead > 3 && n.x * p.front.x + n.y * p.front.y < -0.99) score += Math.max(0, 5 - aside);
                 }
-                add(at, turnOf(n.x, n.y), score);
+                const turn = turnOf(n.x, n.y);
+                if (away.some((t) => Math.abs((t - turn) % 360) < 1 || Math.abs((t - turn) % 360) > 359)) score -= 8;
+                add(at, turn, score);
             }
         }
     }
@@ -133,9 +144,9 @@ export function findPlace(layout, room, floor) {
         for (const spot of spots.sort((a, b) => b.score - a.score)) {
             if (good.some((g) => Math.hypot(g.at.x - spot.at.x, g.at.y - spot.at.y) < 1)) continue;
             const set = placed(layout, spot.at, spot.turn);
-            if (!fits(set)) continue;
+            if (!fits(set) || (strict && MIDDLE.has(first) && !single && !roomRound(spot))) continue;
             good.push({ ...spot, set });
-            if (good.length === 6) break;
+            if (good.length === (strict ? 3 : 6)) break;
         }
         if (!good.length) return null;
         // The first that leaves the ways through as they are, or else the one that spoils the fewest
@@ -147,11 +158,13 @@ export function findPlace(layout, room, floor) {
             if (!pick || spoiled < pick.spoiled) pick = { ...g, spoiled };
             if (spoiled <= 0) break;
         }
+        if (strict && pick.spoiled > 0) return null;
         return pick.set.map(({ x, y, rotation }) => ({ x, y, rotation }));
     };
 
     const found = spots.length && best();
     if (found) return found;
+    if (strict && !afloat && !flat && !MIDDLE.has(first)) return null; // not in the middle of the floor
     // In the middle of the room, or as near it as it'll go, the long way along the long way
     spots.length = 0;
     const main = sides.reduce((most, s) => (s.long > most.long ? s : most), sides[0]), xs = room.points.map((p) => p.x), ys = room.points.map((p) => p.y);

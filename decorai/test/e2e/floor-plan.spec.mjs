@@ -5267,3 +5267,103 @@ test('on a phone, a tapped set goes in the room, not across its wall', async ({ 
   await shot(page, 'place-phone');
   await context.close();
 });
+
+// ── Furnish this room ──────────────────────────────────────────────────────
+const furnishBtn = (page) => page.locator('#furnish-btn'), furnishKind = (page) => page.locator('#furnish-kind');
+const layoutNow = async (page) => (await state(page)).furniture.map((f) => [f.typeId, Math.round(f.x), Math.round(f.y)].join());
+
+test('a room is furnished in a click, another layout takes its place, and one undo clears it', async ({ page }) => {
+  await openEditor(page);
+  await load(page, { ...PAIR, furniture: [{ id: 'mine', typeId: 'floor-plant', name: 'Floor Plant', x: 520, y: 1110, width: 75, height: 75, rotation: 0 }] });
+  const before = await state(page);
+  await page.mouse.click(...await at(page, 850 / 50, 850 / 50));
+  await expect(furnishBtn(page)).toHaveText('Furnish this room');
+  await furnishKind(page).selectOption('bedroom');
+  await furnishBtn(page).click();
+  await expect(page.locator('#furnish-said')).toContainText(/^Added \d+ pieces/);
+  const first = await state(page), layouts = [await layoutNow(page)];
+  expect(first.furniture[0]).toEqual(before.furniture[0]); // what was there stays
+  expect(first.furniture.filter((f) => f.typeId === 'floor-plant')).toHaveLength(1); // and isn't doubled
+  expect(first.furniture.some((f) => /-bed$/.test(f.typeId))).toBe(true);
+  for (const f of first.furniture) { expect(f.x + f.width / 2).toBeGreaterThan(500); expect(f.x + f.width / 2).toBeLessThan(1200); }
+  await expect(page.locator('#furniture-layer > [data-furniture-id]')).toHaveCount(first.furniture.length);
+  await shot(page, 'furnish-1');
+  for (let i = 0; i < 2; i++) {
+    await expect(furnishBtn(page)).toHaveText('Try another layout');
+    await furnishBtn(page).click();
+    await expect.poll(async () => JSON.stringify(await layoutNow(page))).not.toBe(JSON.stringify(layouts.at(-1)));
+    layouts.push(await layoutNow(page));
+    await expect(page.locator('#furniture-layer > [data-furniture-id]')).toHaveCount(layouts.at(-1).length);
+    expect((await state(page)).furniture.filter((f) => /-bed$/.test(f.typeId) && f.typeId !== 'twin-bed').length).toBeLessThan(2); // not one on top of the other
+  }
+  await shot(page, 'furnish-3');
+  await page.locator('#plan-check-btn').click();
+  await expect(problems(page).filter({ hasText: /overlaps|blocked|open all the way|into a wall|way through/ })).toHaveCount(0);
+  await page.locator('#plan-check-btn').click();
+  await undo(page);
+  expect(await state(page)).toEqual(before);
+});
+
+test('once a piece has been moved, furnishing again leaves the room as it is', async ({ page }) => {
+  await openEditor(page);
+  await load(page, PAIR);
+  // Wherever its floor is bare
+  const pick = async () => {
+    const pieces = (await state(page)).furniture, spots = [560, 700, 850, 1000, 1140].flatMap((x) => [560, 700, 850, 1000, 1140].map((y) => [x, y]));
+    const [x, y] = spots.find(([a, b]) => Math.hypot(a - 850, b - 850) > 60 && !pieces.some((f) => Math.hypot(a - f.x - f.width / 2, b - f.y - f.height / 2) < Math.max(f.width, f.height) / 2 + 40));
+    await page.mouse.click(...await at(page, x / 50, y / 50));
+    await expect(page.locator('#room-panel')).toBeVisible();
+  };
+  await pick();
+  await furnishKind(page).selectOption('office');
+  await furnishBtn(page).click();
+  await expect(furnishBtn(page)).toHaveText('Try another layout');
+  const chair = (await state(page)).furniture.find((f) => f.typeId === 'office-chair');
+  await hold(page, chair.id, 40, 30);
+  await page.mouse.up();
+  await page.keyboard.press('Escape');
+  const moved = (await state(page)).furniture;
+  // A bare corner of the same room
+  await pick();
+  await expect(furnishBtn(page)).toHaveText('Furnish this room');
+  await furnishKind(page).selectOption('office');
+  await furnishBtn(page).click();
+  await expect(page.locator('#furnish-said')).not.toBeEmpty();
+  expect((await state(page)).furniture.slice(0, moved.length)).toEqual(moved);
+  expect((await state(page)).furniture.filter((f) => f.typeId === 'desk')).toHaveLength(1);
+});
+
+test('the kind of room is guessed from its name, and a room with no space says so', async ({ page }) => {
+  await openEditor(page);
+  await load(page, { ...PAIR, labels: [{ id: 'l1', text: 'Guest bath', x: 850, y: 1000 }] });
+  await page.mouse.click(...await at(page, 850 / 50, 750 / 50));
+  await expect(furnishKind(page)).toHaveValue('bathroom');
+  await page.mouse.click(...await at(page, 1600 / 50, 750 / 50));
+  await expect(furnishKind(page)).toHaveValue('living');
+  await load(page, { ...LOUNGE, corners: [[500, 500], [650, 500], [650, 650], [500, 650]].map(([x, y], i) => ({ id: `c${i}`, x, y, wallIds: [] })), furniture: [] });
+  await page.mouse.click(...await at(page, 575 / 50, 555 / 50));
+  await furnishKind(page).selectOption('dining');
+  await furnishBtn(page).click();
+  await expect(page.locator('#furnish-said')).toContainText('no clear space');
+  expect((await state(page)).furniture).toHaveLength(0);
+});
+
+test('on a phone, furnishing puts the panel away and the next layout is a tap away', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  await load(page, PAIR);
+  await page.touchscreen.tap(...await at(page, 1600 / 50, 850 / 50));
+  await page.locator('#furniture-sheet-toggle').tap();
+  await expect(furnishBtn(page)).toBeVisible();
+  await furnishBtn(page).scrollIntoViewIfNeeded();
+  await page.waitForTimeout(400);
+  await shot(page, 'furnish-phone-panel');
+  await furnishKind(page).selectOption('living');
+  await furnishBtn(page).tap();
+  await expect(page.locator('#furniture-sheet-toggle')).toHaveAttribute('aria-expanded', 'false');
+  const first = JSON.stringify(await layoutNow(page));
+  await page.waitForTimeout(400);
+  await shot(page, 'furnish-phone');
+  await page.locator('.toast').getByRole('button', { name: 'Try another' }).tap();
+  await expect.poll(async () => JSON.stringify(await layoutNow(page))).not.toBe(first);
+  await context.close();
+});
