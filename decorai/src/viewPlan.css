@@ -34,17 +34,8 @@ main > .v-button { align-self: center; margin-top: 16px; }
 .v-hint { position: absolute; z-index: 2; top: 64px; left: 50%; width: max-content; max-width: calc(100% - 24px); margin: 0; padding: 4px 10px; transform: translateX(-50%); border-radius: 6px; text-align: center; font-size: 13px; color: #fff; background: rgba(32, 30, 26, 0.72); pointer-events: none; }
 .v-foot { padding: 8px 20px; border-top: 1px solid var(--line); font-size: 13px; color: var(--soft); text-align: center; }
 
-.p-room { fill: #f4f3fb; cursor: pointer; }
+.p-room { cursor: pointer; }
 .p-room:hover { fill: #e9e7fa; }
-.p-wall { fill: none; stroke: #4a4438; stroke-linejoin: round; stroke-linecap: square; }
-.p-gap { fill: #fff; stroke: #4a4438; stroke-width: 1.5; }
-.p-window { fill: #cfe0f5; stroke: #4a4438; stroke-width: 1.5; }
-.p-door { fill: none; stroke: #9a5b3c; stroke-width: 2; }
-.p-arc { fill: none; stroke: #9a5b3c; stroke-width: 1; stroke-dasharray: 4 2; }
-.p-piece { fill: #fff; stroke: #8a8377; stroke-width: 1.5; }
-.p-name { font-weight: 600; fill: var(--ink); }
-.p-text { fill: var(--soft); }
-.p-drawing text { text-anchor: middle; paint-order: stroke; stroke: #fff; stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
 .p-you { pointer-events: none; }
 .p-you path { fill: var(--brand); opacity: 0.22; }
 .p-you circle { fill: var(--brand); stroke: #fff; stroke-width: 3; }

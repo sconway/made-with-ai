@@ -4422,3 +4422,132 @@ test('on a phone, prices can be typed and the total stays in sight', async ({ br
   expect(seen.errors).toEqual([]);
   await context.close();
 });
+
+// ── Options and comparing ───────────────────────────────────────────────────
+const inLayouts = async (page, name) => { await page.locator('#my-layouts-toggle').click(); await page.locator('#my-layouts-panel').getByRole('button', { name }).click(); };
+const comparing = (page) => page.locator('#compare-modal');
+const row = (page, name) => comparing(page).locator('.plan-compare-table tbody tr').filter({ has: page.getByRole('rowheader', { name, exact: true }) }).locator('td').allInnerTexts();
+/** HOUSE with the wall between its two rooms 3 ft further left on the main floor. */
+const MOVED = { ...HOUSE, corners: HOUSE.corners.map((c) => (c.x === 1400 ? { ...c, x: 1250 } : c)) };
+
+test('a plan is copied as an option, changed, and compared with the one it came from', async ({ page }) => {
+  const layouts = { one: { name: 'Home', state: HOUSE } }, seen = await openEditor(page, { layouts });
+  await load(page, HOUSE, { id: 'one', name: 'Home' });
+  await page.evaluate(() => { document.getElementById('layout-name-display').textContent = 'Home'; });
+  await inLayouts(page, /^Copy the plan/);
+  await expect(page.locator('.toast')).toContainText('You’re now in “Home – Option B”. “Home” stays as it was.');
+  await expect(page.locator('#layout-name-display')).toHaveText('Home – Option B');
+  await expect(page.locator('#my-layouts-panel')).toBeHidden();
+  expect(seen.saves.map((s) => [s.method, s.name])).toEqual([['POST', 'Home – Option B']]);
+  // What's drawn now goes to the copy
+  await room(page, 10, 28, 20, 38);
+  await page.locator('#layout-save-btn').click();
+  await expect.poll(() => seen.saves.length).toBe(2);
+  expect(seen.saves[1]).toMatchObject({ method: 'PUT', id: 'new', name: 'Home – Option B' });
+  expect(layouts.one.state).toEqual(HOUSE);
+
+  await inLayouts(page, /^Compare/);
+  await expect(comparing(page).getByLabel('Plan A').locator('option:checked')).toHaveText('Home');
+  await expect(comparing(page).locator('select').nth(1).locator('option:checked')).toHaveText('Home – Option B (open now)');
+  await expect.poll(() => row(page, 'Rooms')).toEqual(['4', '5', '+1']);
+  expect(await row(page, 'Floor area')).toEqual(['840 sq ft', '940 sq ft', '+100 sq ft']);
+  expect((await row(page, 'Room')).slice(0, 3)).toEqual(['–', expect.stringMatching(/^100 sq ft/), 'New']);
+  expect(seen.errors).toEqual([]);
+});
+
+test('two plans side by side: same scale, each floor, room differences and costs, and either can be opened', async ({ page }) => {
+  const priced = { ...MOVED, materials: { waste: 0.1, coats: 2, prices: { 'floor:': { price: 5, unit: 'ft' } } } };
+  const seen = await openEditor(page, { layouts: { one: { name: 'Home', state: HOUSE }, two: { name: 'Home – Option B', state: priced }, three: { name: 'Cabin', state: HOME } } });
+  await load(page, HOUSE, { id: 'one', name: 'Home' });
+  await page.evaluate(() => { document.getElementById('layout-name-display').textContent = 'Home'; });
+  const before = JSON.stringify(await state(page));
+  await inLayouts(page, /^Compare/);
+  await expect.poll(() => row(page, 'Living room')).toEqual([expect.stringMatching(/^252 sq ft/), expect.stringMatching(/^210 sq ft/), '−42 sq ft']);
+  expect((await row(page, 'Bedroom')).map((v) => v.split('\n')[0])).toEqual(['168 sq ft', '210 sq ft', '+42 sq ft', '252 sq ft', '252 sq ft', 'Same']); // one on each floor
+  expect((await row(page, 'Floor area')).at(-1)).toBe('Same');
+  expect(await row(page, 'Materials, all rooms')).toEqual([expect.stringContaining('$4,530.00'), expect.stringContaining('$4,530.00'), 'Same']);
+  const scale = () => comparing(page).locator('.p-drawing').evaluateAll((all) => all.map((svg) => svg.getAttribute('viewBox').split(' ').slice(2).join(' ')));
+  expect(new Set(await scale()).size).toBe(1);
+  const pick = await comparing(page).getByLabel('Plan B').boundingBox(), sheet = await comparing(page).locator('.p-drawing').nth(1).boundingBox();
+  expect(pick.y + pick.height).toBeLessThanOrEqual(sheet.y); // each plan's name is over it
+  expect(pick.x).toBeGreaterThan(sheet.x - 2);
+  await page.waitForTimeout(400);
+  await shot(page, 'compare');
+  await comparing(page).getByRole('button', { name: '2nd floor' }).click();
+  await expect(comparing(page).locator('.p-drawing image[href="/furniture/queen-bed.svg"]')).toHaveCount(2);
+
+  // Another plan, with no 2nd floor
+  await comparing(page).getByLabel('Plan B').selectOption('three');
+  await expect(comparing(page)).toContainText('This plan doesn’t have this floor.');
+  expect((await row(page, 'Floor area')).at(-1)).toBe('−420 sq ft');
+  // Picking the other side's plan swaps them
+  await comparing(page).getByLabel('Plan B').selectOption('one');
+  await expect(comparing(page).getByLabel('Plan A')).toHaveValue('three');
+  await expect.poll(async () => (await row(page, 'Floor area')).at(-1)).toBe('+420 sq ft');
+  expect(JSON.stringify(await state(page))).toBe(before);
+  await comparing(page).getByRole('button', { name: 'Open Cabin in the editor' }).click();
+  await expect(page.locator('#layout-name-display')).toHaveText('Cabin');
+  await expect(comparing(page)).toHaveCount(0);
+  expect(seen.errors).toEqual([]);
+});
+
+test('comparing says when there is only one plan, and when one doesn’t open', async ({ page }) => {
+  const layouts = { one: { name: 'Home', state: HOME } };
+  await openEditor(page, { layouts });
+  await load(page, HOME, { id: 'one', name: 'Home' });
+  await inLayouts(page, /^Compare/);
+  await expect(page.locator('.toast')).toContainText('Comparing takes two plans');
+  await expect(comparing(page)).toHaveCount(0);
+  await page.locator('#my-layouts-close').click();
+  layouts.two = { name: 'Cabin', state: HOME };
+  let down = true;
+  await page.route('**/api/layouts/two', (route) => (down ? route.abort() : route.fallback()));
+  await inLayouts(page, /^Compare/);
+  await expect(comparing(page)).toContainText('The plans didn’t open');
+  down = false;
+  await comparing(page).getByRole('button', { name: 'Try again' }).click();
+  await expect(comparing(page).locator('.p-drawing')).toHaveCount(2);
+  await expect(comparing(page).getByRole('button', { name: 'Try again' })).toBeHidden();
+});
+
+test('copying a plan keeps what wasn’t saved: in the plan and in the copy', async ({ page }) => {
+  const seen = await openEditor(page);
+  await inLayouts(page, /^Copy the plan/);
+  await expect(page.locator('.toast')).toContainText('Draw something first');
+  await page.locator('#my-layouts-close').click();
+  await room(page, 5, 5, 20, 20);
+  await inLayouts(page, /^Copy the plan/);
+  await expect(page.locator('#layout-name-display')).toHaveText(/– Option B$/);
+  expect(seen.saves.map((s) => [s.method, s.state.walls.length])).toEqual([['POST', 4], ['POST', 4]]);
+});
+
+test('on a phone, two plans compare one above the other', async ({ browser }) => {
+  const { context, page, seen } = await phone(browser);
+  await load(page, HOUSE);
+  await room(page, 10, 28, 20, 38);
+  await page.evaluate(async () => { const editor = (await import('/src/floorPlanEditor.js')).default; window.kept = editor.getState(); });
+  await page.route('**/api/layouts/two', (route) => route.fulfill({ json: { id: 'two', name: 'A long name for another option of the same house', state: MOVED } }));
+  await page.route('**/api/layouts?*', (route) => route.fulfill({ json: { layouts: [{ id: 'two', name: 'A long name for another option of the same house', updated_at: '2026-01-01T00:00:00Z' }] } }));
+  await page.locator('#my-layouts-toggle').tap();
+  await page.locator('#plan-compare-btn').tap();
+  await expect(comparing(page).locator('.p-drawing')).toHaveCount(2);
+  const body = comparing(page).locator('.modal-body');
+  expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.waitForTimeout(400);
+  await shot(page, 'compare-phone');
+  await body.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await shot(page, 'compare-phone-rooms');
+  expect(seen.errors).toEqual([]);
+  await context.close();
+});
+
+test('signing out closes the comparison', async ({ page }) => {
+  await openEditor(page, { layouts: { one: { name: 'Home', state: HOME }, two: { name: 'Cabin', state: HOME } } });
+  await mockSignIn(page);
+  await load(page, HOME, { id: 'one', name: 'Home' });
+  await inLayouts(page, /^Compare/);
+  await expect(comparing(page).locator('.p-drawing')).toHaveCount(2);
+  // From under the window, as signing out in another tab does
+  await page.evaluate(() => document.getElementById('logout-btn').click());
+  await expect(comparing(page)).toHaveCount(0);
+});

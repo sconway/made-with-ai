@@ -3,6 +3,8 @@
 // planMaterialsDialog.js.
 import { fromFeet, interiorPoint, openingHeights, pointInPolygon, signedArea } from './planGeometry.js';
 import { floorOf, paintOf } from './room3d/finishes.js';
+import { stairwells } from './room3d/scene.js';
+import { namedRooms } from './room3d/walk.js';
 
 const M2 = fromFeet(1, 'm') ** 2;
 /** How far one gallon or liter goes in one coat, as sold: a usual figure for smooth, primed walls. */
@@ -77,6 +79,15 @@ export function roomAmounts(plan, { down = [], up = [] } = {}) {
         }
     }
     return rooms.map(({ key, finish, ...room }) => ({ key, finish, ...Object.fromEntries(['floor', 'walls', 'ceiling', 'baseboard', 'trim'].map((k) => [k, Math.max(0, room[k])])) }));
+}
+
+/** Every floor's rooms with their amounts and names. `floors`: [{ name, plan }], lowest first, each plan from planIn3D. */
+export function allRooms(floors) {
+    return floors.flatMap(({ name, plan }, i) => {
+        const names = new Map(namedRooms(plan).map((r) => [r.key, r.name]));
+        return roomAmounts(plan, { down: i ? stairwells(floors[i - 1].plan) : [], up: i < floors.length - 1 ? stairwells(plan) : [] })
+            .map((r) => ({ ...r, name: names.get(r.key), floorName: name, level: i }));
+    });
 }
 
 /** Which line of the list a room's part goes on: floors and walls by their finish. */

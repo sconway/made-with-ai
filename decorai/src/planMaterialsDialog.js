@@ -1,9 +1,7 @@
 // The materials list: what to buy to redo the rooms ticked, on every floor.
 import feather from 'feather-icons';
-import { COATS, COVERAGE, WASTES, costed, materialsCsv, parsePrice, priceOf, readMaterials, roomAmounts, roomCosts, roomNumbers, shoppingList } from './planMaterials.js';
+import { COATS, COVERAGE, WASTES, allRooms, costed, materialsCsv, parsePrice, priceOf, readMaterials, roomCosts, roomNumbers, shoppingList } from './planMaterials.js';
 import { finishLabel } from './room3d/finishes.js';
-import { stairwells } from './room3d/scene.js';
-import { namedRooms } from './room3d/walk.js';
 
 const el = (tag, props = {}, ...children) => {
     const node = Object.assign(document.createElement(tag), props);
@@ -18,11 +16,7 @@ const el = (tag, props = {}, ...children) => {
  */
 export function openMaterials(floors, { unit, saved, keep, save }) {
     document.getElementById('materials-modal')?.remove();
-    const rooms = floors.flatMap(({ name, plan }, i) => {
-        const names = new Map(namedRooms(plan).map((r) => [r.key, r.name]));
-        return roomAmounts(plan, { down: i ? stairwells(floors[i - 1].plan) : [], up: i < floors.length - 1 ? stairwells(plan) : [] })
-            .map((r) => ({ ...r, name: names.get(r.key), floorName: name, level: i, wanted: true }));
-    });
+    const rooms = allRooms(floors).map((r) => ({ ...r, wanted: true }));
     const sq = unit === 'm' ? 'sq m' : 'sq ft', ft = unit === 'm' ? 'm' : 'ft', before = document.activeElement;
     const mine = readMaterials(saved);
     const pick = (label, change, options) => {

@@ -15385,3 +15385,35 @@ html.combined-composer #results-section.has-selection .results-live-hint { displ
   .materials-footer { flex-direction: column; align-items: stretch; }
   .materials-total { flex: none; }
 }
+
+/* ── Options of a plan, and comparing them (src/planCompareDialog.js) ────── */
+.my-layouts-options { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
+.modal .plan-compare-content { width: min(100%, 1120px); max-width: 1120px; }
+.plan-compare-floors { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
+.plan-compare-content [hidden] { display: none; }
+.plan-compare-floors button { min-height: 36px; padding: 0 14px; border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--color-bg-primary); color: inherit; font: 600 14px/1 inherit; font-family: inherit; cursor: pointer; }
+.plan-compare-floors button[aria-pressed="true"] { border-color: var(--color-accent-primary); color: var(--color-accent-primary); }
+.plan-compare-sides { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); }
+.plan-compare-side { min-width: 0; }
+.plan-compare-pick { display: flex; align-items: center; gap: var(--space-2); margin-bottom: var(--space-2); }
+.plan-compare-pick select { flex: 1; min-width: 0; min-height: 36px; padding: 0 var(--space-2); border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--color-bg-primary); color: inherit; font: inherit; text-overflow: ellipsis; }
+.plan-compare-drawing { height: min(42vh, 380px); border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: #fff; }
+.plan-compare-drawing svg { display: block; width: 100%; height: 100%; }
+.plan-compare-drawing p { padding: 20% 16px 0; text-align: center; }
+.plan-compare-table { width: 100%; margin-top: var(--space-4); border-collapse: collapse; font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.plan-compare-table th, .plan-compare-table td { padding: 8px 0 8px 12px; border-bottom: 1px solid var(--border-default); text-align: right; vertical-align: top; font-weight: 400; }
+.plan-compare-table th:first-child { width: 34%; padding-left: 0; text-align: left; overflow-wrap: anywhere; }
+.plan-compare-table thead th { font-weight: 600; }
+.plan-compare-table small { display: block; font-size: 12px; color: var(--color-text-secondary); }
+.plan-compare-table td:last-child { color: var(--color-text-secondary); }
+.plan-compare-table .is-different td:last-child { color: inherit; font-weight: 600; }
+.plan-compare-table .materials-floor th { padding-top: 16px; font-weight: 600; }
+@media (pointer: coarse) {
+  .plan-compare-floors button, .plan-compare-pick select, .plan-compare-pick .text-btn { min-height: 44px; }
+  .plan-compare-pick select { font-size: 16px; }
+}
+@media (max-width: 640px) {
+  .plan-compare-sides { grid-template-columns: 1fr; }
+  .plan-compare-drawing { height: 200px; }
+  .plan-compare-table th, .plan-compare-table td { padding-left: 8px; }
+}

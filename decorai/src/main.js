@@ -3218,6 +3218,8 @@ function endEditorSessions() {
     savedLayoutId = null;
     savedLayoutName = null;
     closePlanShare();
+    planCompareTurn++;
+    closePlanCompare?.();
     FloorPlanEditor?.endSession();
     WoodworkingEditor?.endSession();
     const panel = document.getElementById('my-layouts-panel');
@@ -3304,6 +3306,86 @@ async function handleSaveLayout() {
     } catch (e) {
         showLayoutSaveToast(`Couldn\u2019t save your layout${e?.message && e.message !== 'Failed to save' ? `: ${e.message}` : '.'}`, true, () => handleSaveLayout());
         return false;
+    }
+}
+
+function closeMyLayouts() {
+    const panel = document.getElementById('my-layouts-panel');
+    panel?.classList.remove('show');
+    panel?.classList.add('hidden');
+}
+
+/** Save the plan as it is, then carry on in a copy of it, to try something else. */
+async function copyPlanAsOption() {
+    if (!currentUser?.email_confirmed_at || !currentSession?.access_token) return;
+    if (window.__decoraitHasSubscription !== true) { openUpgrade('floor-plan'); return; }
+    const button = document.getElementById('plan-option-btn'), userId = currentUser.id;
+    button.disabled = true;
+    try {
+        await loadFloorPlanEditor();
+        if (!FloorPlanEditor.getPlan().state.walls.length && !FloorPlanEditor.getPlan().state.floors) { showLayoutSaveToast('Draw something first, then copy it.', true); return; }
+        const { plan } = FloorPlanEditor.getPlan();
+        const renamed = plan.name !== getLayoutNameDisplay();
+        if ((!FloorPlanEditor.isSaved() || renamed) && !await handleSaveLayout()) return; // it said why, or they chose not to
+        const layouts = await fetchLayouts(true), { optionName } = await import('./planCompare.js');
+        const { state } = FloorPlanEditor.getPlan(), from = plan.name, name = optionName(from, layouts.map((l) => l.name), MAX_LAYOUT_NAME_LENGTH);
+        const preview = await FloorPlanEditor.getPreviewDataURL(120).catch(() => null);
+        if (currentUser?.id !== userId) return; // signed out meanwhile
+        const res = await fetch(`${PROXY_SERVER_URL}/api/layouts`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${currentSession.access_token}` },
+            body: JSON.stringify({ name, state, preview_data_url: preview }),
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const { id } = await res.json();
+        if (currentUser?.id !== userId) return;
+        refreshLayoutsList(true);
+        // Drawing went on, or another plan was opened: leave what's on screen
+        if (FloorPlanEditor.getPlan().plan !== plan || !FloorPlanEditor.isSaved()) { showLayoutSaveToast(`Copied as “${name}”. It’s in My layouts.`); return; }
+        FloorPlanEditor.loadState(state, { id, name });
+        setLayoutNameDisplay(name);
+        closeMyLayouts();
+        showToast(`You’re now in “${name}”. “${from}” stays as it was.`, 'success', { actionLabel: 'Compare', onAction: () => comparePlans(plan.id) });
+    } catch (err) {
+        console.error('The plan was not copied:', err);
+        showLayoutSaveToast('Couldn’t copy the plan.', true, copyPlanAsOption);
+    } finally {
+        button.disabled = false;
+    }
+}
+
+let planCompareTurn = 0, closePlanCompare = null;
+/** The plan that's open beside another: `otherId`, or an option of the same plan, or the latest. */
+async function comparePlans(otherId = null) {
+    if (!currentSession?.access_token) return;
+    const mine = ++planCompareTurn;
+    try {
+        const [layouts, { openCompare }] = await Promise.all([fetchLayouts(true), import('./planCompareDialog.js'), loadFloorPlanEditor()]);
+        if (mine !== planCompareTurn) return; // signed out, or asked again
+        const { plan, state } = FloorPlanEditor.getPlan(), OPEN = plan.id || 'open', name = getLayoutNameDisplay();
+        const drawn = state.walls.length > 0 || !!state.floors;
+        const plans = [...(drawn ? [{ id: OPEN, name }] : []), ...layouts.filter((l) => !drawn || l.id !== OPEN).map((l) => ({ id: l.id, name: l.name || 'Unnamed' }))];
+        if (plans.length < 2) { showLayoutSaveToast('Comparing takes two plans. Copy this one as an option, then change the copy.', true); return; }
+        const family = (n) => n.replace(/ – Option [A-Z0-9]+$/, ''), rest = plans.slice(1);
+        const other = rest.find((p) => p.id === otherId) || rest.find((p) => family(p.name) === family(plans[0].name)) || rest[0];
+        closeMyLayouts();
+        closePlanCompare?.();
+        closePlanCompare = openCompare({
+            plans, openId: drawn ? OPEN : null,
+            // An option after the plan it came from
+            first: / – Option /.test(plans[0].name) && family(other.name) === family(plans[0].name) && other.name < plans[0].name ? [other.id, plans[0].id] : [plans[0].id, other.id],
+            load: async (id) => {
+                if (drawn && id === OPEN) return state;
+                const res = await fetch(`${PROXY_SERVER_URL}/api/layouts/${id}`, { headers: { Authorization: `Bearer ${currentSession?.access_token}` } });
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                return (await res.json()).state;
+            },
+            open: loadLayoutById,
+        });
+        track('plans_compared');
+    } catch (err) {
+        console.error('The comparison did not open:', err);
+        showLayoutSaveToast('Couldn’t open the comparison. Try again in a moment.', true);
     }
 }
 
@@ -5321,6 +5403,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         track,
     });
     document.getElementById('share-plan-btn').addEventListener('click', openPlanShare);
+    document.getElementById('plan-option-btn').addEventListener('click', copyPlanAsOption);
+    document.getElementById('plan-compare-btn').addEventListener('click', () => comparePlans());
     // Settings arrive after the page does, so whether links are offered is looked up as the menu opens
     document.getElementById('layout-export-btn').addEventListener('click', () => {
         document.getElementById('share-plan-row').hidden = !appConfig?.planLinksEnabled;
