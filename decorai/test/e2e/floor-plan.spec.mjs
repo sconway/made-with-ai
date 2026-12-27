@@ -1965,6 +1965,71 @@ test('walking is on the floor that’s on the plan, and ends when there is no ro
   expect(seen.errors).toEqual([]);
 });
 
+/** Where the bright window is in a picture, from its middle: how far right, and how far down its top edge is, for the picture's height. (Its sill is lit differently from one picture to the next.) */
+const windowIn = (page, src) => page.evaluate(async (url) => {
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const c = document.createElement('canvas');
+  Object.assign(c, { width: img.naturalWidth, height: img.naturalHeight });
+  const ctx = c.getContext('2d');
+  ctx.drawImage(img, 0, 0);
+  const { data } = ctx.getImageData(0, 0, c.width, c.height);
+  let n = 0, x = 0, top = c.height;
+  for (let i = 0; i < data.length; i += 4) if (Math.min(data[i], data[i + 1], data[i + 2]) > 242) { n++; x += (i / 4) % c.width; top = Math.min(top, Math.floor(i / 4 / c.width)); }
+  return { right: (x / n - c.width / 2) / c.height, top: (top - c.height / 2) / c.height };
+}, src);
+
+test('Render this view sends what someone walking sees', async ({ page }) => {
+  const seen = await openEditor(page), sent = [];
+  await page.route(/\/openai\/image-edit/, (route) => { sent.push(route.request().postDataJSON()); return route.fulfill({ json: { imageUrls: [sent.at(-1).imageBase64], savedDesignId: null } }); });
+  // One small window, off to one side
+  await load(page, { corners: [[500, 500], [1500, 500], [1500, 1250], [500, 1250]].map(([x, y], i) => ({ id: `c${i}`, x, y })), walls: [0, 1, 2, 3].map((i) => ({ id: `w${i}`, startId: `c${i}`, endId: `c${(i + 1) % 4}`, openings: i ? [] : [{ id: 'o', type: 'window', position: 0.6, width: 150 }] })), roomNames: {} });
+  await page.locator('#plan-3d-btn').click();
+  const render = page.locator('#plan-3d-render'), views = page.locator('.rr-views input');
+  await expect(live(page)).toBeVisible();
+  await expect(render).toHaveText('Render a room');
+  await page.locator('#plan-3d-walk-btn').click();
+  await expect(render).toHaveText('Render this view');
+  // Turn until the window is in view, off the middle, and look down a little
+  const box = await live(page).boundingBox(), middle = [box.x + box.width / 2, box.y + box.height / 2];
+  const { turn } = await walker(page), at = await walker(page), toWindow = Math.atan2(10 - at.y, 22 - at.x) * 180 / Math.PI;
+  const fov = 2 * Math.atan(Math.tan(35 * Math.PI / 180) / (box.width / box.height)) * 180 / Math.PI, each = Math.min(80, Math.max(55, fov)) / box.height;
+  let left = ((toWindow - 10 - turn + 540) % 360 - 180) / each; // 10 degrees right of the middle
+  while (Math.abs(left) > 1) { const by = Math.max(-200, Math.min(200, left)); await pull(page, ...middle, -by, 0); left -= by; }
+  await pull(page, ...middle, 0, -60);
+  await page.addStyleTag({ content: '#plan-3d-walk { visibility: hidden }' });
+  await live(page).blur();
+  const panel = await windowIn(page, `data:image/png;base64,${await livePicture(page)}`);
+  expect(panel.right).toBeGreaterThan(0.05);
+  await shot(page, 'own-view-live');
+  await render.click();
+  await expect(views.first()).toBeChecked();
+  await expect(page.locator('.rr-views label').first()).toHaveText('Your view');
+  await expect(page.locator('.rr-caption-view')).toHaveText('3D guide, your view');
+  await shot(page, 'own-view-dialog');
+  const guide = await windowIn(page, await page.locator('.rr-image').getAttribute('src'));
+  for (const key of ['right', 'top']) expect(Math.abs(guide[key] - panel[key]), `${key}: ${guide[key]} for ${panel[key]}`).toBeLessThan(0.012);
+  await page.locator('[data-action="render"]').click();
+  await expect(page.locator('[data-action="redesign"]')).toBeEnabled();
+  expect(JSON.stringify(sent[0])).toContain('from inside the room at eye level');
+  // The usual spots are there too
+  await page.locator('.rr-views label').nth(1).click();
+  await expect(views.nth(1)).toBeChecked();
+  await expect(page.locator('.rr-caption-view')).not.toHaveText(/your view/);
+  await page.keyboard.press('Escape');
+  // Still walking; and another go starts from the view, not from the last render
+  await expect(page.locator('.walk-marker')).toHaveCount(1);
+  await render.click();
+  await expect(page.locator('.rr-caption-view')).toHaveText('3D guide, your view');
+  await page.keyboard.press('Escape');
+  await page.locator('#plan-3d-walk-btn').evaluate((el) => el.click());
+  await expect(render).toHaveText('Render a room');
+  await render.click();
+  await expect(page.locator('.rr-views label').first()).not.toHaveText('Your view');
+  expect(seen.errors).toEqual([]);
+});
+
 test('on a phone, walking is by finger: drag to look, tap the floor to go', async ({ browser }) => {
   const { context, page, seen } = await phone(browser);
   await load(page, HOME);

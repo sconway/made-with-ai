@@ -4,7 +4,7 @@
 // Draws only when something changes.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { buildFloor, pointInPolygon, releaseFloors, stairwells, storeyFt } from './scene.js';
+import { GUIDE_H, GUIDE_W, buildFloor, pointInPolygon, releaseFloors, stairwells, storeyFt } from './scene.js';
 import { namedRooms, placeToStand, roomAt, solids, walk, wayIn } from './walk.js';
 import { ceilingHeight } from '../planGeometry.js';
 
@@ -20,7 +20,7 @@ const FROM_INSIDE = 'Walking through the floor plan. Up and down arrows walk, le
  * @param {() => object[]} getPlans the floors to show now, lowest first (see scene.js)
  * @param {{ onContent?: (hasAny: boolean) => void, onWalk?: (at: { x: number, y: number, turn: number, room: string|null, rooms: Array<{ key: string, name: string }> } | null) => void }} [options]
  *   onWalk: where someone walking is now (feet, on the plan), or null when they've left
- * @returns {{ refresh: () => void, reset: () => void, walkIn: (roomKey?: string|null) => void, leave: () => void, destroy: () => void }} throws if the browser can't draw 3D
+ * @returns {{ refresh: () => void, reset: () => void, walkIn: (roomKey?: string|null) => void, leave: () => void, ownView: () => object|null, destroy: () => void }} throws if the browser can't draw 3D
  */
 export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -93,10 +93,25 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
         return cut;
     }
 
+    const eyeOf = ({ plan }) => Math.min(EYE_FT, ceilingHeight(plan.ceiling) - 0.75);
+
+    /** What the person walking sees, as a view to render (see renderGuide), and the key of the room it's of. */
+    function ownView() {
+        if (!person) return null;
+        const { x, y, turn, tilt, plan, boxes, wanted } = person, cos = Math.cos(turn), sin = Math.sin(turn);
+        // In a doorway it's the room ahead that's seen
+        const room = roomAt(plan, walk(plan, boxes, person, cos * 1.5, sin * 1.5)) || roomAt(plan, person) || roomAt(plan, walk(plan, boxes, person, -cos * 1.5, -sin * 1.5));
+        // The picture has its own shape: all that's in the panel is in it, and more to the sides or above and below
+        const wide = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.max(camera.aspect, GUIDE_W / GUIDE_H);
+        return {
+            roomKey: room?.key ?? wanted,
+            view: { id: 'own', kind: 'own', own: true, label: 'Your view', pos: { x, y }, look: { x: x + cos * 10, y: y + sin * 10 }, fov: THREE.MathUtils.radToDeg(2 * Math.atan(wide)), eye: eyeOf(person), tilt },
+        };
+    }
+
     /** Put the camera where the person walking is. */
     function look() {
-        const { x, y, turn, tilt, plan } = person;
-        const eye = Math.min(EYE_FT, ceilingHeight(plan.ceiling) - 0.75);
+        const { x, y, turn, tilt } = person, eye = eyeOf(person);
         camera.position.set(x, eye, y);
         camera.lookAt(x + Math.cos(turn) * Math.cos(tilt), eye + Math.sin(tilt), y + Math.sin(turn) * Math.cos(tilt));
     }
@@ -370,7 +385,7 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
 
     return {
         refresh,
-        walkIn, leave,
+        walkIn, leave, ownView,
         /** Back to the start: of the room someone's in, or to seeing it all. */
         reset() {
             if (person) { stop(); walkIn(roomAt(person.plan, person)?.key ?? person.wanted); return; }

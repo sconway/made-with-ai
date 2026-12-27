@@ -497,11 +497,14 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
     return { root, walls, dispose: () => disposables.forEach(d => d.dispose()) };
 }
 
-/** Render the guide for `room` seen from `view`. Returns a PNG data URL (GUIDE_W × GUIDE_H). */
+/**
+ * Render the guide for `room` seen from `view`. Returns a PNG data URL (GUIDE_W × GUIDE_H).
+ * A view of someone's own (`own`, see live.js) also has the height of the `eye` and its `tilt`, up from level.
+ */
 export function renderGuide(plan, room, view) {
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xdde6ee); // daylight outside the windows
-    const floor = buildFloor(plan, { room, from: view.pos });
+    const floor = buildFloor(plan, { room, from: view.own ? null : view.pos });
     scene.add(floor.root);
 
     // Light: soft sky fill, daylight through the windows, a ceiling light in the chosen room
@@ -519,8 +522,9 @@ export function renderGuide(plan, room, view) {
     const hfov = ((view.fov || 84) * Math.PI) / 180;
     const vfov = (2 * Math.atan(Math.tan(hfov / 2) / (GUIDE_W / GUIDE_H)) * 180) / Math.PI;
     const camera = new THREE.PerspectiveCamera(vfov, GUIDE_W / GUIDE_H, 0.05, 400);
-    camera.position.set(view.pos.x, EYE_FT, -view.pos.y);
-    camera.lookAt(view.look.x, EYE_FT, -view.look.y); // level
+    const eye = view.eye ?? EYE_FT, far = Math.hypot(view.look.x - view.pos.x, view.look.y - view.pos.y);
+    camera.position.set(view.pos.x, eye, -view.pos.y);
+    camera.lookAt(view.look.x, eye + Math.tan(view.tilt || 0) * far, -view.look.y);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     renderer.setSize(GUIDE_W, GUIDE_H);
@@ -567,7 +571,7 @@ export function roomBrief(plan, room, view) {
     if (f.doors.length) parts.push(`${f.doors.length} doorway${f.doors.length === 1 ? '' : 's'}${doors ? ` (${doors})` : ''}${named.length ? ` leading to the ${[...new Set(named)].join(', the ')}` : ''}`);
     const items = Object.entries(f.furniture).map(([k, n]) => (n > 1 ? `${n} ${k}s` : `a ${k}`));
     if (items.length) parts.push(`furnished with ${items.join(', ')}`);
-    return `${parts.join('; ')}. The photo is taken ${view.label.replace(/^From/, 'from').toLowerCase()}.`;
+    return `${parts.join('; ')}. The photo is taken ${view.own ? `from inside the room at eye level${view.tilt < -0.35 ? ', looking down' : view.tilt > 0.35 ? ', looking up' : ''}` : view.label.replace(/^From/, 'from').toLowerCase()}.`;
 }
 
 /** A sensible name for a room nobody named, from what's in it. */

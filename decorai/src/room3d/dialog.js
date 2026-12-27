@@ -33,8 +33,9 @@ const memory = { styleId: 'modern', renders: new Map() }; // key `${roomKey}` â†
  * @param opts.onRedesign  async (imageUrl, { signal }) => opens a render in the redesign flow, behind this dialog,
  *                         which then closes. Throws a message to show; `signal` aborts if the dialog closes first.
  * @param opts.initialRoomId optional
+ * @param opts.initialView   optional: a view of someone's own in that room, offered before the usual ones
  */
-export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, initialRoomId } = {}) {
+export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, initialRoomId, initialView } = {}) {
     const rooms = plan.rooms;
     if (!rooms.length) return;
     const state = {
@@ -43,6 +44,7 @@ export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, init
         style: ROOM_STYLES.find(s => s.id === memory.styleId) || ROOM_STYLES[0],
         guide: null, shown: 'guide', current: null, busy: false, opening: null
     };
+    const ownRoom = initialView && state.room;
     const prevFocus = document.activeElement;
 
     const modal = document.createElement('div');
@@ -260,7 +262,7 @@ export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, init
     function selectRoom(room) {
         if (!room) return;
         state.room = room;
-        state.views = viewpointsFor(plan, room);
+        state.views = [...(room === ownRoom ? [initialView] : []), ...viewpointsFor(plan, room)];
         state.view = state.views[0] || null;
         const list = rendersFor(room);
         state.current = list[list.length - 1] || null;
@@ -374,5 +376,6 @@ export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, init
 
     drawStyles();
     selectRoom(state.room);
+    if (initialView) selectView(initialView); // not the last render of this room
     renderBtn.focus();
 }

@@ -478,7 +478,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('plan-3d-render')?.addEventListener('click', () => {
             // The same window as in the Export menu, so the same rule
             if (document.getElementById('layout-export-btn').getAttribute('data-subscription-locked') === '1') window.__decoraitShowSubscribeModal?.();
-            else openRoom3DModal();
+            else openRoom3DModal(live3D?.ownView());
         });
 
         // Import floor plan from image
@@ -8911,7 +8911,8 @@ const FloorPlanEditor = (() => {
         return plan;
     }
 
-    async function openRoom3DModal() {
+    /** `own`: what someone walking through the 3D view sees, to start with (see live.js). */
+    async function openRoom3DModal(own) {
         const faces = findEnclosedRoomFaces();
         if (!faces.length) {
             showLayoutFileMessage('Draw an enclosed room first to render it in 3D.');
@@ -8927,7 +8928,9 @@ const FloorPlanEditor = (() => {
             const area = (r) => Math.abs(r.points.reduce((s, p, i) => { const q = r.points[(i + 1) % r.points.length]; return s + p.x * q.y - q.x * p.y; }, 0));
             return area(b) - area(a);
         });
+        const seen = own && plan.rooms.find(r => r.key === own.roomKey);
         openRoomRenderDialog(plan, {
+            ...(seen ? { initialRoomId: seen.id, initialView: own.view } : {}),
             generate: async (guide, opts) => {
                 if (typeof window.__decoraitGenerateRoomRender !== 'function') throw new Error('Image generation is unavailable right now.');
                 return window.__decoraitGenerateRoomRender(guide, opts);
@@ -8950,6 +8953,7 @@ const FloorPlanEditor = (() => {
         const list = document.getElementById('plan-3d-room'), button = document.getElementById('plan-3d-walk-btn');
         list.hidden = !at;
         button.textContent = at ? 'View from above' : 'Walk through';
+        document.getElementById('plan-3d-render').textContent = at ? 'Render this view' : 'Render a room';
         document.getElementById('plan-3d-all').hidden = !!at || floors.length < 2;
         // How to get about, until they have
         const hint = document.getElementById('plan-3d-hint');

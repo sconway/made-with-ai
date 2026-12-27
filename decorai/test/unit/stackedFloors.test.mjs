@@ -128,3 +128,10 @@ test('walls, hanging lights and tall furniture follow the ceiling, and so does t
   assert.match(brief(12, { height: 11, sill: 0 }), /floor to ceiling/);
   assert.doesNotMatch(brief(12, { height: 8, sill: 0 }), /floor to ceiling/);
 });
+
+test('a brief for a view of someone’s own says where from, and if it looks up or down', () => {
+  const p = plan(), brief = (tilt) => roomBrief(p, p.rooms[0], { own: true, label: 'Your view', tilt });
+  assert.match(brief(-0.12), /taken from inside the room at eye level\.$/);
+  assert.match(brief(-0.6), /at eye level, looking down\.$/);
+  assert.match(brief(0.6), /at eye level, looking up\.$/);
+});
