@@ -117,3 +117,16 @@ test('sizes are numbered on the plan and listed on pages of their own, as many a
   assert.ok(many.pages > 2);
   for (let i = 1; i <= 95; i++) assert.equal(many.said.filter((w) => w === `W${i}`).length, 2, `W${i}`);
 });
+
+test('the table has heights, marked where none was set, and how far windows are off the floor', () => {
+  const floor = lShape();
+  floor.walls[0].openings = [{ type: 'door', position: 0.2, width: 150, height: 400 }, { type: 'window', position: 0.5, width: 200, height: 250, sill: 0 }, { type: 'window', position: 0.8, width: 100 }];
+  const make = () => words(Buffer.from(planPdf({ title: 'T', floors: [floor], perFoot: 50, unit: 'ft', paper: 'letter', date: '', sizes: true }).pdf).toString('latin1')), said = make();
+  const row = (mark) => said.slice(said.lastIndexOf(mark), said.lastIndexOf(mark) + 5);
+  assert.deepEqual(row('D1'), ['D1', 'Door', "3'", "8'", '\x96']);
+  assert.deepEqual(row('W1'), ['W1', 'Window', "4'", "5'", "0'"]);
+  assert.deepEqual(row('W2'), ['W2', 'Window', "2'", "4' *", "3' *"]);
+  assert.ok(said.some((w) => w.includes('* The usual height')));
+  floor.walls[0].openings.pop();
+  assert.ok(!make().some((w) => w.includes('*')));
+});

@@ -3,8 +3,8 @@ import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
-    DOOR_KINDS, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
-    fromFeet, furnitureFootprint, gridStepFeet, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
+    CEILING_FT, DOOR_KINDS, LEAST_HEIGHT, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
+    fromFeet, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
     standardOpeningFeet, toFeet, wallPoints,
 } from './planGeometry.js';
@@ -558,6 +558,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('prop-length')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('prop-width')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('prop-height')?.addEventListener('change', updateSelectedProperties);
+        for (const id of ['prop-tall', 'prop-sill']) document.getElementById(id).addEventListener('change', updateSelectedProperties);
         document.getElementById('prop-rotation')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('delete-selected-btn')?.addEventListener('click', deleteSelected);
         initRoomPanel();
@@ -7758,7 +7759,7 @@ const FloorPlanEditor = (() => {
         if (!panel) return;
         panel.classList.remove('hidden');
         document.getElementById('property-item-name').textContent = name;
-        for (const row of ['length', 'width', 'height', 'rotation', 'rotate-buttons', 'door-kind', 'door-swing']) {
+        for (const row of ['length', 'width', 'height', 'tall', 'sill', 'rotation', 'rotate-buttons', 'door-kind', 'door-swing']) {
             document.getElementById(`property-row-${row}`).style.display = rows.includes(row) ? '' : 'none';
         }
         for (const row of ['width', 'height']) {
@@ -7785,7 +7786,7 @@ const FloorPlanEditor = (() => {
     function showPropertiesForOpening({ opening }) {
         const { type } = opening;
         const kind = type === 'door' && doorKind(opening);
-        openProperties(kind ? DOOR_KINDS[kind].name : type ? type.charAt(0).toUpperCase() + type.slice(1) : '', kind ? ['width', 'door-kind', 'door-swing'] : ['width']);
+        openProperties(kind ? DOOR_KINDS[kind].name : type ? type.charAt(0).toUpperCase() + type.slice(1) : '', kind ? ['width', 'tall', 'door-kind', 'door-swing'] : type === 'window' ? ['width', 'tall', 'sill'] : ['width', 'tall']);
         if (kind) {
             const shape = doorShape(opening, openingWidth(opening), wallThickness, scale), reverse = document.getElementById('door-reverse-swing-btn');
             document.getElementById('prop-door-kind').value = kind;
@@ -7795,6 +7796,38 @@ const FloorPlanEditor = (() => {
             document.getElementById('door-invert-direction-btn').hidden = !shape.out;
         }
         document.getElementById('prop-width').value = sizeValue(openingWidth(opening));
+        // What's usual shows faintly until there's something set
+        const heights = openingHeights(inFeet(opening));
+        for (const [id, key] of [['prop-tall', 'height'], ['prop-sill', 'sill']]) {
+            const field = document.getElementById(id), shown = formatLength(heights[key], unit);
+            field.value = opening[key] == null ? '' : shown;
+            field.placeholder = shown;
+        }
+    }
+
+    /** A door's or window's type and the heights set for it, in feet. */
+    const inFeet = ({ type, height, sill }) => ({ type, ...(height == null ? {} : { height: height / scale }), ...(sill == null ? {} : { sill: sill / scale }) });
+
+    /** Set how tall the selected door or window is, or how far off the floor (`key`), from what was typed. Nothing typed is the usual. */
+    function setOpeningHeight(opening, key, text) {
+        const now = openingHeights(inFeet(opening));
+        if (text.trim() === (opening[key] == null ? '' : formatLength(now[key], unit))) return;
+        let feet = text.trim() ? parseHeight(text, unit) : undefined;
+        if (feet === null || (key === 'height' && feet === 0)) {
+            showToast(unit === 'm' ? 'Type a height like 2.1 or 210 cm.' : 'Type a height like 6\' 8" or 80".', 'error');
+            return;
+        }
+        // It all has to be under the ceiling
+        const usual = openingHeights({ ...inFeet(opening), [key]: undefined })[key], other = key === 'height' ? now.sill : now.height, most = CEILING_FT - other, wanted = feet ?? usual;
+        if (wanted > most + 0.001) {
+            const why = opening.type !== 'window' ? '' : key === 'height' ? ` and this starts ${formatLength(other, unit)} off the floor` : ` and this is ${formatLength(other, unit)} tall`;
+            showToast(`The ceiling is ${formatLength(CEILING_FT, unit)} high${why}, so it was set to ${formatLength(most, unit)}.`, 'info');
+            feet = most;
+        } else if (feet !== undefined && key === 'height') feet = Math.max(LEAST_HEIGHT, feet);
+        addToHistory();
+        if (feet === undefined) delete opening[key];
+        else opening[key] = feet * scale;
+        redrawAll(); // the same on the plan, but not in 3D
     }
 
     const openingWidth = (o) => (o.width ?? (o.start && o.end ? Math.hypot(o.end.x - o.start.x, o.end.y - o.start.y) : 0));
@@ -7871,6 +7904,8 @@ const FloorPlanEditor = (() => {
                 element[key] = value;
                 redrawFurniture();
             }
+        } else if (type === 'opening' && field !== 'prop-width') {
+            setOpeningHeight(element.opening, field === 'prop-sill' ? 'sill' : 'height', e.target.value);
         } else if (type === 'opening' && px > 0) {
             const { wall, opening } = element;
             const width = Math.max(1 * scale, wall ? Math.min(wallLengthOf(wall), px) : px);
@@ -8755,8 +8790,8 @@ const FloorPlanEditor = (() => {
         return (all ? floors : [currentFloor()]).map(f => (f.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(f)));
     }
 
-    /** What the 3D view needs to know of a door that's more than an open doorway. */
-    const doorFor3d = (o) => (o.type !== 'door' || doorKind(o) === 'swing' ? {} : { ...(o.double ? { double: true } : { kind: o.kind }), swingRight: !!o.swingRight, out: !!o.swingInvert });
+    /** What the 3D view needs to know of a door or window besides where it is: its heights, and for a door that's more than an open doorway, its kind. */
+    const lookOf = (o) => ({ ...inFeet(o), ...(o.type !== 'door' || doorKind(o) === 'swing' ? {} : { ...(o.double ? { double: true } : { kind: o.kind }), swingRight: !!o.swingRight, out: !!o.swingInvert }) });
 
     /** The whole floor in feet for the render dialog: rooms, walls with openings, furniture. */
     function buildRenderPlan(inferRoomName, { walls, furniture, labels, freeformOpenings, roomNames, roomFinishes } = onScreen()) {
@@ -8774,13 +8809,12 @@ const FloorPlanEditor = (() => {
                     a: { x: ft(a.x), y: ft(a.y) },
                     b: { x: ft(b.x), y: ft(b.y) },
                     thickness: ft(thicknessOf(w)),
-                    openings: w.control ? [] : (w.openings || []).map(o => ({ type: o.type, position: o.position, width: ft(o.width), ...doorFor3d(o) }))
+                    openings: w.control ? [] : (w.openings || []).map(o => ({ position: o.position, width: ft(o.width), ...lookOf(o) }))
                 };
             })), freeformOpenings.map(o => ({
-                type: o.type,
                 start: { x: ft(o.start.x), y: ft(o.start.y) },
                 end: { x: ft(o.end.x), y: ft(o.end.y) },
-                ...doorFor3d(o)
+                ...lookOf(o)
             })), ft(wallThickness)),
             unit,
             furniture: furniture.map(f => ({

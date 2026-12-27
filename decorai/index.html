@@ -1223,6 +1223,15 @@
                         <input type="number" id="prop-height" step="0.5">
                         <span class="unit-label">ft</span>
                     </div>
+                    <!-- How tall a door or window stands; empty is the usual -->
+                    <div class="property-row" id="property-row-tall" style="display: none;">
+                        <label for="prop-tall">Height:</label>
+                        <input type="text" id="prop-tall" autocomplete="off" spellcheck="false">
+                    </div>
+                    <div class="property-row" id="property-row-sill" style="display: none;">
+                        <label for="prop-sill">Off floor:</label>
+                        <input type="text" id="prop-sill" autocomplete="off" spellcheck="false">
+                    </div>
                     <div class="property-row" id="property-row-rotation">
                         <label>Rotation:</label>
                         <input type="number" id="prop-rotation" step="15" min="0" max="360">

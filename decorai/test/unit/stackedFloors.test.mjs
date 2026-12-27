@@ -84,3 +84,25 @@ test('sliding and folding doors stand in their doorways, patio ones in glass, an
   p.walls[2].openings = [{ type: 'door', position: 0.5, width: 3 }];
   assert.match(roomBrief(p, p.rooms[0], { label: 'From the entrance' }), /4 doorways \(1 with a sliding door, 2 with pocket doors\)/);
 });
+
+test('doors and windows are as tall as they are set, and a brief says when a window is out of the ordinary', () => {
+  const p = plan();
+  /** Whether anything is in the way going out through the middle of the first wall at this height, and if it's wall. */
+  const hits = (opening, y) => {
+    p.walls[0].openings = opening ? [{ position: 0.5, width: 4, ...opening }] : [];
+    const { root } = buildFloor(p, { open: true });
+    root.updateMatrixWorld(true);
+    return new THREE.Raycaster(new THREE.Vector3(9, y, -4), new THREE.Vector3(0, 0, 1), 0, 8).intersectObject(root, true).map((h) => h.object.material.color?.getHex());
+  };
+  const [wall] = hits(null, 4), solid = (opening, y) => hits(opening, y).includes(wall), clear = (opening, y) => hits(opening, y).length === 0;
+  assert.ok(clear({ type: 'door' }, 6.5) && solid({ type: 'door' }, 6.8));
+  assert.ok(clear({ type: 'door', height: 8 }, 7.9) && solid({ type: 'door', height: 8 }, 8.1));
+  assert.ok(solid({ type: 'window' }, 2.9) && !solid({ type: 'window' }, 3.1) && !solid({ type: 'window' }, 6.9) && solid({ type: 'window' }, 7.1));
+  assert.ok(solid({ type: 'window', height: 1.5, sill: 5.5 }, 5) && !solid({ type: 'window', height: 1.5, sill: 5.5 }, 6));
+  assert.ok(!solid({ type: 'window', height: 8, sill: 0 }, 0.5));
+
+  const brief = (...windows) => { p.walls[0].openings = windows.map((w, i) => ({ type: 'window', position: (i + 1) / 4, width: 2, ...w })); return roomBrief(p, p.rooms[0], { label: 'From the entrance' }); };
+  assert.match(brief({}, {}), /2 windows;|2 windows\./);
+  assert.match(brief({ height: 8, sill: 0 }), /1 window \(floor to ceiling\)/);
+  assert.match(brief({ height: 8, sill: 0 }, { height: 1.5, sill: 6 }, {}), /3 windows \(1 floor to ceiling, 1 high on the wall\)/);
+});

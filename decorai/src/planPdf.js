@@ -9,7 +9,7 @@
  * test/unit/planPdf.test.mjs.
  */
 import { pdfFile } from './designSheet.js';
-import { DOOR_KINDS, doorKind, doorShape, formatArea, formatLength, interiorPoint, outerWalls, pointInPolygon } from './planGeometry.js';
+import { DOOR_KINDS, doorKind, doorShape, formatArea, formatLength, interiorPoint, openingHeights, outerWalls, pointInPolygon } from './planGeometry.js';
 
 /** Portrait sizes in points (1/72 inch). */
 export const PAPERS = { letter: [612, 792], tabloid: [792, 1224], a4: [595.28, 841.89], a3: [841.89, 1190.55] };
@@ -381,7 +381,7 @@ const LETTERS = { door: 'D', opening: 'O', window: 'W', garage: 'G' };
 /**
  * Every door and window of the floors, numbered through the building as they're read: across, then down.
  * `u` is the way along it, and `out` is the side [-1, 1] its leaf is on, where the other side is `u` turned a
- * quarter clockwise on the page; 0 if it has none.
+ * quarter clockwise on the page; 0 if it has none. `height` and `sill` are in feet, and `usual` says which weren't set.
  */
 export function numbered(floors, perFoot) {
     const next = {};
@@ -394,6 +394,8 @@ export function numbered(floors, perFoot) {
             return {
                 letter: LETTERS[kind === 'open' ? 'opening' : o.type] || LETTERS.window, what: door ? DOOR_KINDS[kind].name : o.type === 'garage' ? 'Garage door' : 'Window', floor: name,
                 x: start.x + (end.x - start.x) * at, y: start.y + (end.y - start.y) * at, u: { x: (end.x - start.x) / long, y: (end.y - start.y) / long },
+                ...openingHeights({ type: o.type, height: o.height && o.height / perFoot, sill: o.sill == null ? undefined : o.sill / perFoot }),
+                usual: { height: o.height == null, sill: o.sill == null }, hung: o.type === 'window',
                 width, deep, reach, out: reach ? (o.swingInvert ? 1 : -1) : 0,
             };
         });
@@ -422,20 +424,22 @@ function drawMarks(ink, marks, { rooms }, { spot, k }) {
 }
 
 const ROW = 15;
-/** How the table goes on pages this size: this many rows in each of two columns. */
+const TABLE = 330, GAP = 28;
+/** How the table goes on pages this size: this many side by side, with this many rows. */
+const tablesOn = (width) => Math.max(1, Math.floor((width - MARGIN * 2 + GAP) / (TABLE + GAP)));
 const rowsOn = (height) => Math.floor((height - MARGIN * 2 - TITLE_BLOCK - 46) / ROW);
 
 /** One page of the table of doors and windows. */
 function drawSizes(ink, marks, { width, height, perFoot, unit, floors }) {
     ink.text('Doors and windows', MARGIN, MARGIN + 8, { size: 13, bold: true });
-    const rows = rowsOn(height), gap = 28, wide = (width - MARGIN * 2 - gap) / 2, top = MARGIN + 34;
+    const rows = rowsOn(height), wide = TABLE, top = MARGIN + 34, said = (o, key) => `${formatLength(o[key], unit)}${o.usual[key] ? ' *' : ''}`;
     for (let c = 0; c * rows < marks.length; c++) {
-        const left = MARGIN + c * (wide + gap), at = [0, 34, 118, 178].map((x) => left + x);
-        ['No.', 'Type', 'Width', ...(floors > 1 ? ['Floor'] : [])].forEach((head, i) => ink.text(head, at[i], top, { size: 8, bold: true }));
+        const left = MARGIN + c * (wide + GAP), at = [0, 30, 104, 152, 204, 264].map((x) => left + x);
+        ['No.', 'Type', 'Width', 'Height', 'Off floor', ...(floors > 1 ? ['Floor'] : [])].forEach((head, i) => ink.text(head, at[i], top, { size: 8, bold: true }));
         ink.line(left, top + 7, left + wide, top + 7, INK, 0.8);
         marks.slice(c * rows, (c + 1) * rows).forEach((o, i) => {
             const y = top + 16 + i * ROW;
-            [o.mark, o.what, formatLength(o.width / perFoot, unit), ...(floors > 1 ? [shortened(ink, o.floor, 8.5, false, left + wide - at[3])] : [])].forEach((text, j) => ink.text(text, at[j], y, { size: 8.5, bold: !j }));
+            [o.mark, o.what, formatLength(o.width / perFoot, unit), said(o, 'height'), o.hung ? said(o, 'sill') : '–', ...(floors > 1 ? [shortened(ink, o.floor, 8.5, false, left + wide - at[5])] : [])].forEach((text, j) => ink.text(text, at[j], y, { size: 8.5, bold: !j }));
             ink.line(left, y + ROW / 2, left + wide, y + ROW / 2, SOFT, 0.25);
         });
     }
@@ -512,7 +516,7 @@ export function planPdf({ title, floors, perFoot, unit, paper, date, sizes = fal
     add(''); add(''); // the catalog and the list of pages, once they're known
     add(`<< /Title ${pdfTitle(title)} /Producer (DecorAIt) >>`);
     for (const font of ['Helvetica', 'Helvetica-Bold']) add(`<< /Type /Font /Subtype /Type1 /BaseFont /${font} /Encoding /WinAnsiEncoding >>`);
-    const marks = sizes ? numbered(drawn, perFoot) : [], order = Object.values(LETTERS), each = rowsOn(height) * 2;
+    const marks = sizes ? numbered(drawn, perFoot) : [], order = Object.values(LETTERS), each = rowsOn(height) * tablesOn(width);
     const listed = marks.flat().sort((p, q) => order.indexOf(p.letter) - order.indexOf(q.letter)); // and by number, as they come
     const lists = Array.from({ length: Math.ceil(listed.length / each) }, (_, i) => listed.slice(i * each, (i + 1) * each));
     const pages = drawn.length + lists.length;
@@ -550,7 +554,7 @@ export function planPdf({ title, floors, perFoot, unit, paper, date, sizes = fal
     }));
     lists.forEach((list, i) => kids.push(addPage((ink) => {
         drawSizes(ink, list, { width, height, perFoot, unit, floors: drawn.length });
-        drawTitle(ink, { title, date, page: drawn.length + i + 1, pages, width, height, note: 'Widths are of the whole opening, as drawn. Measure on site before ordering.' });
+        drawTitle(ink, { title, date, page: drawn.length + i + 1, pages, width, height, note: `Sizes are of the whole opening, as drawn. Measure on site before ordering.${listed.some((o) => o.usual.height || (o.hung && o.usual.sill)) ? ' * The usual height, as none was set on the plan.' : ''}` });
     })));
 
     // Asks the print window for actual size, not "fit to page"

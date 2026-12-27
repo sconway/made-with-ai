@@ -3,13 +3,10 @@
 // inside ONE room. Neighboring rooms show through doorways, windows read as daylight, and the
 // image model gets an accurate blockout of the room to turn into a photograph.
 import * as THREE from 'three';
-import { doorKind, doorShape, furnitureFootprint, isOutOfTheWay } from '../planGeometry.js';
+import { CEILING_FT, doorKind, doorShape, furnitureFootprint, isOutOfTheWay, openingHeights } from '../planGeometry.js';
 import { furnitureParts } from './furniture.js';
 import { floorOf, floorPicture, paintOf } from './finishes.js';
 
-const CEILING_FT = 8.5;
-const DOOR_HEAD_FT = 6.8;
-const SILL_FT = 2.8, WINDOW_HEAD_FT = 7.0;
 // Camera: level at about chest height, like real-estate photos (no tilt, so walls stay upright),
 // with a wide lens so the shot takes in as much of the room as possible
 const EYE_FT = 4.75;
@@ -107,7 +104,7 @@ function openingsOf(wall) {
     const dx = wall.b.x - wall.a.x, dy = wall.b.y - wall.a.y, L = Math.hypot(dx, dy) || 1;
     const u = { x: dx / L, y: dy / L };
     return (wall.openings || []).map(o => ({
-        type: o.type, width: o.width, double: !!o.double, kind: o.kind, u, wall,
+        type: o.type, width: o.width, double: !!o.double, kind: o.kind, height: o.height, sill: o.sill, u, wall,
         center: { x: wall.a.x + dx * o.position, y: wall.a.y + dy * o.position }
     }));
 }
@@ -357,8 +354,7 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
     };
 
     // A door's leaf between two plan points: solid, or glass in a frame
-    const leaf = (p, q, glass) => {
-        const top = DOOR_HEAD_FT - 0.05;
+    const leaf = (p, q, glass, top) => {
         if (!glass) { slab(p, q, 0.03, top, 0.14, leafMat); return; }
         const L = Math.hypot(q.x - p.x, q.y - p.y), along = (d) => ({ x: p.x + (q.x - p.x) * d / L, y: p.y + (q.y - p.y) * d / L }), rail = 0.2;
         slab(p, q, 0.03 + rail, top - rail, 0.05, glassMat);
@@ -387,16 +383,17 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
         let cursor = -reach;
         for (const o of ops) {
             if (o.s > cursor) solid(cursor, o.s);
+            const { height, sill } = openingHeights(o), head = sill + height;
             if (o.type === 'window') {
-                wallSlab(at(o.s), at(o.e), 0, SILL_FT, t);
-                wallSlab(at(o.s), at(o.e), WINDOW_HEAD_FT, CEILING_FT, t);
-                slab(at(o.s), at(o.e), SILL_FT, WINDOW_HEAD_FT, 0.06, glassMat);
+                wallSlab(at(o.s), at(o.e), 0, sill, t);
+                wallSlab(at(o.s), at(o.e), head, CEILING_FT, t);
+                slab(at(o.s), at(o.e), sill, head, 0.06, glassMat);
                 // mullion + sill trim so it reads as a window, not a hole
                 const mid = (o.s + o.e) / 2;
-                slab(at(mid - 0.04), at(mid + 0.04), SILL_FT, WINDOW_HEAD_FT, t * 0.6, frameMat);
-                slab(at(o.s), at(o.e), SILL_FT - 0.08, SILL_FT, t + 0.15, frameMat);
+                slab(at(mid - 0.04), at(mid + 0.04), sill, head, t * 0.6, frameMat);
+                slab(at(o.s), at(o.e), Math.max(0, sill - 0.08), Math.max(0.05, sill), t + 0.15, frameMat);
             } else {
-                wallSlab(at(o.s), at(o.e), DOOR_HEAD_FT, CEILING_FT, t);
+                wallSlab(at(o.s), at(o.e), head, CEILING_FT, t);
                 // A door that swings is shown as an open doorway, and a pocket door is in its wall. The rest show their leaves
                 const width = o.e - o.s, middle = at((o.s + o.e) / 2), kind = doorKind(o);
                 if (o.type === 'door' && !['swing', 'pocket', 'open'].includes(kind) && !(from && Math.hypot(from.x - middle.x, from.y - middle.y) < width * 0.75 + 1)) {
@@ -404,7 +401,7 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
                     const u = { x: dx / L, y: dy / L }, turn = o.out ? -1 : 1, point = ([x, y]) => ({ x: middle.x + u.x * x - u.y * y * turn, y: middle.y + u.y * x + u.x * y * turn });
                     // One to the outside is a patio door
                     const outside = kind === 'sliding' && [1, -1].some(s => { const p = point([0, s * (t / 2 + 0.5)]); return !plan.rooms.some(r => pointInPolygon(p.x, p.y, r.points)); });
-                    for (const [a, b] of doorShape(o, width - 0.16, t, 1).lines) leaf(point(a), point(b), outside);
+                    for (const [a, b] of doorShape(o, width - 0.16, t, 1).lines) leaf(point(a), point(b), outside, head - 0.05);
                 }
             }
             cursor = Math.max(cursor, o.e);
@@ -552,7 +549,12 @@ export function roomBrief(plan, room, view) {
     const f = describeRoom(plan, room);
     const ft = (v) => `${Math.round(v)} ft`;
     const parts = [`${room.name ? `${room.name}, ` : ''}about ${Math.round(f.areaFt)} sq ft (${ft(f.widthFt)} by ${ft(f.depthFt)}) with an 8.5 ft ceiling`];
-    if (f.windows.length) parts.push(`${f.windows.length} window${f.windows.length === 1 ? '' : 's'}`);
+    // Only heights that make a difference to how the room looks
+    const heights = f.windows.map(openingHeights), some = [
+        [heights.filter(w => w.sill <= 0.5 && w.sill + w.height >= 7).length, 'floor to ceiling'],
+        [heights.filter(w => w.sill >= 4.5).length, 'high on the wall'],
+    ].filter(([n]) => n).map(([n, said]) => `${n === f.windows.length ? '' : `${n} `}${said}`).join(', ');
+    if (f.windows.length) parts.push(`${f.windows.length} window${f.windows.length === 1 ? '' : 's'}${some ? ` (${some})` : ''}`);
     const named = f.doors.map(d => d.beyond?.name).filter(Boolean);
     const kinds = Object.entries(DOORS_SAID).map(([kind, said]) => [f.doors.filter(d => d.type === 'door' && doorKind(d) === kind).length, said]).filter(([n]) => n);
     const doors = kinds.map(([n, [one, more]]) => `${n === f.doors.length ? '' : `${n} `}${n === 1 ? one : more}`).join(', ');

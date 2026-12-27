@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    DOOR_KINDS, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
+    CEILING_FT, DOOR_KINDS, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
   carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
@@ -321,4 +321,20 @@ test('doors say how much bigger a plan should be, when they agree and it isn’t
   assert.equal(scaleByDoors([1, 2]), null);
   assert.equal(scaleByDoors([1, 1, 3, 3]), null);
   assert.equal(scaleByDoors([]), null);
+});
+
+test('doors and windows have usual heights, or what is set, always under the ceiling', () => {
+  assert.deepEqual(openingHeights({ type: 'window' }), { height: 4, sill: 3 });
+  assert.deepEqual(openingHeights({ type: 'garage' }), { height: 7, sill: 0 });
+  assert.equal(openingHeights({ type: 'door' }).height * 12, 80);
+  assert.deepEqual(openingHeights({ type: 'door', height: 8, sill: 2 }), { height: 8, sill: 0 }); // doors start at the floor
+  assert.deepEqual(openingHeights({ type: 'window', height: 8.5, sill: 0 }), { height: 8.5, sill: 0 });
+  for (const [height, sill] of [[20, 3], [4, 20], [0, -1], [undefined, 7]]) { const h = openingHeights({ type: 'window', height, sill }); assert.ok(h.sill >= 0 && h.height >= 0.5 && h.sill + h.height <= CEILING_FT, JSON.stringify(h)); }
+});
+
+test('heights are read as they are written, in inches or centimeters when too big for feet or meters', () => {
+  const inches = (text) => Math.round(parseHeight(text, 'ft') * 12 * 100) / 100, cm = (text) => Math.round(parseHeight(text, 'm') * 30.48 * 100) / 100;
+  assert.deepEqual(['6\' 8"', '80', '80"', '7', '6.5', '0', "0'"].map(inches), [80, 80, 80, 84, 78, 0, 0]);
+  assert.deepEqual(['2.1', '210', '210cm', '2,03', '0'].map(cm), [210, 210, 210, 203, 0]);
+  assert.deepEqual(['', 'tall', '-3'].map((t) => parseHeight(t, 'ft')), [null, null, null]);
 });

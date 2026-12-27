@@ -1121,6 +1121,60 @@ test('a door can slide, slide into the wall, fold, or be no door at all, each dr
   expect(seen.errors).toEqual([]);
 });
 
+test('a door’s and a window’s height can be set, seen in 3D, undone and saved', async ({ page }) => {
+  const seen = await openEditor(page);
+  await room(page, 5, 5, 25, 25);
+  await tool(page, 'window');
+  await page.mouse.click(...await at(page, 15, 5));
+  await tool(page, 'door');
+  await page.mouse.click(...await at(page, 5, 15));
+  await tool(page, 'select');
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  const tall = page.locator('#prop-tall'), sill = page.locator('#prop-sill'), toast = page.locator('.toast');
+  const set = async (field, text) => { await field.fill(text); await field.press('Enter'); };
+  const [window, door] = ['window', 'door'].map((type) => async () => { const { height, sill } = (await openingsOf(page)).find((o) => o.type === type); return [height, sill].map((v) => (v === undefined ? null : +(v / 50).toFixed(3))); });
+  await page.mouse.click(...await at(page, 15, 5));
+  await expect(tall).toHaveValue('');
+  await expect(tall).toHaveAttribute('placeholder', "4'");
+  await expect(sill).toHaveAttribute('placeholder', "3'");
+  const before = await livePicture(page);
+  await set(sill, '0');
+  await set(tall, '8');
+  expect(await window()).toEqual([8, 0]);
+  await expect(tall).toHaveValue("8'");
+  await expect(sill).toHaveValue("0'");
+  expect(await livePicture(page)).not.toBe(before);
+  await shot(page, 'window-tall');
+  // No higher than the ceiling
+  await set(sill, "2'");
+  await expect(toast).toContainText("The ceiling is 8' 6\" high and this is 8' tall, so it was set to 0' 6\".");
+  expect(await window()).toEqual([8, 0.5]);
+  await set(tall, 'lofty');
+  await expect(toast).toContainText('Type a height like');
+  await expect(tall).toHaveValue("8'");
+  // Emptied, it's the usual again
+  await set(tall, '');
+  await set(sill, '');
+  expect(await window()).toEqual([null, null]);
+  await expect.poll(async () => (await livePicture(page)) === before).toBe(true);
+  // A door has no height off the floor, and 80 is inches
+  await page.mouse.click(...await at(page, 5, 15));
+  await expect(sill).toBeHidden();
+  await expect(tall).toHaveAttribute('placeholder', "6' 8\"");
+  await set(tall, '96');
+  expect(await door()).toEqual([8, null]);
+  await page.locator('#prop-door-kind').selectOption('sliding');
+  expect(await door()).toEqual([8, null]); // still that tall
+  await undo(page);
+  await undo(page);
+  expect(await door()).toEqual([null, null]);
+  // Furniture has its own height, and a wall none
+  await page.mouse.click(...await at(page, 25, 20));
+  await expect(tall).toBeHidden();
+  expect(seen.errors).toEqual([]);
+});
+
 test('the Door tool places the type picked for it, shown before the click, and keeps it', async ({ page }) => {
   const seen = await openEditor(page);
   await room(page, 5, 5, 25, 25);
@@ -2657,7 +2711,7 @@ test('the PDF numbers every door and window and lists their sizes, unless it’s
   // Four rooms, with doors and windows in outside and inside walls, some opening out
   const corners = [[500, 500], [1200, 500], [1900, 500], [500, 1100], [1200, 1100], [1900, 1100], [500, 1700], [1200, 1700], [1900, 1700]].map(([x, y], i) => ({ id: `c${i}`, x, y }));
   const wall = (a, b, ...openings) => ({ id: `w${a}${b}`, startId: `c${a}`, endId: `c${b}`, openings: openings.map((o, i) => ({ id: `o${a}${b}${i}`, position: 0.5, ...o })) });
-  const door = (width, more) => ({ type: 'door', width, ...more }), window = (width, more) => ({ type: 'window', width, ...more });
+  const door = (width, more) => ({ type: 'door', width, ...more }), window = (width, more) => ({ type: 'window', width, height: 250, sill: 100, ...more });
   await load(page, {
     corners,
     walls: [
