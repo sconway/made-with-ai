@@ -1176,6 +1176,7 @@ test('a door type too wide for its wall is said not to fit, and none is placed',
   await expect(page.locator('#selection-info')).toHaveText('No room for a sliding door');
   await page.mouse.click(...await at(page, 11.5, 10));
   expect(await openingsOf(page)).toHaveLength(0);
+  await expect(page.locator('.toast')).toHaveCount(0); // it's said under the plan
   await page.locator('#door-bar-kind').selectOption('open');
   await page.mouse.click(...await at(page, 11.5, 10));
   expect((await openingsOf(page)).map((o) => o.kind)).toEqual(['open']);
@@ -1206,6 +1207,11 @@ for (const [how, width, height] of [['upright', 375, 740], ['sideways', 844, 390
     await page.touchscreen.tap(...await at(page, 20, 10));
     expect((await openingsOf(page)).map((o) => o.kind)).toEqual(['pocket']);
     await shot(page, `door-tool-phone-${how}`);
+    // On the door that's there already
+    await page.touchscreen.tap(...await at(page, 20, 10));
+    await expect(page.locator('.toast')).toHaveText(/^No room for a pocket door here\./);
+    expect(await openingsOf(page)).toHaveLength(1);
+    await shot(page, `door-no-room-${how}`);
     await context.close();
   });
 }
@@ -1260,6 +1266,8 @@ test('every kind of door is in the exports', async ({ page }) => {
   expect(svg.match(/door-frame/g)).toHaveLength(6);
   expect(slots).toHaveLength(1); // one standing free has no wall to slide into
   expect(slots[0]).toContain('fill="white"');
+  const [open] = svg.match(/<rect[^>]*door-frame[^>]*stroke-dasharray[^>]*>/g);
+  expect(open).toMatch(/stroke="#/); // or it's a hole in the wall
   const png = await save('png');
   if (process.env.SHOTS) await writeFile(`${process.env.SHOTS}/door-kinds-export.png`, png);
 });
@@ -2612,6 +2620,35 @@ test('the PDF follows the units and the paper chosen, and spells names in any la
   expect([a3.pages[0].width, a3.pages[0].height].map(Math.round)).toEqual([1191, 842]);
   expect(a3.pages[0].words).toContain('Scale 1:50'); // 9.14 m at 1:25 is a little too wide
   expect(seen.errors).toEqual([]);
+});
+
+test('every kind of door is in the PDF, in a wall and standing free, with the lengths clear of it', async ({ page }) => {
+  await openEditor(page);
+  const kinds = [{}, { double: true }, { kind: 'sliding' }, { kind: 'pocket' }, { kind: 'bifold' }, { kind: 'open' }];
+  // Two rooms, one above the other: doors along the top opening out, and along the middle wall opening down
+  const doors = (id, more) => kinds.map((k, i) => ({ id: `${id}${i}`, type: 'door', position: (i + 0.6) / 6, width: 200, ...k, ...more }));
+  await load(page, {
+    corners: [[500, 500], [2900, 500], [2900, 1000], [500, 1000], [2900, 1500], [500, 1500]].map(([x, y], i) => ({ id: `c${i}`, x, y })),
+    walls: [['t', 0, 1, doors('t')], ['r', 1, 2], ['m', 3, 2, doors('m', { swingInvert: true })], ['l', 3, 0], ['r2', 2, 4], ['b', 4, 5], ['l2', 5, 3]].map(([id, a, b, openings = []]) => ({ id, startId: `c${a}`, endId: `c${b}`, openings })),
+    freeformOpenings: kinds.map((k, i) => ({ id: `f${i}`, type: 'door', start: { x: 600 + i * 400, y: 1350 }, end: { x: 750 + i * 400, y: 1350 }, ...k })),
+  });
+  const { text } = await exportPdf(page), pt = 9 / 50; // 1/8 inch to a foot
+  const shapes = [...text.matchAll(/^q ([^\n]*)\n([\s\S]*?) ?\bQ$/gm)].map(([, how, path]) => {
+    const spots = [...path.matchAll(/(-?[\d.]+) (-?[\d.]+)(?= (?:-?[\d.]+ |[mlc]\b))/g)].map((m) => [+m[1], +m[2]]);
+    const [xs, ys] = [0, 1].map((i) => spots.map((p) => p[i]));
+    return { dashed: / d /.test(how), stroked: / RG /.test(how), brown: /0\.545 0\.271 0\.075 RG/.test(how), curved: / c$/m.test(path), points: spots.length, wide: Math.max(...xs) - Math.min(...xs), tall: Math.max(...ys) - Math.min(...ys) };
+  });
+  const near = (a, b) => Math.abs(a - b) < 0.6, brown = shapes.filter((s) => s.brown);
+  // A swing or a pair of them for each door that has one: two rows in walls, one standing free
+  expect(brown.filter((s) => s.curved)).toHaveLength(6);
+  // An opening is dashed all round, in a wall as much as out of one
+  const open = brown.filter((s) => s.dashed && !s.curved);
+  expect(open.map((s) => Math.round(s.wide / pt)).sort()).toEqual([150, 200, 200]);
+  // Leaves: 1 swinging, 2 double, 2 sliding, 1 pocket, and 4 bifold, or 2 when it's narrow
+  expect(brown.filter((s) => !s.dashed && s.points === 2 && !(s.tall === 0 && near(s.wide, 150 * pt)))).toHaveLength(10 + 10 + 8);
+  // The length over the top wall is beyond the widest swing, 4 ft
+  const over = [...text.matchAll(/ ([\d.]+) ([\d.]+) Tm <343827>/g)].map((m) => +m[2]);
+  expect(Math.max(...over) - Math.min(...over)).toBeGreaterThan((20 + 4) * 9 + 8);
 });
 
 test('an empty plan says what to do instead of making a PDF', async ({ page }) => {

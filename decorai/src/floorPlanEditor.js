@@ -5249,7 +5249,11 @@ const FloorPlanEditor = (() => {
         const end = openingDragEnd(e);
         const spot = end ? { start: projected, end } : standardOpening(wall, projected, currentTool);
         openingPress = null;
-        if (!spot) return;
+        if (!spot) {
+            // Small and touch screens have no line under the plan to say so
+            if (!document.getElementById('selection-info').getClientRects().length) showToast(`No room for ${openingName()} here.`, 'info');
+            return;
+        }
         clearOpeningHover();
         placeOpeningBetweenPoints(wall, spot.start, spot.end, currentTool);
     }
@@ -9418,6 +9422,11 @@ const FloorPlanEditor = (() => {
         // Apply inline styles to door elements
         svgElement.querySelectorAll('.door-frame, .door-slot').forEach(el => {
             el.setAttribute('fill', 'white');
+        });
+        // An opening's dashes are all there is to say it's not a wall that's missing
+        svgElement.querySelectorAll('.door-frame[stroke-dasharray]').forEach(el => {
+            el.setAttribute('stroke', canvas().door);
+            el.setAttribute('stroke-width', '1.5');
         });
         svgElement.querySelectorAll('.door-element .door-swing, .door-swing').forEach(el => {
             el.setAttribute('stroke', canvas().door);
