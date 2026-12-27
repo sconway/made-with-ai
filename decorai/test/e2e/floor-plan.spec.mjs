@@ -5430,3 +5430,96 @@ test('on a phone, every room is furnished from the options', async ({ browser })
   await shot(page, 'furnish-all-phone');
   await context.close();
 });
+
+// ── Home styles ────────────────────────────────────────────────────────────
+const stylesWindow = (page) => page.locator('#home-styles-modal');
+const styleCard = (page, name) => stylesWindow(page).locator('.home-style-card', { has: page.locator('strong', { hasText: new RegExp(`^${name}$`) }) });
+const useStyle = async (page, name) => { await page.locator('#home-style-btn').click(); await styleCard(page, name).click(); await expect(stylesWindow(page)).toHaveCount(0); };
+const looks = (plan) => Object.values(plan.roomFinishes || {}).map((f) => `${f.floor} ${f.wall}`).sort();
+
+test('a home style gives every room its floor and walls, is one undo, and is saved with the plan', async ({ page }) => {
+  await openEditor(page);
+  await page.locator('#home-style-btn').click();
+  await expect(page.locator('.toast')).toContainText('Draw a room first');
+  await load(page, NAMED_PAIR);
+  const before = await state(page);
+  await page.locator('#home-style-btn').click();
+  await expect(stylesWindow(page).locator('.home-style-card')).toHaveCount(9);
+  await expect(stylesWindow(page).locator('[aria-pressed="true"]')).toHaveCount(0);
+  await shot(page, 'home-styles');
+  await page.keyboard.press('Escape');
+  await expect(stylesWindow(page)).toHaveCount(0);
+  await expect(page.locator('#home-style-btn')).toBeFocused();
+  expect(await state(page)).toEqual(before);
+
+  await useStyle(page, 'Farmhouse');
+  await expect(page.locator('.toast').last()).toContainText('Every room now has Farmhouse floors and walls.');
+  const styled = await state(page);
+  expect(looks(styled)).toEqual(['oak cream', 'oak cream', 'oak sage']);
+  expect(styled.homeStyle).toBe('farmhouse');
+  await shot(page, 'home-style-farmhouse');
+  await useStyle(page, 'Coastal');
+  expect(looks(await state(page))).toEqual(['beige-carpet sky', 'light-oak white', 'light-oak white']);
+  await undo(page);
+  expect(await state(page)).toEqual(styled);
+  await undo(page);
+  expect(await state(page)).toEqual(before);
+
+  // Opened again, the plan still has it; another plan doesn't
+  await load(page, styled);
+  await page.locator('#home-style-btn').click();
+  await expect(styleCard(page, 'Farmhouse')).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+  await flipBtn(page).click();
+  expect((await state(page)).homeStyle).toBe('farmhouse');
+  await load(page, NAMED_PAIR);
+  expect((await state(page)).homeStyle).toBeUndefined();
+});
+
+test('a home style reaches the floors that aren’t on screen, and one undo takes it off them all', async ({ page }) => {
+  await openEditor(page);
+  await load(page, HOUSE);
+  const before = await state(page);
+  await useStyle(page, 'Mid-century');
+  const styled = await state(page), upstairs = styled.floors.find((f) => f.plan).plan;
+  expect(looks(styled).length).toBeGreaterThan(0);
+  expect(looks(upstairs)).toHaveLength(looks(styled).length);
+  expect(looks(upstairs)).toContain('walnut sage'); // the bed is up there
+  await goTo(page, '2nd floor');
+  expect(looks((await state(page)).floors.find((f) => f.plan).plan)).toEqual(looks(upstairs));
+  await undo(page);
+  expect(await state(page)).toEqual(before);
+});
+
+test('a render starts with the home’s style, and says what its floor and walls are', async ({ page }) => {
+  await openEditor(page);
+  let sent;
+  await page.route(/\/openai\/image-edit/, (route) => { sent = route.request().postDataJSON(); return route.fulfill({ json: { imageUrls: [sent.imageBase64], savedDesignId: null } }); });
+  await load(page, NAMED_PAIR);
+  await useStyle(page, 'Farmhouse');
+  await page.locator('#generate-3d-room-btn').evaluate((el) => el.click());
+  await expect(page.locator('.rr-style.is-on .rr-style-name')).toHaveText('Farmhouse');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/home-style-render.png` });
+  await page.locator('[data-action="render"]').click();
+  await expect(page.locator('[data-action="redesign"]')).toBeEnabled();
+  expect(sent.prompt).toContain('modern farmhouse interior');
+  expect(sent.prompt).toContain('honey-colored oak planks');
+});
+
+test('on a phone, a home style is picked from the options and the plan is in view after', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  await load(page, NAMED_PAIR);
+  await page.locator('#layout-options-toggle').tap();
+  const [furnish, style] = await Promise.all([furnishAllBtn(page).boundingBox(), page.locator('#home-style-btn').boundingBox()]);
+  expect(style.height).toBeGreaterThanOrEqual(44);
+  expect(style.y).toBe(furnish.y); // side by side, so the options don't cover more of the plan
+  await shot(page, 'home-style-options');
+  await page.locator('#home-style-btn').tap();
+  await expect(styleCard(page, 'Scandinavian')).toBeVisible();
+  expect(await stylesWindow(page).locator('.modal-content').evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+  await shot(page, 'home-styles-phone');
+  await styleCard(page, 'Scandinavian').tap();
+  await expect(page.locator('#home-style-btn')).toBeHidden();
+  expect(looks(await state(page))).toEqual(['light-oak light-gray', 'light-oak white', 'light-oak white']);
+  await context.close();
+});

@@ -15,6 +15,7 @@ import { boxOf, gapsFor, lineUp, linesFor } from './lineUp.js';
 import { FURNITURE_SETS, layOut, setPicture, setWords } from './furnitureSets.js';
 import { findPlace } from './placeFurniture.js';
 import { ROOM_KINDS, furnishRoom, guessKind, kindsOf } from './furnishRoom.js';
+import { finishesFor } from './homeStyles.js';
 import { findTilt, offLevel } from './straighten.js';
 import { canFlatten, flattenPixels, roomAround, trueRatio } from './flatten.js';
 import { findCorners } from './findCorners.js';
@@ -44,6 +45,7 @@ const FloorPlanEditor = (() => {
     let referenceImages = [];
     let importedElements = []; // Track imported SVG elements for selection/deletion
     let roomNames = {}; // room face key -> display name
+    let homeStyle = ''; // the style picked for the whole home, from homeStyles.js
     let roomFinishes = {}; // room face key -> { floor, wall } (see room3d/finishes.js)
     let ceiling = null; // how high this floor's ceiling is, or null for the usual
     let chosenRoom = null; // the key of the room whose floor and walls are open in the panel
@@ -404,6 +406,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('plan-flip-btn')?.addEventListener('click', () => turnWholePlan('flip'));
         document.getElementById('plan-turn-btn')?.addEventListener('click', () => turnWholePlan('turn'));
         document.getElementById('furnish-all-btn')?.addEventListener('click', furnishEveryRoom);
+        document.getElementById('home-style-btn')?.addEventListener('click', showHomeStyles);
         document.getElementById('empty-starters-btn')?.addEventListener('click', showStarters);
         document.getElementById('materials-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); showMaterials(); });
         document.getElementById('export-paper')?.addEventListener('change', (e) => { e.target.dataset.chosen = '1'; });
@@ -6315,6 +6318,46 @@ const FloorPlanEditor = (() => {
         return pieces;
     }
 
+    const isUpstairs = (floor) => floors.indexOf(floor) > floors.findIndex(f => f.id === mainFloorId);
+
+    /** On a phone the options are over the plan: put them away to show what one of them did. */
+    function closeOptions() {
+        const options = document.getElementById('layout-options-toggle');
+        if (options?.getAttribute('aria-expanded') === 'true') options.click();
+    }
+
+    /** Styles for the whole home to pick from (see homeStylesDialog.js). */
+    let stylesTurn = 0, closeStyles = null;
+    async function showHomeStyles() {
+        const turn = ++stylesTurn;
+        closeStyles?.();
+        if (!floors.some(f => (f.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(f)).rooms.length)) {
+            showToast('Draw a room first. Then it can have a style.', 'info');
+            return;
+        }
+        try {
+            const { openHomeStyles } = await import('./homeStylesDialog.js');
+            if (turn === stylesTurn) closeStyles = openHomeStyles({ current: homeStyle, pick: useHomeStyle });
+        } catch (err) {
+            console.error('The home styles did not open:', err);
+            showToast('The home styles didn’t open. Please try again.', 'error');
+        }
+    }
+
+    /** Give every room of every floor the style's floor and wall color, as one step to undo. */
+    function useHomeStyle(style) {
+        deselectAll();
+        addToHistory();
+        homeStyle = style.id;
+        roomFinishes = finishesFor(style, buildRenderPlan(() => ''), isUpstairs(currentFloor()));
+        // A floor put away is never changed, only replaced: undo steps have the same one
+        floors = floors.map(f => (f.plan ? { ...f, plan: { ...f.plan, roomFinishes: finishesFor(style, buildWaitingPlan(f), isUpstairs(f)) } } : f));
+        markChanged();
+        renderRoomFills();
+        closeOptions();
+        showToast(`Every room now has ${style.label} floors and walls. Renders will start with that style.`, 'success');
+    }
+
     /** Fill every empty room on this floor, each for what it seems to be for, as one step to undo. */
     function furnishEveryRoom() {
         if (window.__decoraitHasSubscription !== true) {
@@ -6322,7 +6365,7 @@ const FloorPlanEditor = (() => {
             return;
         }
         const floor = floorToFurnish(), { rooms } = floor.in3D;
-        const kinds = kindsOf(floor.in3D, floors.indexOf(currentFloor()) > floors.findIndex(f => f.id === mainFloorId));
+        const kinds = kindsOf(floor.in3D, isUpstairs(currentFloor()));
         if (!rooms.length) { showToast('Draw a room first. Then it can be furnished.', 'info'); return; }
         const empty = rooms.filter(r => !furniture.some(f => f.typeId !== 'stairs' && pointInPolygon((f.x + f.width / 2) / scale, (f.y + f.height / 2) / scale, r.points)));
         if (!empty.length) { showToast('Every room on this floor has furniture already. Click one to add more.', 'info'); return; }
@@ -6334,9 +6377,7 @@ const FloorPlanEditor = (() => {
         addToHistory();
         // Doing one of them another way is a step of its own, or undoing it would empty them all
         for (const { room, plan } of made) putInRoom(room.key, kinds.get(room.key), plan, null);
-        // On a phone the options are over the plan
-        const options = document.getElementById('layout-options-toggle');
-        if (options?.getAttribute('aria-expanded') === 'true') options.click();
+        closeOptions();
         showToast(`Furnished ${made.length} ${made.length === 1 ? 'room' : 'rooms'}.${left} Click a room to try another layout.`, 'success');
     }
 
@@ -8676,7 +8717,7 @@ const FloorPlanEditor = (() => {
     // History (Undo/Redo) - State-based snapshots
     /** The whole plan. With one floor it's that floor and the settings, as it was before there were more. */
     function saveState() {
-        const settings = { unit, wallThickness, ...(Object.keys(materials).length ? { materials: JSON.parse(JSON.stringify(materials)) } : {}) };
+        const settings = { unit, wallThickness, ...(homeStyle ? { homeStyle } : {}), ...(Object.keys(materials).length ? { materials: JSON.parse(JSON.stringify(materials)) } : {}) };
         if (floors.length < 2) return { ...floorState(), ...settings };
         const planOf = (f) => (f.id === floorId ? floorState() : f.plan);
         return {
@@ -8726,7 +8767,8 @@ const FloorPlanEditor = (() => {
         if (!isPlan(state)) return;
         if (state.wallThickness > 0) wallThickness = state.wallThickness;
         showSettings();
-        const { floors: saved, unit: _unit, wallThickness: _thickness, materials: _materials, ...main } = state;
+        const { floors: saved, unit: _unit, wallThickness: _thickness, materials: _materials, homeStyle: style, ...main } = state;
+        homeStyle = typeof style === 'string' ? style : '';
         const mine = (Array.isArray(saved) && saved.find(f => f?.id && !f.plan)) || ONE_FLOOR;
         const all = Array.isArray(saved) ? saved.filter(f => f === mine || (f?.id && isPlan(f.plan))) : [];
         if (!all.includes(mine)) all.unshift(mine);
@@ -9205,6 +9247,7 @@ const FloorPlanEditor = (() => {
         const seen = own && plan.rooms.find(r => r.key === own.roomKey);
         openRoomRenderDialog(plan, {
             ...(seen ? { initialRoomId: seen.id, initialView: own.view } : {}),
+            styleId: homeStyle,
             generate: async (guide, opts) => {
                 if (typeof window.__decoraitGenerateRoomRender !== 'function') throw new Error('Image generation is unavailable right now.');
                 return window.__decoraitGenerateRoomRender(guide, opts);
@@ -11583,6 +11626,8 @@ const FloorPlanEditor = (() => {
         closeMaterials?.();
         startersTurn++;
         closeStarters?.();
+        stylesTurn++;
+        closeStyles?.();
         closeCheck();
         const unsaved = hasUnsavedChanges && { state: getState(), name: document.getElementById('layout-name-display')?.textContent.trim() || '', saved: { ...plan } };
         openPlan(EMPTY_PLAN);

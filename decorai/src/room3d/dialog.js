@@ -4,21 +4,9 @@
 import { renderGuide, viewpointsFor, describeRoom, roomBrief } from './scene.js';
 import { finishBrief, finishLabel } from './finishes.js';
 import { formatArea, formatLength } from '../planGeometry.js';
+import { ROOM_STYLES } from '../homeStyles.js';
 
-export const ROOM_STYLES = [
-    { id: 'modern', label: 'Modern', desc: 'Clean lines, a neutral palette', swatches: ['#e7e3dc', '#a89f91', '#2b2a28'],
-      prompt: 'modern contemporary interior design, clean lines, neutral palette, designer furniture' },
-    { id: 'scandinavian', label: 'Scandinavian', desc: 'Pale oak, white walls, soft daylight', swatches: ['#f4f1ea', '#d9c4a3', '#9fb2a8'],
-      prompt: 'scandinavian interior, light oak floors, white walls, cozy minimal styling, soft daylight' },
-    { id: 'cozy', label: 'Warm and layered', desc: 'Soft textiles and lamplight', swatches: ['#e9dccb', '#c9a27e', '#8c5a3c'],
-      prompt: 'cozy warm interior, soft layered textiles and rugs, warm lamplight, inviting' },
-    { id: 'minimalist', label: 'Minimal', desc: 'Uncluttered, muted, calm', swatches: ['#f2f2ef', '#cfcac1', '#7d7a73'],
-      prompt: 'minimalist interior, uncluttered, muted tones, refined simple furniture, calm' },
-    { id: 'industrial', label: 'Industrial', desc: 'Brick, concrete and black steel', swatches: ['#9a5b42', '#8d8d88', '#2a2a2a'],
-      prompt: 'industrial loft interior, exposed brick, polished concrete, black steel accents, leather' },
-    { id: 'luxury', label: 'Classic luxury', desc: 'Marble, brass and rich fabrics', swatches: ['#efe9e1', '#b08d57', '#2f3d4a'],
-      prompt: 'luxury interior, elegant furnishings, marble and brass, rich fabrics, sophisticated' }
-];
+export { ROOM_STYLES };
 
 const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -33,15 +21,16 @@ const memory = { styleId: 'modern', renders: new Map() }; // key `${roomKey}` â†
  * @param opts.onRedesign  async (imageUrl, { signal }) => opens a render in the redesign flow, behind this dialog,
  *                         which then closes. Throws a message to show; `signal` aborts if the dialog closes first.
  * @param opts.initialRoomId optional
+ * @param opts.styleId   optional: the home's own style, to start with
  * @param opts.initialView   optional: a view of someone's own in that room, offered before the usual ones
  */
-export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, initialRoomId, initialView } = {}) {
+export function openRoomRenderDialog(plan, { generate, onQuota, onRedesign, initialRoomId, initialView, styleId } = {}) {
     const rooms = plan.rooms;
     if (!rooms.length) return;
     const state = {
         room: rooms.find(r => r.id === initialRoomId) || rooms[0],
         views: [], view: null,
-        style: ROOM_STYLES.find(s => s.id === memory.styleId) || ROOM_STYLES[0],
+        style: ROOM_STYLES.find(s => s.id === styleId) || ROOM_STYLES.find(s => s.id === memory.styleId) || ROOM_STYLES[0],
         guide: null, shown: 'guide', current: null, busy: false, opening: null
     };
     const ownRoom = initialView && state.room;
