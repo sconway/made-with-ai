@@ -2,6 +2,7 @@
 // time, a camera marker shows where the shot is taken from, and the render is built from a 3D
 // guide of the entire floor so doorways, windows and neighboring rooms come out right.
 import { renderGuide, viewpointsFor, describeRoom, roomBrief } from './scene.js';
+import { formatArea, formatLength } from '../planGeometry.js';
 
 export const ROOM_STYLES = [
     { id: 'modern', label: 'Modern', desc: 'Clean lines, a neutral palette', swatches: ['#e7e3dc', '#a89f91', '#2b2a28'],
@@ -260,7 +261,9 @@ export function openRoomRenderDialog(plan, { generate, onQuota, initialRoomId } 
         state.shown = state.current ? 'render' : 'guide';
         const f = describeRoom(plan, room);
         $('.rr-room-name').textContent = room.name || 'Unnamed room';
-        $('.rr-room-facts').textContent = `${Math.round(f.widthFt)} × ${Math.round(f.depthFt)} ft, ${Math.round(f.areaFt)} sq ft`
+        $('.rr-room-facts').textContent = (plan.unit === 'm'
+            ? `${formatLength(f.widthFt, 'm')} × ${formatLength(f.depthFt, 'm')}, ${formatArea(f.areaFt, 'm')}`
+            : `${Math.round(f.widthFt)} × ${Math.round(f.depthFt)} ft, ${formatArea(f.areaFt, 'ft')}`)
             + (f.windows.length ? `, ${f.windows.length} window${f.windows.length === 1 ? '' : 's'}` : '');
         drawPlan(); drawViews(); refreshGuide();
     }

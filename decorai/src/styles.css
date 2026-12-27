@@ -5675,7 +5675,8 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   color: var(--color-text-tertiary);
 }
 
-.property-row input[type="number"] {
+.property-row input[type="number"],
+.property-row input[type="text"] {
   flex: 1;
   padding: 6px 8px;
   border: 1px solid var(--color-border-subtle);
@@ -5684,7 +5685,8 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   width: 60px;
 }
 
-.property-row input[type="number"]:focus {
+.property-row input[type="number"]:focus,
+.property-row input[type="text"]:focus {
   outline: none;
   border-color: var(--primary-color);
 }
@@ -5777,6 +5779,11 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   cursor: pointer;
 }
 
+/* The part of a wall that takes clicks: thin walls are hard to hit when zoomed out. */
+.wall-hit {
+  cursor: pointer;
+}
+
 .wall-line:hover {
   stroke: var(--color-text-secondary);
 }
@@ -5786,7 +5793,8 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 .door-element.selected .door-frame,
-.window-element.selected .window-frame {
+.window-element.selected .window-frame,
+.garage-element.selected .garage-frame {
   stroke: var(--primary-color);
   stroke-width: 3;
 }
@@ -6503,7 +6511,8 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   stroke-dasharray: 4, 2;
 }
 
-.window-element {
+.window-element,
+.garage-element {
   cursor: pointer;
 }
 

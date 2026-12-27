@@ -110,8 +110,6 @@ let subscriptionUsage = { used: 0, limit: 50, remaining: 50 };
 let savedLayoutState = null;
 let savedLayoutId = null;
 let savedLayoutName = null;
-// Currently loaded layout in the editor (so Save updates this one)
-let currentLayoutId = null;
 
 // DOM Elements
 const uploadContainer = document.getElementById('upload-container');
@@ -3136,6 +3134,7 @@ async function handleSubscribeCheckout() {
 
 // Exposed so floorPlanEditor can open the modal
 window.__decoraitShowSubscribeModal = () => openUpgrade('floor-plan');
+window.__decoraitGetUserId = () => currentUser?.id || null;
 window.__decoraitGetAccessToken = () => currentSession?.access_token || null;
 /** For the editors' "Sign in" toast buttons. */
 window.__decoraitShowAuth = (mode = 'login') => showAuthModal(mode);
@@ -3235,29 +3234,32 @@ async function handleSaveLayout() {
     if (!currentUser?.email_confirmed_at || !currentSession?.access_token) return;
     const name = getLayoutNameDisplay();
     await loadFloorPlanEditor();
-    const state = FloorPlanEditor.getState();
+    // `plan` is the one open now: the save lands on it even if another is opened meanwhile
+    const { state, plan } = FloorPlanEditor.getPlan();
     const headers = {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${currentSession.access_token}`
     };
 
     try {
-        const byNameRes = await fetch(
-            `${PROXY_SERVER_URL}/api/layouts/by-name?name=${encodeURIComponent(name)}`,
-            { headers }
-        );
-        let existingId = null;
-        if (byNameRes.ok) {
-            const existing = await byNameRes.json().catch(() => null);
-            existingId = existing?.id || null;
-            if (existingId) {
+        let targetId = plan.id;
+        // A new plan, or a new name: it may be taken
+        if (!plan.id || plan.name !== name) {
+            const byNameRes = await fetch(
+                `${PROXY_SERVER_URL}/api/layouts/by-name?name=${encodeURIComponent(name)}`,
+                { headers }
+            );
+            if (!byNameRes.ok && byNameRes.status !== 404) throw new Error('Failed to save');
+            const taken = byNameRes.ok ? (await byNameRes.json().catch(() => null))?.id : null;
+            if (taken && taken !== plan.id) {
                 const proceed = await showConfirmDialog(
-                    `A layout named "${name}" already exists. Overwrite it? The current saved version will be replaced.`,
+                    `Another layout named "${name}" already exists. Overwrite it? The current saved version will be replaced.`,
                     'Overwrite layout',
                     'Overwrite',
                     'Cancel'
                 );
                 if (!proceed) return;
+                targetId = taken;
             }
         }
 
@@ -3268,39 +3270,17 @@ async function handleSaveLayout() {
             } catch (_) {}
         }
 
-        let targetId = null;
-        if (existingId) {
-            const res = await fetch(`${PROXY_SERVER_URL}/api/layouts/${existingId}`, {
-                method: 'PUT',
-                headers,
-                body: JSON.stringify({ name, state, preview_data_url: previewDataUrl })
-            });
-            if (!res.ok) {
-                const err = await res.json().catch(() => ({}));
-                throw new Error(err.error || 'Failed to save');
-            }
-            const data = await res.json().catch(() => ({}));
-            targetId = data?.id || existingId;
-        } else {
-            const res = await fetch(`${PROXY_SERVER_URL}/api/layouts`, {
-                method: 'POST',
-                headers,
-                body: JSON.stringify({ name, state, preview_data_url: previewDataUrl })
-            });
-            if (!res.ok) {
-                const err = await res.json().catch(() => ({}));
-                throw new Error(err.error || 'Failed to save');
-            }
-            const data = await res.json().catch(() => ({}));
-            targetId = data?.id || null;
-        }
-
-        if (targetId) {
-            currentLayoutId = targetId;
-            if (typeof window.__decoraitCurrentLayoutId !== 'undefined') window.__decoraitCurrentLayoutId = targetId;
-        }
+        const body = JSON.stringify({ name, state, preview_data_url: previewDataUrl });
+        const create = () => fetch(`${PROXY_SERVER_URL}/api/layouts`, { method: 'POST', headers, body });
+        let res = targetId
+            ? await fetch(`${PROXY_SERVER_URL}/api/layouts/${targetId}`, { method: 'PUT', headers, body })
+            : await create();
+        // Deleted since it was opened (on another device, say): save it as a new one
+        if (targetId && res.status === 404) res = await create();
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || 'Failed to save');
         showLayoutSaveToast('Layout saved.');
-        if (typeof FloorPlanEditor.markSaved === 'function') FloorPlanEditor.markSaved();
+        FloorPlanEditor.markSaved(state, plan, { id: data.id || targetId, name });
         refreshLayoutsList(true);
     } catch (e) {
         showLayoutSaveToast(`Couldn\u2019t save your layout${e?.message && e.message !== 'Failed to save' ? `: ${e.message}` : '.'}`, true, () => handleSaveLayout());
@@ -3468,9 +3448,8 @@ async function loadLayoutById(id) {
         if (!res.ok) throw new Error('Failed to load layout');
         const data = await res.json();
         await loadFloorPlanEditor();
-        FloorPlanEditor.loadState(data.state);
-        currentLayoutId = id;
-        if (typeof window.__decoraitCurrentLayoutId !== 'undefined') window.__decoraitCurrentLayoutId = id;
+        if (!await FloorPlanEditor.confirmReplace()) return;
+        FloorPlanEditor.loadState(data.state, { id, name: data.name || DEFAULT_LAYOUT_NAME });
         setLayoutNameDisplay(data.name || DEFAULT_LAYOUT_NAME);
         showLayoutSaveToast('Layout loaded.');
         const panel = document.getElementById('my-layouts-panel');
@@ -3496,8 +3475,7 @@ async function deleteLayoutById(id) {
             headers: { Authorization: `Bearer ${currentSession.access_token}` }
         });
         if (!res.ok) throw new Error('Failed to delete');
-        if (currentLayoutId === id) currentLayoutId = null;
-        if (typeof window.__decoraitCurrentLayoutId !== 'undefined' && window.__decoraitCurrentLayoutId === id) window.__decoraitCurrentLayoutId = null;
+        FloorPlanEditor?.forgetSaved(id);
         refreshLayoutsList();
         showLayoutSaveToast('Layout deleted.');
         return true;

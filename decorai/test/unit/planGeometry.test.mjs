@@ -1,0 +1,208 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls,
+  parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
+} from '../../src/planGeometry.js';
+
+/** A plan from corner points and [from, to, extras] walls. */
+function plan(points, pairs) {
+  const corners = points.map(([x, y], i) => ({ id: `c${i}`, x, y, walls: [] }));
+  const walls = pairs.map(([a, b, extra = {}], i) => {
+    const w = { id: `w${i}`, start: corners[a], end: corners[b], openings: [], ...extra };
+    corners[a].walls.push(w);
+    corners[b].walls.push(w);
+    return w;
+  });
+  return { corners, walls };
+}
+let n = 0;
+const newId = (kind) => `${kind}-new-${n++}`;
+const box = (x1, y1, x2, y2) => [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+const loop = (at = 0) => [[at, at + 1], [at + 1, at + 2], [at + 2, at + 3], [at + 3, at]];
+const areas = (walls) => findRooms(walls).map((r) => Math.round(r.areaPx)).sort((a, b) => a - b);
+/** Every wall knows its corners and every corner its walls. */
+function assertLinked(p) {
+  for (const w of p.walls) for (const c of [w.start, w.end]) {
+    assert.ok(p.corners.includes(c), `${w.id} ends on a corner of the plan`);
+    assert.ok(c.walls.includes(w), `${c.id} knows ${w.id}`);
+  }
+  for (const c of p.corners) for (const w of c.walls) assert.ok(p.walls.includes(w), `${c.id} only knows real walls`);
+}
+
+// ── Units ──
+
+test('meters convert the value, not just the label', () => {
+  assert.equal(formatArea(313.4, 'm'), '29.1 sq m');
+  assert.equal(formatArea(313.4, 'ft'), '313 sq ft');
+  assert.equal(formatLength(20, 'm'), '6.10m');
+  assert.equal(formatLength(12.5, 'ft'), `12' 6"`);
+  assert.equal(formatLength(11.999, 'ft'), `12'`);
+  assert.equal(formatLength(-0.5, 'ft'), `-0' 6"`);
+  assert.equal(formatLength(12 + 7.5 / 12, 'ft', 1), `12' 7.5"`);
+});
+
+test('typed lengths: feet and inches, decimals, meters; anything else is refused', () => {
+  for (const s of ['12.5', "12' 6\"", '12’6”', '12 ft 6 in', '150"', "12'6"]) assert.equal(parseLength(s, 'ft'), 12.5, s);
+  assert.equal(parseLength('3.81m', 'm'), toFeet(3.81, 'm'));
+  assert.equal(parseLength('3,81', 'm'), toFeet(3.81, 'm'));
+  assert.ok(Math.abs(parseLength('381 cm', 'm') - 12.5) < 1e-9);
+  for (const s of ['', '0', '-4', 'abc', '12 13', null]) assert.equal(parseLength(s, 'ft'), null, String(s));
+});
+
+// ── Rooms ──
+
+test('two equal rooms are two rooms', () => {
+  const p = plan([[0, 0], [100, 0], [200, 0], [200, 100], [100, 100], [0, 100]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0], [1, 4]]);
+  assert.deepEqual(areas(p.walls), [10000, 10000]);
+});
+
+test('rooms are found in plans whose walls overlap or cross without being joined', () => {
+  const next = plan([...box(0, 0, 200, 200), ...box(200, 0, 300, 100)], [...loop(), ...loop(4)]);
+  assert.deepEqual(areas(next.walls), [10000, 40000]);
+  const crossed = plan([...box(0, 0, 200, 100), [50, -30], [50, 130]], [...loop(), [4, 5]]);
+  assert.deepEqual(areas(crossed.walls), [5000, 15000]);
+});
+
+test('an outline drawn around the rooms is not a room; a wall that leads nowhere changes nothing', () => {
+  const p = plan([...box(0, 0, 2000, 1000), ...box(-4, -4, 2004, 1004)], [...loop(), ...loop(4)]);
+  assert.deepEqual(areas(p.walls), [2000000]);
+  const stub = plan([...box(0, 0, 200, 100), [100, 0], [100, 50]], [...loop(), [4, 5]]);
+  assert.deepEqual(areas(stub.walls), [20000]);
+  assert.equal(findRooms(stub.walls)[0].points.length, 4);
+});
+
+test('a curved wall counts toward the area', () => {
+  const p = plan(box(0, 0, 200, 100), [[0, 1], [1, 2], [2, 3], [3, 0, { control: { x: -100, y: 50 } }]]);
+  // A quadratic curve adds two thirds of the triangle to its control point.
+  assert.ok(Math.abs(areas(p.walls)[0] - (20000 + (2 / 3) * 5000)) < 40);
+  assert.equal(wallPoints(p.walls[3]).length, 17);
+});
+
+test('the interior point of an L-shaped room is inside it', () => {
+  const l = [[0, 0], [300, 0], [300, 20], [20, 20], [20, 300], [0, 300]].map(([x, y]) => ({ x, y }));
+  const at = interiorPoint(l);
+  assert.ok(pointInPolygon(at.x, at.y, l));
+});
+
+// ── Room names ──
+
+test('names follow their rooms when walls move, even far, and next to other named rooms', () => {
+  const p = plan([[0, 0], [100, 0], [300, 0], [300, 100], [100, 100], [0, 100]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0], [1, 4]]);
+  const before = findRooms(p.walls);
+  const small = before.find((r) => r.areaPx === 10000), big = before.find((r) => r.areaPx === 20000);
+  p.corners[1].x = 250;
+  p.corners[4].x = 250;
+  const after = findRooms(p.walls);
+  const names = carryRoomNames({ [small.key]: 'Hall', [big.key]: 'Kitchen' }, before, after);
+  assert.deepEqual(after.map((r) => [Math.round(r.areaPx), names[r.key]]).sort((a, b) => a[0] - b[0]), [[5000, 'Kitchen'], [25000, 'Hall']]);
+  assert.equal(Object.keys(names).length, 2);
+});
+
+test('a loaded plan matches names by where the room was; a removed room takes its name with it only on delete', () => {
+  const rooms = findRooms(plan(box(0, 0, 200, 100), loop()).walls);
+  assert.equal(carryRoomNames({ 'room-90-40': 'Den' }, [], rooms)[rooms[0].key], 'Den');
+  assert.deepEqual(carryRoomNames({ 'room-900-40': 'Den' }, [], rooms), { 'room-900-40': 'Den' });
+  const names = { [rooms[0].key]: 'Den' };
+  const corners = (n) => [0, 1, 2, 3].slice(0, n).map((i) => ({ id: `c${i}` }));
+  assert.deepEqual(dropLostRoomNames(names, rooms, corners(4)), names, 'a missing wall keeps the name');
+  assert.deepEqual(dropLostRoomNames(names, rooms, corners(2)), {}, 'a deleted room does not');
+});
+
+// ── Joining walls ──
+
+test('a room drawn against a taller one shares its wall', () => {
+  const p = plan([...box(0, 0, 200, 200), ...box(200, 0, 300, 100)], [...loop(), ...loop(4)]);
+  joinWalls(p, p.walls.slice(4), newId);
+  assertLinked(p);
+  assert.equal(p.walls.length, 8);
+  assert.equal(p.corners.length, 7);
+  assert.deepEqual(areas(p.walls), [10000, 40000]);
+  const pairs = p.walls.map((w) => [w.start.id, w.end.id].sort().join());
+  assert.equal(new Set(pairs).size, pairs.length, 'no wall lies on another');
+});
+
+test('a room drawn over the middle of a longer wall splits it twice, and crossing walls join', () => {
+  const p = plan([...box(0, 0, 200, 300), ...box(200, 100, 300, 200)], [...loop(), ...loop(4)]);
+  joinWalls(p, p.walls.slice(4), newId);
+  assertLinked(p);
+  assert.equal(p.walls.length, 9);
+  const x = plan([...box(0, 0, 200, 100), [50, -30], [50, 130]], [...loop(), [4, 5]]);
+  joinWalls(x, x.walls.slice(4), newId);
+  assertLinked(x);
+  assert.equal(x.walls.length, 9);
+  assert.equal(x.corners.length, 8);
+});
+
+test('joining keeps doors where they were, and never cuts through one', () => {
+  const door = (position) => ({ openings: [{ id: 'd', type: 'door', position, width: 30 }] });
+  const p = plan([...box(0, 0, 200, 200), ...box(200, 0, 300, 100)], [[0, 1], [1, 2, door(0.75)], [2, 3], [3, 0], ...loop(4)]);
+  joinWalls(p, p.walls.slice(4), newId);
+  const w = p.walls.find((o) => o.openings.length);
+  assert.equal(p.walls.flatMap((o) => o.openings).length, 1);
+  assert.equal(w.start.y + w.openings[0].position * (w.end.y - w.start.y), 150);
+  const blocked = plan([...box(0, 0, 200, 200), [100, 100], [300, 100]], [[0, 1], [1, 2, door(0.5)], [2, 3], [3, 0], [4, 5]]);
+  joinWalls(blocked, blocked.walls.slice(4), newId);
+  assertLinked(blocked);
+  assert.equal(blocked.walls.find((o) => o.id === 'w1').openings[0].position, 0.5);
+});
+
+// ── Exact lengths ──
+
+test('typing a length moves the far side of the room and keeps it square', () => {
+  const p = plan([[0, 0], [200, 0], [200, 100], [0, 100]], [[0, 1], [1, 2], [2, 3, { openings: [{ id: 'd', type: 'door', position: 0.75, width: 30 }] }], [3, 0]]);
+  assert.equal(resizeWall(p.walls[0], 250), true);
+  assert.deepEqual(p.corners.map((c) => [c.x, c.y]), [[0, 0], [250, 0], [250, 100], [0, 100]]);
+  // The door on the wall opposite stays 50 from the side that didn't move.
+  assert.equal(250 - p.walls[2].openings[0].position * 250, 50);
+});
+
+test('a length that would crush another wall or a door is refused, and nothing moves', () => {
+  const p = plan([[0, 0], [100, 0], [300, 0], [300, 100], [100, 100], [0, 100]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0], [1, 4]]);
+  assert.equal(resizeWall(p.walls[0], 301), false);
+  assert.equal(p.corners[1].x, 100);
+  assert.equal(resizeWall(p.walls[0], 0), false);
+  p.walls[1].openings.push({ id: 'd', type: 'door', position: 0.5, width: 60 });
+  assert.equal(resizeWall(p.walls[0], 260), false);
+  assert.equal(resizeWall(p.walls[0], 220), true);
+});
+
+// ── Doors and windows ──
+
+test('a door swings from its open leaf to the other jamb, a quarter turn about the hinge', () => {
+  for (const right of [false, true]) {
+    const { hinge, leafEnd, arc } = doorSwing(150, right);
+    const [, x1, y1, , rx, ry, , , sweep, x2, y2] = arc.split(' ').map(Number);
+    assert.equal(hinge, right ? 75 : -75);
+    assert.deepEqual([x1, y1], [hinge, leafEnd]);
+    assert.deepEqual([x2, y2], [-hinge, 0]);
+    assert.deepEqual([rx, ry], [150, 150]);
+    // Swept the way that bulges away from the hinge: clockwise on screen from a left hinge.
+    assert.equal(sweep, right ? 0 : 1);
+  }
+});
+
+const wall3d = (ax, ay, bx, by, openings = []) => ({ a: { x: ax, y: ay }, b: { x: bx, y: by }, thickness: 0.375, openings });
+const free = (type, ax, ay, bx, by) => ({ type, start: { x: ax, y: ay }, end: { x: bx, y: by } });
+
+test('a free-standing door on a wall becomes an opening in it, whichever way it was drawn', () => {
+  const walls = [wall3d(0, 0, 10, 0), wall3d(10, 0, 10, 10)];
+  for (const door of [free('door', 2, 0.1, 5, 0.1), free('door', 5, 0.1, 2, 0.1)]) {
+    const out = placeFreeOpenings(walls, [door], 0.375);
+    assert.equal(out.length, 2);
+    assert.deepEqual(out[0].openings, [{ type: 'door', position: 0.35, width: 3 }]);
+    assert.deepEqual(out[1].openings, []);
+  }
+  assert.deepEqual(walls[0].openings, [], 'the plan itself is left alone');
+});
+
+test('a free-standing window off any wall, or in the gap between two, brings its own piece of wall', () => {
+  const alone = placeFreeOpenings([wall3d(0, 0, 10, 0)], [free('window', 2, 5, 6, 5)], 0.4);
+  assert.deepEqual(alone[1], { a: { x: 2, y: 5 }, b: { x: 6, y: 5 }, thickness: 0.4, openings: [{ type: 'window', position: 0.5, width: 4 }] });
+  const gap = placeFreeOpenings([wall3d(0, 0, 4, 0), wall3d(7, 0, 12, 0)], [free('door', 4, 0, 7, 0)], 0.4);
+  assert.equal(gap.length, 3);
+  assert.deepEqual(gap.map((w) => w.openings.length), [0, 0, 1]);
+  assert.deepEqual([gap[2].a.x, gap[2].b.x], [4, 7]);
+  // Across a wall rather than along it: not a hole in that wall.
+  assert.deepEqual(placeFreeOpenings([wall3d(0, 0, 10, 0)], [free('door', 5, -2, 5, 2)], 0.4).map((w) => w.openings.length), [0, 1]);
+});

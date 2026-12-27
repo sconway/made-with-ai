@@ -2,6 +2,11 @@ import feather from 'feather-icons';
 import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
+import {
+    carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, fromFeet, gridStepFeet, interiorPoint,
+    joinWalls, mergeDuplicateWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, splitWall, toFeet, wallPoints,
+} from './planGeometry.js';
+import { clearPlanDraft, loadPlanDraft, savePlanDraft } from './planDraft.js';
 
 // ==========================================
 // FLOOR PLAN EDITOR
@@ -27,6 +32,7 @@ const FloorPlanEditor = (() => {
     let referenceImages = [];
     let importedElements = []; // Track imported SVG elements for selection/deletion
     let roomNames = {}; // room face key -> display name
+    let lastRooms = []; // the rooms as last drawn, so names can follow them when walls move
     let undoStack = [];
     let redoStack = [];
     let hasUnsavedChanges = false;
@@ -58,21 +64,23 @@ const FloorPlanEditor = (() => {
     let openingPreview = null;
     
     // Settings
-    let scale = 50; // pixels per foot (must match gridSize)
+    let scale = 50; // pixels per foot
     let unit = 'ft';
-    let wallThickness = 8;
+    const INCH = scale / 12;
+    const DEFAULT_WALL_THICKNESS = 4.5 * INCH; // a usual inside wall: 2×4 studs and drywall
+    let wallThickness = DEFAULT_WALL_THICKNESS;
     /** Imported plans carry a real thickness per wall; hand-drawn walls use the global setting. */
     const thicknessOf = (wall) => (wall && wall.thickness > 0 ? wall.thickness : wallThickness);
     let showGrid = true;
     let snapToGrid = true;
     let showDimensions = true;
-    let gridSize = 50; // pixels per grid unit (1 foot = 50 pixels)
-    /** Furniture uses a finer snap than walls (quarter-foot) so placement and drags move in smaller steps */
-    const FURNITURE_GRID_DIVISOR = 4;
-    let snapDistance = 30; // pixels for corner snapping
-    let cornerAngleSnapDistance = 25; // pixels: when moving a corner, snap to 90°/180° positions within this
-    let snapRelease = 45; // pixels to break free once snapped (hysteresis)
-    let axisSnapThreshold = 25; // pixels: snap to horizontal/vertical when within this
+    /** How near the pointer has to come to snap, in pixels on the screen (the Snap threshold slider). */
+    let snapPixels = 10;
+    // The same reach on the plan, so zooming in makes snapping finer
+    const snapDistance = () => snapPixels / zoom;
+    const cornerAngleSnapDistance = () => snapPixels * 0.8 / zoom; // when moving a corner, to 90°/180° positions
+    const snapRelease = () => snapPixels * 1.5 / zoom; // to break free once snapped (hysteresis)
+    const axisSnapThreshold = () => snapPixels * 0.9 / zoom; // to level or upright, and in line with other corners
     let angleSnapDegrees = 2.5; // degrees: snap to 90°/180° only when very close (connecting lines)
     let currentSnapTarget = null; // { x, y, type } — tracks the active magnetic snap
     let alignmentGuides = []; // [{ corner, axis }] — extension lines shown while drawing
@@ -327,8 +335,10 @@ const FloorPlanEditor = (() => {
         
         // Settings
         document.getElementById('unit-select')?.addEventListener('change', (e) => {
-            unit = e.target.value;
+            setUnit(e.target.value);
             redrawAll();
+            // Saved with the plan, so it's a change to it (if there is one yet)
+            if (walls.length || furniture.length || labels.length || freeformOpenings.length) markChanged();
         });
         
         document.getElementById('show-grid')?.addEventListener('change', (e) => {
@@ -346,11 +356,8 @@ const FloorPlanEditor = (() => {
         const snapThresholdValueEl = document.getElementById('snap-threshold-value');
         if (snapThresholdEl) {
             snapThresholdEl.addEventListener('input', (e) => {
-                const val = parseInt(e.target.value, 10);
-                snapDistance = val;
-                snapRelease = Math.min(60, Math.max(val + 15, 40));
-                axisSnapThreshold = Math.max(14, Math.round(val * 0.9));
-                if (snapThresholdValueEl) snapThresholdValueEl.textContent = val + 'px';
+                snapPixels = parseInt(e.target.value, 10);
+                if (snapThresholdValueEl) snapThresholdValueEl.textContent = snapPixels + 'px';
             });
         }
         
@@ -362,15 +369,19 @@ const FloorPlanEditor = (() => {
         });
         
         document.getElementById('wall-thickness')?.addEventListener('input', (e) => {
-            wallThickness = parseInt(e.target.value);
-            document.getElementById('wall-thickness-value').textContent = wallThickness + 'px';
-            redrawWalls();
+            // One undo step for the whole slide
+            if (!gestureStart) beginGesture();
+            wallThickness = parseFloat(e.target.value) * INCH;
+            showSettings();
+            redrawAll();
         });
+        
+        document.getElementById('wall-thickness')?.addEventListener('change', commitGesture);
         
         // Zoom controls
         document.getElementById('zoom-in-btn')?.addEventListener('click', () => setZoom(zoom + 0.1));
         document.getElementById('zoom-out-btn')?.addEventListener('click', () => setZoom(zoom - 0.1));
-        document.getElementById('zoom-fit-btn')?.addEventListener('click', fitToScreen);
+        document.getElementById('zoom-fit-btn')?.addEventListener('click', fitToContent);
 
         // Import floor plan from image
         const importBtn = document.getElementById('import-floor-plan-btn');
@@ -413,8 +424,12 @@ const FloorPlanEditor = (() => {
             if (gridBg) gridBg.style.display = showGrid ? 'block' : 'none';
         }
         
+        // A tab put away may never come back: don't wait for the timer
+        document.addEventListener('visibilitychange', () => { if (document.hidden) saveDraft(); });
+
         // Warn when leaving the page with unsaved changes (tab close, refresh, navigate away)
         window.addEventListener('beforeunload', (e) => {
+            saveDraft();
             if (layoutEditorScreen && !layoutEditorScreen.classList.contains('hidden') && hasUnsavedChanges) {
                 e.preventDefault();
                 e.returnValue = '';
@@ -450,6 +465,7 @@ const FloorPlanEditor = (() => {
         });
         
         // Properties panel
+        document.getElementById('prop-length')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('prop-width')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('prop-height')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('prop-rotation')?.addEventListener('change', updateSelectedProperties);
@@ -810,22 +826,24 @@ const FloorPlanEditor = (() => {
             && !window.__decoraitRequireEmailConfirmed('the layout editor')) {
             return;
         }
+        const firstOpen = !draftChecked;
         layoutEditorScreen.classList.remove('hidden');
         document.body.classList.add('layout-editor-active');
         document.body.style.overflow = 'hidden';
         const stateToRestore = typeof window.__decoraitGetLayoutStateToRestore === 'function' ? window.__decoraitGetLayoutStateToRestore() : null;
-        if (stateToRestore) {
+        if (stateToRestore && !hasUnsavedChanges) {
             const state = stateToRestore && (stateToRestore.state !== undefined ? stateToRestore.state : stateToRestore);
-            if (state) restoreState(state);
-            if (stateToRestore && stateToRestore.layoutId) window.__decoraitCurrentLayoutId = stateToRestore.layoutId;
+            openPlan(state, { id: stateToRestore.layoutId || null, name: stateToRestore.name });
         }
         const layoutName = (stateToRestore && stateToRestore.name) || 'Untitled layout';
-        if (typeof window.__decoraitOnLayoutEditorShown === 'function') window.__decoraitOnLayoutEditorShown({ name: layoutName });
+        // Coming back to a plan that's still here: it keeps the name it had
+        if ((firstOpen || stateToRestore) && !hasUnsavedChanges && typeof window.__decoraitOnLayoutEditorShown === 'function') window.__decoraitOnLayoutEditorShown({ name: layoutName });
         feather.replace();
         initRulers();
         setInitialZoom();
         applySubscriptionRestrictions();
         updateRoomFillInteraction();
+        if (firstOpen) draftChecked = restoreDraft(layoutName);
     }
 
     function applySubscriptionRestrictions() {
@@ -930,7 +948,7 @@ const FloorPlanEditor = (() => {
             let proceed = true;
             if (window.showConfirmDialog) {
                 proceed = await window.showConfirmDialog(
-                    'You have unsaved changes. Leave without exporting?',
+                    'You have unsaved changes. Leave without saving?',
                     'Unsaved changes',
                     'Leave',
                     'Cancel'
@@ -973,15 +991,49 @@ const FloorPlanEditor = (() => {
         let x = (e.clientX - rect.left - panOffset.x) / zoom;
         let y = (e.clientY - rect.top - panOffset.y) / zoom;
         
-        if (snapToGrid && !forceNoSnap) {
-            x = Math.round(x / gridSize) * gridSize;
-            y = Math.round(y / gridSize) * gridSize;
+        return snapToGrid && !forceNoSnap ? gridPoint({ x, y }) : { x, y };
+    }
+
+    /** The nearest point of the grid everything snaps to: 3 inches, or 10 cm in meters. */
+    function gridPoint(p) {
+        const step = gridStepFeet(unit) * scale;
+        return { x: Math.round(p.x / step) * step, y: Math.round(p.y / step) * step };
+    }
+
+    function setUnit(next) {
+        unit = next === 'm' ? 'm' : 'ft';
+        updateGridPattern();
+        updateRulers();
+        showSettings();
+    }
+
+    /** Show the plan's own settings on their controls. */
+    function showSettings() {
+        const inches = Math.round(wallThickness / INCH * 10) / 10;
+        document.getElementById('unit-select').value = unit;
+        document.getElementById('wall-thickness').value = inches;
+        document.getElementById('wall-thickness-value').textContent = unit === 'm' ? `${Math.round(inches * 2.54)} cm` : `${inches}"`;
+    }
+
+    /** Draw the background grid in the chosen unit: a line per snap step, per foot or meter, and per five of those. */
+    function updateGridPattern() {
+        const step = gridStepFeet(unit) * scale;
+        const one = toFeet(1, unit) * scale;
+        for (const [id, size, inner] of [['grid-small', step], ['grid-medium', one, 'rect'], ['grid-large', one * 5, 'rect']]) {
+            const pattern = document.getElementById(id);
+            if (!pattern) continue;
+            pattern.setAttribute('width', size);
+            pattern.setAttribute('height', size);
+            pattern.querySelector('path').setAttribute('d', `M ${size} 0 L 0 0 0 ${size}`);
+            const rect = inner && pattern.querySelector(inner);
+            if (rect) { rect.setAttribute('width', size); rect.setAttribute('height', size); }
         }
-        
-        return { x, y };
     }
     
     function handleMouseDown(e) {
+        // Take a size being typed before this press can change what's selected
+        if (document.activeElement?.closest?.('#properties-panel')) document.activeElement.blur();
+
         // Check for panning (Space, Cmd/Ctrl + drag)
         if (spacePanHeld || e.metaKey || e.ctrlKey) {
             isPanning = true;
@@ -1002,7 +1054,7 @@ const FloorPlanEditor = (() => {
                 scaleHandle = corner;
                 scaleBBoxStart = getSelectionBBox();
                 scaleStartPositions = snapshotPositions();
-                addToHistory();
+                beginGesture();
                 svg.style.cursor = target.style.cursor;
                 e.preventDefault();
                 return;
@@ -1010,7 +1062,7 @@ const FloorPlanEditor = (() => {
             
             // Check if clicking on the selection bounding box (drag to move)
             if (target.classList.contains('scale-bbox')) {
-                addToHistory(); // Save pre-drag state so undo restores positions (not post-drag)
+                beginGesture(); // Save pre-drag state so undo restores positions (not post-drag)
                 isDragging = true;
                 dragTarget = { type: 'selection-bbox', element: null };
                 dragOffset = { x: pos.x, y: pos.y };
@@ -1026,7 +1078,7 @@ const FloorPlanEditor = (() => {
             if (target.closest('.selection-rotation-handle')) {
                 const bbox = getSelectionBBox();
                 if (bbox && selectedElements.length > 0) {
-                    addToHistory(); // Pre-rotation state for undo
+                    beginGesture(); // Pre-rotation state for undo
                     isRotatingSelection = true;
                     selectionRotationCenter = { x: bbox.x + bbox.width / 2, y: bbox.y + bbox.height / 2 };
                     selectionRotationStart = Math.atan2(pos.y - selectionRotationCenter.y, pos.x - selectionRotationCenter.x) * 180 / Math.PI;
@@ -1041,7 +1093,7 @@ const FloorPlanEditor = (() => {
                 const furnitureId = handleEl.dataset.furnitureId;
                 const item = furniture.find(f => f.id === furnitureId);
                 if (item) {
-                    addToHistory(); // Pre-rotation state for undo
+                    beginGesture(); // Pre-rotation state for undo
                     isRotating = true;
                     rotationTarget = item;
                     // Calculate initial angle from furniture center to mouse
@@ -1058,7 +1110,7 @@ const FloorPlanEditor = (() => {
                 const cornerId = target.dataset.cornerId;
                 const corner = corners.find(c => c.id === cornerId);
                 if (corner) {
-                    addToHistory(); // Pre-drag / pre-gesture state for undo
+                    beginGesture(); // Pre-drag / pre-gesture state for undo
                     isDragging = true;
                     dragTarget = { type: 'corner', element: corner };
                     return;
@@ -1076,7 +1128,7 @@ const FloorPlanEditor = (() => {
                     } else if (!isElementSelected(item, 'furniture')) {
                         selectElement(item, 'furniture');
                     }
-                    addToHistory(); // Pre-drag state for undo
+                    beginGesture(); // Pre-drag state for undo
                     isDragging = true;
                     dragTarget = { type: 'furniture', element: item };
                     dragOffset = { x: pos.x - item.x, y: pos.y - item.y };
@@ -1094,7 +1146,7 @@ const FloorPlanEditor = (() => {
                     } else if (!isElementSelected(label, 'label')) {
                         selectElement(label, 'label');
                     }
-                    addToHistory(); // Pre-drag state for undo
+                    beginGesture(); // Pre-drag state for undo
                     isDragging = true;
                     dragTarget = { type: 'label', element: label };
                     dragOffset = { x: pos.x - label.x, y: pos.y - label.y };
@@ -1117,7 +1169,7 @@ const FloorPlanEditor = (() => {
                     }
                     const refOnly =
                         selectedElements.length > 0 && selectedElements.every(s => s.type === 'referenceImage');
-                    addToHistory(); // Pre-drag state for undo
+                    beginGesture(); // Pre-drag state for undo
                     isDragging = true;
                     dragTarget = { type: 'referenceImage' };
                     if (refOnly && selectedElements.length === 1) {
@@ -1180,7 +1232,7 @@ const FloorPlanEditor = (() => {
             }
             
             // Check if clicking on a door or window (opening)
-            const openingEl = target.closest('.door-element') || target.closest('.window-element');
+            const openingEl = target.closest('.door-element, .window-element, .garage-element');
             if (openingEl) {
                 const wallId = openingEl.dataset.wallId;
                 const openingId = openingEl.dataset.openingId;
@@ -1198,7 +1250,7 @@ const FloorPlanEditor = (() => {
                     if (!isElementSelected(payload, 'opening')) {
                         selectElement(payload, 'opening');
                     }
-                    addToHistory(); // Pre-drag state for undo
+                    beginGesture(); // Pre-drag state for undo
                     isDragging = true;
                     dragTarget = { type: 'opening' };
                     dragOffset = { x: pos.x, y: pos.y };
@@ -1207,30 +1259,27 @@ const FloorPlanEditor = (() => {
             }
             
             // Check if clicking on a wall — but if click is near a corner, select/drag the corner instead
-            if (target.classList.contains('wall-line')) {
+            const clickedWall = wallOf(target);
+            if (clickedWall) {
                 const nearbyCorner = findNearbyCorner(pos);
                 if (nearbyCorner) {
                     deselectAll();
-                    addToHistory(); // Pre-drag state for undo
+                    beginGesture(); // Pre-drag state for undo
                     isDragging = true;
                     dragTarget = { type: 'corner', element: nearbyCorner };
                     return;
                 }
-                const wallId = target.dataset.wallId;
-                const wall = walls.find(w => w.id === wallId);
-                if (wall) {
-                    if (e.shiftKey) {
-                        addToSelection(wall, 'wall');
-                    } else if (!isElementSelected(wall, 'wall')) {
-                        selectElement(wall, 'wall');
-                    }
-                    addToHistory(); // Pre-drag state for undo
-                    isDragging = true;
-                    dragTarget = { type: 'wall', element: wall };
-                    dragOffset = { x: pos.x, y: pos.y };
-                    wallDragSnapshot = snapshotWallDragCorners(pos);
-                    return;
+                if (e.shiftKey) {
+                    addToSelection(clickedWall, 'wall');
+                } else if (!isElementSelected(clickedWall, 'wall')) {
+                    selectElement(clickedWall, 'wall');
                 }
+                beginGesture(); // Pre-drag state for undo
+                isDragging = true;
+                dragTarget = { type: 'wall', element: clickedWall };
+                dragOffset = { x: pos.x, y: pos.y };
+                wallDragSnapshot = snapshotWallDragCorners(pos);
+                return;
             }
             
             // Clicked on empty space - start marquee selection
@@ -1240,85 +1289,20 @@ const FloorPlanEditor = (() => {
             createMarqueeBox(pos);
             
         } else if (currentTool === 'wall') {
-            const rawPos = getMousePos(e, true);
-            let targetCorner = null;
-            let snapPos = rawPos;
-            
-            let usedDetectedSnap = false;
-            if (snapToGrid) {
-                targetCorner = findNearbyCorner(rawPos);
-                if (!targetCorner) {
-                    const wallSnap = findSnapPointOnWall(rawPos, drawingStartCorner);
-                    if (wallSnap) {
-                        targetCorner = splitWallAtPoint(wallSnap.wall, wallSnap.point);
-                        redrawAll();
-                    }
-                }
-                if (!targetCorner) {
-                    // Snap to detected geometry from reference images. The flow
-                    // below creates a real corner at `snapPos`, so nudge snapPos
-                    // onto the detected location and skip the axis/angle snap
-                    // (which would otherwise drag it back toward the start).
-                    const detected = findNearbyDetectedSnap(rawPos);
-                    if (detected) {
-                        snapPos = { x: detected.x, y: detected.y };
-                        usedDetectedSnap = true;
-                    }
-                }
-                if (targetCorner) {
-                    snapPos = rawPos;
-                }
-            }
-            
-            const hasSegmentStart = !!(drawingStartCorner || wallDrawPendingStart);
-            
-            if (hasSegmentStart) {
-                // Second click: finish segment — one history entry for corners + wall together
-                if (snapToGrid && !targetCorner && !usedDetectedSnap) {
-                    snapPos = applyDrawingSnaps(
-                        drawingStartCorner || { x: wallDrawPendingStart.x, y: wallDrawPendingStart.y, walls: [] },
-                        snapPos
-                    );
-                }
-                
-                if (drawingStartCorner) {
-                    if (targetCorner) {
-                        if (targetCorner.id !== drawingStartCorner.id) {
-                            addToHistory();
-                            createWall(drawingStartCorner, targetCorner, { skipHistory: true });
-                            drawingStartCorner = targetCorner;
-                            wallDrawPendingStart = null;
-                        }
-                    } else {
-                        addToHistory();
-                        const endCorner = createCorner(snapPos, { skipHistory: true });
-                        if (endCorner.id !== drawingStartCorner.id) {
-                            createWall(drawingStartCorner, endCorner, { skipHistory: true });
-                            drawingStartCorner = endCorner;
-                        }
-                        wallDrawPendingStart = null;
-                    }
-                } else if (wallDrawPendingStart) {
-                    const dx = snapPos.x - wallDrawPendingStart.x;
-                    const dy = snapPos.y - wallDrawPendingStart.y;
-                    if (Math.sqrt(dx * dx + dy * dy) >= 1) {
-                        addToHistory();
-                        const startCorner = createCorner(wallDrawPendingStart, { skipHistory: true });
-                        const endCorner = targetCorner || createCorner(snapPos, { skipHistory: true });
-                        if (endCorner.id !== startCorner.id) {
-                            createWall(startCorner, endCorner, { skipHistory: true });
-                        }
-                        drawingStartCorner = endCorner;
-                        wallDrawPendingStart = null;
-                    }
-                }
-            } else {
-                // First click: use existing corner / split, or defer corner until segment completes (undo-friendly)
-                if (targetCorner) {
-                    drawingStartCorner = targetCorner;
-                } else {
-                    wallDrawPendingStart = { x: snapPos.x, y: snapPos.y };
-                }
+            const { point, corner } = wallToolPoint(getMousePos(e, true));
+            const from = drawingStartCorner || wallDrawPendingStart;
+            if (!from) {
+                // First click: a new corner waits until the wall is drawn, so undo removes both.
+                if (corner) drawingStartCorner = corner;
+                else wallDrawPendingStart = { x: point.x, y: point.y };
+            } else if (Math.hypot(point.x - from.x, point.y - from.y) >= 1) {
+                addToHistory(); // corners and wall together
+                const startCorner = drawingStartCorner || createCorner(from, { skipHistory: true });
+                const endCorner = corner || createCorner(point, { skipHistory: true });
+                addWalls([createWall(startCorner, endCorner)]);
+                // The next wall starts here (at the corner already in this spot, if there was one).
+                drawingStartCorner = corners.find(c => Math.hypot(c.x - point.x, c.y - point.y) <= 1);
+                wallDrawPendingStart = null;
             }
             isDrawing = true;
             currentSnapTarget = null;
@@ -1328,7 +1312,7 @@ const FloorPlanEditor = (() => {
         } else if (currentTool === 'room' || currentTool === 'stairs') {
             const rawPos = getMousePos(e, true);
             isDrawing = true;
-            drawingStartCorner = { x: rawPos.x, y: rawPos.y };
+            drawingStartCorner = snapRectPoint(rawPos);
 
         } else if (currentTool === 'curve') {
             const rawPos = getMousePos(e, true);
@@ -1586,35 +1570,17 @@ const FloorPlanEditor = (() => {
         if (isDrawing) {
             if (currentTool === 'wall' && (drawingStartCorner || wallDrawPendingStart)) {
                 const rawPos = getMousePos(e, true);
-                let previewEnd = rawPos;
                 const wallPreviewStart = drawingStartCorner || wallDrawPendingStart;
-                if (snapToGrid) {
-                    const snap = getMagneticSnapPos(rawPos);
-                    previewEnd = snap || rawPos;
-                    if (!currentSnapTarget) {
-                        previewEnd = applyDrawingSnaps(
-                            drawingStartCorner || { x: wallDrawPendingStart.x, y: wallDrawPendingStart.y, walls: [] },
-                            previewEnd
-                        );
-                    } else {
-                        alignmentGuides = [];
-                    }
-                    highlightSnapTarget(rawPos);
-                } else {
-                    removeWallSnapIndicator();
-                    removeMagneticIndicator();
-                    cornersLayer.querySelectorAll('.snap-target').forEach(el => el.classList.remove('snap-target'));
-                }
+                const previewEnd = wallToolPoint(rawPos).point;
+                highlightSnapTarget(rawPos);
                 drawWallPreview(wallPreviewStart, previewEnd);
             } else if (currentTool === 'room' && drawingStartCorner) {
                 const rawPos = getMousePos(e, true);
-                const snappedEnd = snapToGrid ? applyAlignmentSnap(rawPos, drawingStartCorner) : rawPos;
-                if (!snapToGrid) alignmentGuides = [];
+                const snappedEnd = snapRectPoint(rawPos, drawingStartCorner);
                 drawRoomPreview(drawingStartCorner, snappedEnd);
             } else if (currentTool === 'stairs' && drawingStartCorner) {
                 const rawPos = getMousePos(e, true);
-                const snappedEnd = snapToGrid ? applyAlignmentSnap(rawPos, drawingStartCorner) : rawPos;
-                if (!snapToGrid) alignmentGuides = [];
+                const snappedEnd = snapRectPoint(rawPos, drawingStartCorner);
                 drawRoomPreview(drawingStartCorner, snappedEnd);
             }
         }
@@ -1660,6 +1626,11 @@ const FloorPlanEditor = (() => {
     }
     
     function handleMouseUp(e) {
+        finishMouseUp(e);
+        commitGesture();
+    }
+
+    function finishMouseUp(e) {
         // Stop panning
         if (isPanning) {
             isPanning = false;
@@ -1667,7 +1638,7 @@ const FloorPlanEditor = (() => {
             return;
         }
         
-        // Stop group selection rotation (history saved on mousedown)
+        // Stop group selection rotation (undo is recorded by commitGesture)
         if (isRotatingSelection) {
             isRotatingSelection = false;
             selectionRotationCenter = null;
@@ -1677,7 +1648,7 @@ const FloorPlanEditor = (() => {
             return;
         }
         
-        // Stop rotation (history saved on mousedown)
+        // Stop rotation (undo is recorded by commitGesture)
         if (isRotating) {
             isRotating = false;
             rotationTarget = null;
@@ -1708,18 +1679,18 @@ const FloorPlanEditor = (() => {
         
         if (currentTool === 'room' && isDrawing && drawingStartCorner) {
             const pos = getMousePos(e, true);
-            const finalEnd = snapToGrid ? applyAlignmentSnap(pos, drawingStartCorner) : pos;
+            const finalEnd = snapRectPoint(pos, drawingStartCorner);
             createRoomFromRect(drawingStartCorner, finalEnd);
         }
 
         if (currentTool === 'stairs' && isDrawing && drawingStartCorner) {
             const pos = getMousePos(e, true);
-            const finalEnd = snapToGrid ? applyAlignmentSnap(pos, drawingStartCorner) : pos;
+            const finalEnd = snapRectPoint(pos, drawingStartCorner);
             createStairFromRect(drawingStartCorner, finalEnd);
         }
 
         
-        // Finalize corner snap if we were dragging a corner (history saved on mousedown)
+        // Finalize corner snap if we were dragging a corner (undo is recorded by commitGesture)
         if (dragTarget && dragTarget.type === 'corner') {
             finalizeCornerSnap(dragTarget.element);
         }
@@ -1775,17 +1746,14 @@ const FloorPlanEditor = (() => {
         // Check if this corner is on a wall (should split and connect)
         for (const wall of walls) {
             // Skip walls connected to this corner
-            if (wall.start === corner || wall.end === corner) continue;
+            if (wall.start === corner || wall.end === corner || wall.control) continue;
             
             // Check if corner is on this wall line
             const projection = projectPointOntoWallLine(wall, corner);
             if (projection) {
                 const dist = Math.sqrt((projection.x - corner.x) ** 2 + (projection.y - corner.y) ** 2);
                 if (dist < 1) { // Corner is on the wall
-                    // Split the wall at this point
-                    const newCorner = splitWallAtPoint(wall, { x: corner.x, y: corner.y });
-                    // Merge our corner with the new corner
-                    mergeCorners(corner, newCorner);
+                    updatePlan(plan => { splitWall(plan, wall, corner, newId); mergeDuplicateWalls(plan); });
                     return;
                 }
             }
@@ -1882,7 +1850,8 @@ const FloorPlanEditor = (() => {
         }
         // A quick tap: press and release together.
         startPendingPress();
-        handleMouseUp(e);
+        const { clientX, clientY } = e.changedTouches[0]; // a touch event has no position of its own
+        handleMouseUp({ clientX, clientY });
     }
     
     /**
@@ -2058,6 +2027,7 @@ const FloorPlanEditor = (() => {
     }
 
     function applyImportedPlan({ state, report, underlay }, analysis) {
+        resetInteraction();
         addToHistory(); // the whole import is a single undo step
         const original = underlay ? [{
             id: 'ref-image-import-' + Date.now(),
@@ -2081,13 +2051,14 @@ const FloorPlanEditor = (() => {
             importedElementsHTML: [],
             roomNames: {}
         });
+        plan = { ...UNSAVED };
 
         // Room names: a name that sits inside an enclosed room names that room; the rest stay as labels
         const faces = findEnclosedRoomFaces();
         const looseLabels = [];
         for (const l of state.labels) {
-            const face = faces.find(f => pointInPolygonPx(l.x, l.y, f.points));
-            const key = face && getRoomFaceKey(face);
+            const face = faces.find(f => pointInPolygon(l.x, l.y, f.points));
+            const key = face?.key;
             if (key && !roomNames[key]) roomNames[key] = l.text;
             else looseLabels.push(l);
         }
@@ -2103,7 +2074,7 @@ const FloorPlanEditor = (() => {
             named ? `${named} named rooms` : null,
             report.furniture ? `${report.furniture} furniture` : null
         ].filter(Boolean);
-        const size = report.widthFt ? ` · ${report.widthFt} × ${report.heightFt} ft` : '';
+        const size = report.widthFt ? ` · ${formatDimension(report.widthFt)} × ${formatDimension(report.heightFt)}` : '';
         const warnings = [...(analysis.warnings || []), ...(report.warnings || [])];
         const note = warnings.length ? ` ${[...new Set(warnings)].join(' ')}` : '';
         // Plain text now (the shared toast sets textContent), so no escaping.
@@ -2113,7 +2084,13 @@ const FloorPlanEditor = (() => {
     /** Zoom and pan so everything on the canvas is in view. */
     function fitToContent() {
         const wrapper = document.getElementById('layout-canvas-wrapper');
-        if (!wrapper || (!corners.length && !referenceImages.length)) { setInitialZoom(); return; }
+        const points = [
+            ...walls.flatMap(wallPoints),
+            ...freeformOpenings.flatMap(o => [o.start, o.end]),
+            ...labels,
+            ...[...furniture, ...referenceImages].flatMap(i => [i, { x: i.x + i.width, y: i.y + i.height }]),
+        ];
+        if (!wrapper || !points.length) { setInitialZoom(); return; }
         // Canvas not laid out yet (editor hidden or still opening): a zero size would make zoom 0
         if (!wrapper.clientWidth || !wrapper.clientHeight) {
             if (!fitToContent.retried) {
@@ -2124,9 +2101,7 @@ const FloorPlanEditor = (() => {
         }
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
         const addPt = (x, y) => { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); };
-        corners.forEach(c => addPt(c.x, c.y));
-        furniture.forEach(f => { addPt(f.x, f.y); addPt(f.x + f.width, f.y + f.height); });
-        referenceImages.forEach(r => { addPt(r.x, r.y); addPt(r.x + r.width, r.y + r.height); });
+        points.forEach(p => addPt(p.x, p.y));
         const w = Math.max(maxX - minX, scale), h = Math.max(maxY - minY, scale);
         const limits = getZoomLimits();
         zoom = Math.max(limits.min, Math.min(limits.max, Math.min(wrapper.clientWidth / w, wrapper.clientHeight / h) * 0.85));
@@ -2347,7 +2322,6 @@ const FloorPlanEditor = (() => {
         // Corner square showing unit
         const corner = document.createElement('div');
         corner.className = 'ruler-corner';
-        corner.textContent = unit;
         container.appendChild(corner);
         
         // Resize observer to keep rulers sized to the wrapper
@@ -2374,16 +2348,18 @@ const FloorPlanEditor = (() => {
         const offsetTop = wrapperRect.top - containerRect.top;
         
         const RULER_SIZE = 25;
-        const MAX_FEET = 200;
         const dpr = window.devicePixelRatio || 1;
-        const pxPerFoot = scale * zoom;
+        const pxPerUnit = toFeet(1, unit) * scale * zoom;
         
         // Determine label interval so ticks don't overlap
         let interval = 1;
-        if (pxPerFoot < 12) interval = 20;
-        else if (pxPerFoot < 20) interval = 10;
-        else if (pxPerFoot < 40) interval = 5;
-        else if (pxPerFoot < 80) interval = 2;
+        if (pxPerUnit < 12) interval = 20;
+        else if (pxPerUnit < 20) interval = 10;
+        else if (pxPerUnit < 40) interval = 5;
+        else if (pxPerUnit < 80) interval = 2;
+        
+        // The first mark in view, however far the plan is panned
+        const firstMark = (pan) => Math.ceil(-pan / pxPerUnit / interval) * interval || 0;
         
         // --- Size and position canvases ---
         hCanvas.style.left = offsetLeft + 'px';
@@ -2402,11 +2378,12 @@ const FloorPlanEditor = (() => {
         
         const corner = document.querySelector('.ruler-corner');
         if (corner) {
+            corner.textContent = unit;
             corner.style.left = (offsetLeft - RULER_SIZE) + 'px';
             corner.style.top = (offsetTop - RULER_SIZE) + 'px';
         }
         
-        // --- Horizontal ruler (fixed 0–60) ---
+        // --- Horizontal ruler ---
         const hCtx = hCanvas.getContext('2d');
         hCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
         hCtx.clearRect(0, 0, wrapperRect.width, RULER_SIZE);
@@ -2424,8 +2401,8 @@ const FloorPlanEditor = (() => {
         hCtx.font = '500 9px system-ui, -apple-system, sans-serif';
         hCtx.textAlign = 'left';
         
-        for (let foot = 0; foot <= MAX_FEET; foot += interval) {
-            const x = foot * pxPerFoot;
+        for (let n = firstMark(panOffset.x); ; n += interval) {
+            const x = panOffset.x + n * pxPerUnit;
             if (x > wrapperRect.width) break;
             
             hCtx.strokeStyle = canvas().inkFaint;
@@ -2435,10 +2412,10 @@ const FloorPlanEditor = (() => {
             hCtx.lineTo(x + 0.5, RULER_SIZE - 8);
             hCtx.stroke();
             
-            hCtx.fillText(foot, x + 3, RULER_SIZE - 11);
+            hCtx.fillText(n, x + 3, RULER_SIZE - 11);
         }
         
-        // --- Vertical ruler (fixed 0–60) ---
+        // --- Vertical ruler ---
         const vCtx = vCanvas.getContext('2d');
         vCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
         vCtx.clearRect(0, 0, RULER_SIZE, wrapperRect.height);
@@ -2455,8 +2432,8 @@ const FloorPlanEditor = (() => {
         vCtx.fillStyle = canvas().rulerText;
         vCtx.font = '500 9px system-ui, -apple-system, sans-serif';
         
-        for (let foot = 0; foot <= MAX_FEET; foot += interval) {
-            const y = foot * pxPerFoot;
+        for (let n = firstMark(panOffset.y); ; n += interval) {
+            const y = panOffset.y + n * pxPerUnit;
             if (y > wrapperRect.height) break;
             
             vCtx.strokeStyle = canvas().inkFaint;
@@ -2470,7 +2447,7 @@ const FloorPlanEditor = (() => {
             vCtx.translate(RULER_SIZE - 11, y + 3);
             vCtx.rotate(-Math.PI / 2);
             vCtx.textAlign = 'left';
-            vCtx.fillText(foot, 0, 0);
+            vCtx.fillText(n, 0, 0);
             vCtx.restore();
         }
     }
@@ -2855,7 +2832,7 @@ const FloorPlanEditor = (() => {
     // Returns `{ x, y, type: 'detected-corner' | 'detected-line', refImage }` or null.
     function findNearbyDetectedSnap(rawPos) {
         let best = null;
-        let bestDist = snapDistance;
+        let bestDist = snapDistance();
         for (const refImage of referenceImages) {
             const sd = refImage.snapData;
             if (!sd?.enabled) continue;
@@ -2873,7 +2850,7 @@ const FloorPlanEditor = (() => {
         if (best) return best;
 
         // No corner within range — check detected lines (slide along the line).
-        let bestLineDist = snapDistance;
+        let bestLineDist = snapDistance();
         for (const refImage of referenceImages) {
             const sd = refImage.snapData;
             if (!sd?.enabled) continue;
@@ -2885,7 +2862,7 @@ const FloorPlanEditor = (() => {
                 const cy = refImage.y + h.y * sy;
                 const cx1 = refImage.x + h.x1 * sx;
                 const cx2 = refImage.x + h.x2 * sx;
-                if (rawPos.x < cx1 - snapDistance || rawPos.x > cx2 + snapDistance) continue;
+                if (rawPos.x < cx1 - snapDistance() || rawPos.x > cx2 + snapDistance()) continue;
                 const d = Math.abs(rawPos.y - cy);
                 if (d < bestLineDist) {
                     bestLineDist = d;
@@ -2900,7 +2877,7 @@ const FloorPlanEditor = (() => {
                 const cx = refImage.x + v.x * sx;
                 const cy1 = refImage.y + v.y1 * sy;
                 const cy2 = refImage.y + v.y2 * sy;
-                if (rawPos.y < cy1 - snapDistance || rawPos.y > cy2 + snapDistance) continue;
+                if (rawPos.y < cy1 - snapDistance() || rawPos.y > cy2 + snapDistance()) continue;
                 const d = Math.abs(rawPos.x - cx);
                 if (d < bestLineDist) {
                     bestLineDist = d;
@@ -3009,26 +2986,31 @@ const FloorPlanEditor = (() => {
     }
     
     function findNearbyCorner(pos) {
-        for (const corner of corners) {
-            const dist = Math.sqrt((corner.x - pos.x) ** 2 + (corner.y - pos.y) ** 2);
-            if (dist < snapDistance) {
-                return corner;
-            }
+        return nearestCorner(pos, corners);
+    }
+
+    /** The closest of `among` within reach of the pointer, or null. */
+    function nearestCorner(pos, among) {
+        let best = null, bestDist = snapDistance();
+        for (const corner of among) {
+            const dist = Math.hypot(corner.x - pos.x, corner.y - pos.y);
+            if (dist < bestDist) { best = corner; bestDist = dist; }
         }
-        return null;
+        return best;
     }
     
     // Find snap point on any wall (mid-wall snapping)
     function findSnapPointOnWall(pos, excludeCorner = null) {
         let bestWall = null;
         let bestPoint = null;
-        let minDist = snapDistance;
+        let minDist = snapDistance();
         
         for (const wall of walls) {
+            if (wall.control) continue; // the straight line between its ends isn't the wall
             // Skip if position is near the wall's endpoints (those are handled by corner snapping)
             const distToStart = Math.sqrt((wall.start.x - pos.x) ** 2 + (wall.start.y - pos.y) ** 2);
             const distToEnd = Math.sqrt((wall.end.x - pos.x) ** 2 + (wall.end.y - pos.y) ** 2);
-            if (distToStart < snapDistance || distToEnd < snapDistance) continue;
+            if (distToStart < snapDistance() || distToEnd < snapDistance()) continue;
             
             // Skip walls connected to the exclude corner (to avoid snapping to our own drawing start)
             if (excludeCorner && (wall.start === excludeCorner || wall.end === excludeCorner)) continue;
@@ -3058,8 +3040,8 @@ const FloorPlanEditor = (() => {
         // Calculate parameter t for the projection
         const t = ((pos.x - wall.start.x) * dx + (pos.y - wall.start.y) * dy) / lenSq;
         
-        // Clamp to segment, but exclude endpoints (those are corner snaps)
-        if (t <= 0.05 || t >= 0.95) return null;
+        // Off the end of the wall; near an end, the corner there is tried first
+        if (t <= 0 || t >= 1) return null;
         
         return {
             x: wall.start.x + t * dx,
@@ -3068,55 +3050,19 @@ const FloorPlanEditor = (() => {
         };
     }
     
-    // Split a wall at a given point, creating a new corner
-    function splitWallAtPoint(wall, point) {
-        // Create new corner at the split point
-        const newCorner = createCorner(point);
-        
-        // Store original end corner
-        const originalEnd = wall.end;
-        
-        // Update the original wall to end at the new corner
-        wall.end.walls = wall.end.walls.filter(w => w !== wall);
-        wall.end = newCorner;
-        newCorner.walls.push(wall);
-        
-        // Create new wall from new corner to original end
-        const newWall = {
-            id: 'wall-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9),
-            start: newCorner,
-            end: originalEnd,
-            openings: [],
-            ...(wall.thickness ? { thickness: wall.thickness } : {})
-        };
-        
-        walls.push(newWall);
-        newCorner.walls.push(newWall);
-        originalEnd.walls.push(newWall);
-        
-        // Transfer any openings that belong on the new wall segment
-        const originalLength = Math.sqrt((originalEnd.x - wall.start.x) ** 2 + (originalEnd.y - wall.start.y) ** 2);
-        const splitT = Math.sqrt((newCorner.x - wall.start.x) ** 2 + (newCorner.y - wall.start.y) ** 2) / originalLength;
-        
-        const openingsToMove = [];
-        for (const opening of wall.openings) {
-            if (opening.position > splitT) {
-                // Recalculate position relative to new wall
-                const newWallLength = Math.sqrt((originalEnd.x - newCorner.x) ** 2 + (originalEnd.y - newCorner.y) ** 2);
-                const oldAbsPosition = opening.position * originalLength;
-                const newAbsPosition = oldAbsPosition - splitT * originalLength;
-                opening.position = newAbsPosition / newWallLength;
-                openingsToMove.push(opening);
-            }
-        }
-        
-        // Move openings to the new wall
-        for (const opening of openingsToMove) {
-            wall.openings = wall.openings.filter(o => o !== opening);
-            newWall.openings.push(opening);
-        }
-        
-        return newCorner;
+    const newId = (kind) => `${kind}-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
+
+    /** Run a planGeometry change on the plan's corners and walls, and show it. */
+    function updatePlan(change) {
+        const plan = { corners, walls };
+        change(plan);
+        ({ corners, walls } = plan);
+        redrawAll();
+    }
+
+    /** Join walls just drawn to the ones they touch, cross or lie on. */
+    function addWalls(added) {
+        updatePlan(plan => joinWalls(plan, added, newId));
     }
     
     function getAngleSnapPositionForCorner(corner, newPos) {
@@ -3124,7 +3070,7 @@ const FloorPlanEditor = (() => {
         
         const others = corner.walls.map(w => (w.start === corner ? w.end : w.start));
         let best = null;
-        let bestDist = cornerAngleSnapDistance;
+        let bestDist = cornerAngleSnapDistance();
         
         for (let i = 0; i < others.length; i++) {
             for (let j = i + 1; j < others.length; j++) {
@@ -3202,7 +3148,7 @@ const FloorPlanEditor = (() => {
         }
         
         // No corner or wall snap — apply 90°/180° angle snap if this corner has multiple walls
-        let finalPos = newPos;
+        let finalPos = snapToGrid ? gridPoint(newPos) : newPos;
         const angleSnapPos = getAngleSnapPositionForCorner(corner, newPos);
         if (angleSnapPos) finalPos = angleSnapPos;
         
@@ -3216,16 +3162,16 @@ const FloorPlanEditor = (() => {
     function findSnapPointOnWallForCorner(pos, excludeCorner) {
         let bestWall = null;
         let bestPoint = null;
-        let minDist = snapDistance;
+        let minDist = snapDistance();
         
         for (const wall of walls) {
             // Skip walls connected to the corner we're moving
-            if (wall.start === excludeCorner || wall.end === excludeCorner) continue;
+            if (wall.start === excludeCorner || wall.end === excludeCorner || wall.control) continue;
             
             // Skip if position is near the wall's endpoints (those are handled by corner snapping)
             const distToStart = Math.sqrt((wall.start.x - pos.x) ** 2 + (wall.start.y - pos.y) ** 2);
             const distToEnd = Math.sqrt((wall.end.x - pos.x) ** 2 + (wall.end.y - pos.y) ** 2);
-            if (distToStart < snapDistance || distToEnd < snapDistance) continue;
+            if (distToStart < snapDistance() || distToEnd < snapDistance()) continue;
             
             // Calculate the projection of pos onto the wall line
             const projection = projectPointOntoWallLine(wall, pos);
@@ -3243,14 +3189,7 @@ const FloorPlanEditor = (() => {
     }
     
     function findSnapTarget(pos, excludeCorner) {
-        for (const corner of corners) {
-            if (corner.id === excludeCorner.id) continue;
-            const dist = Math.sqrt((corner.x - pos.x) ** 2 + (corner.y - pos.y) ** 2);
-            if (dist < snapDistance) {
-                return corner;
-            }
-        }
-        return null;
+        return nearestCorner(pos, corners.filter(c => c.id !== excludeCorner.id));
     }
     
     function mergeCorners(movingCorner, targetCorner) {
@@ -3269,10 +3208,7 @@ const FloorPlanEditor = (() => {
         // Remove the moving corner
         corners = corners.filter(c => c.id !== movingCorner.id);
         
-        // Remove any duplicate walls (same start and end)
-        walls = walls.filter(w => w.start.id !== w.end.id);
-        
-        redrawAll();
+        updatePlan(mergeDuplicateWalls);
     }
     
     function renderCorner(corner) {
@@ -3376,6 +3312,32 @@ const FloorPlanEditor = (() => {
         document.querySelectorAll('.angle-indicator-group').forEach(g => g.remove());
     }
     
+    /** Where the wall tool puts its next point: { point, corner } (corner when it lands on one). The preview and the click both use it. */
+    function wallToolPoint(rawPos) {
+        if (!snapToGrid) {
+            currentSnapTarget = null;
+            alignmentGuides = [];
+            return { point: rawPos, corner: null };
+        }
+        const snap = getMagneticSnapPos(rawPos);
+        if (snap) {
+            alignmentGuides = [];
+            return { point: { x: snap.x, y: snap.y }, corner: snap.type === 'corner' ? corners.find(c => c.id === snap.id) : null };
+        }
+        const start = drawingStartCorner || (wallDrawPendingStart && { ...wallDrawPendingStart, walls: [] });
+        return { point: start ? applyDrawingSnaps(start, rawPos) : gridPoint(rawPos), corner: null };
+    }
+
+    /** On a level or upright wall: straight across from where the wall being drawn starts, or on the grid. */
+    function pointAlongWall(wall, point) {
+        const axis = Math.abs(wall.end.y - wall.start.y) < 1 ? 'x' : Math.abs(wall.end.x - wall.start.x) < 1 ? 'y' : null;
+        if (!axis) return point;
+        const from = drawingStartCorner || wallDrawPendingStart;
+        const at = from && Math.abs(from[axis] - point[axis]) <= axisSnapThreshold() ? from[axis] : gridPoint(point)[axis];
+        const lo = Math.min(wall.start[axis], wall.end[axis]), hi = Math.max(wall.start[axis], wall.end[axis]);
+        return { ...point, [axis]: Math.max(lo, Math.min(hi, at)) };
+    }
+
     function getMagneticSnapPos(rawPos) {
         // If already snapped, check whether cursor has moved far enough to break free
         if (currentSnapTarget) {
@@ -3386,9 +3348,9 @@ const FloorPlanEditor = (() => {
                     currentSnapTarget.wall.start,
                     currentSnapTarget.wall.end
                 );
-                if (distToWall < snapRelease) {
+                if (distToWall < snapRelease()) {
                     // Still snapped: slide along the wall
-                    const projected = projectPointOnWall(currentSnapTarget.wall, rawPos);
+                    const projected = pointAlongWall(currentSnapTarget.wall, projectPointOnWall(currentSnapTarget.wall, rawPos));
                     currentSnapTarget.x = projected.x;
                     currentSnapTarget.y = projected.y;
                     return currentSnapTarget;
@@ -3400,7 +3362,7 @@ const FloorPlanEditor = (() => {
                 const distFromSnap = Math.sqrt(
                     (rawPos.x - currentSnapTarget.x) ** 2 + (rawPos.y - currentSnapTarget.y) ** 2
                 );
-                if (distFromSnap < snapRelease) {
+                if (distFromSnap < snapRelease()) {
                     return currentSnapTarget; // still locked
                 }
                 currentSnapTarget = null;
@@ -3417,7 +3379,8 @@ const FloorPlanEditor = (() => {
         // Mid-wall snap on existing user walls.
         const wallSnap = findSnapPointOnWall(rawPos, drawingStartCorner);
         if (wallSnap) {
-            currentSnapTarget = { x: wallSnap.point.x, y: wallSnap.point.y, type: 'wall', wall: wallSnap.wall };
+            const at = pointAlongWall(wallSnap.wall, wallSnap.point);
+            currentSnapTarget = { x: at.x, y: at.y, type: 'wall', wall: wallSnap.wall };
             return currentSnapTarget;
         }
 
@@ -3558,16 +3521,18 @@ const FloorPlanEditor = (() => {
             for (const c of corners) {
                 if (movingCornerIds.has(c.id)) continue;
                 const d = Math.hypot(c.x - newX, c.y - newY);
-                if (d < snapDistance && (!bestMag || d < bestMag.d)) {
+                if (d < snapDistance() && (!bestMag || d < bestMag.d)) {
                     bestMag = { d, dx: c.x - newX, dy: c.y - newY };
                 }
             }
 
             for (const w of walls) {
                 if (movingWallIds.has(w.id)) continue;
+                // A wall attached to the one being dragged stretches with it: snapping to it would hold it still.
+                if (movingCornerIds.has(w.start.id) || movingCornerIds.has(w.end.id)) continue;
                 if (w.control) continue;
                 // Project onto the wall segment without excluding endpoint regions
-                // (projectPointOntoWallLine rejects t<=0.05/t>=0.95 for corner-merge reasons
+                // (projectPointOntoWallLine rejects points off the ends for corner-merge reasons
                 //  which are not relevant to magnetic drag-snap).
                 const wdx = w.end.x - w.start.x;
                 const wdy = w.end.y - w.start.y;
@@ -3578,7 +3543,7 @@ const FloorPlanEditor = (() => {
                 const px = w.start.x + t * wdx;
                 const py = w.start.y + t * wdy;
                 const d = Math.hypot(px - newX, py - newY);
-                if (d < snapDistance && (!bestMag || d < bestMag.d)) {
+                if (d < snapDistance() && (!bestMag || d < bestMag.d)) {
                     bestMag = { d, dx: px - newX, dy: py - newY };
                 }
             }
@@ -3596,7 +3561,7 @@ const FloorPlanEditor = (() => {
         // Phase 2: axis alignment guides — for any moving endpoint whose new X or Y
         // matches a stationary corner within axisSnapThreshold, pull onto that axis
         // and draw a dashed guide line.
-        const alignTh = axisSnapThreshold;
+        const alignTh = axisSnapThreshold();
         let bestX = null, bestY = null;
         for (const [, orig] of snapshot.cornerPositions) {
             const newX = orig.x + adjDx;
@@ -3623,13 +3588,22 @@ const FloorPlanEditor = (() => {
             alignmentGuides.push({ axis: 'y', corner: bestY.corner });
         }
 
+        // Phase 3: the grid, for whatever hasn't snapped. A direction barely
+        // dragged in stays put, so a wall that was off the grid doesn't jump sideways.
+        const first = snapshot.cornerPositions.values().next().value;
+        if (first && !bestMag) {
+            const step = gridStepFeet(unit) * scale;
+            const at = gridPoint({ x: first.x + adjDx, y: first.y + adjDy });
+            if (!bestX) adjDx = Math.abs(rawDx) < step ? 0 : at.x - first.x;
+            if (!bestY) adjDy = Math.abs(rawDy) < step ? 0 : at.y - first.y;
+        }
+
         return { adjDx, adjDy };
     }
 
     // Wall management
-    function createWall(startCorner, endCorner, opts = {}) {
-        if (!opts.skipHistory) addToHistory();
-        
+    /** Add a wall between two corners. The caller records the undo step and redraws. */
+    function createWall(startCorner, endCorner) {
         const wall = {
             id: 'wall-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9),
             start: startCorner,
@@ -3640,9 +3614,7 @@ const FloorPlanEditor = (() => {
         walls.push(wall);
         startCorner.walls.push(wall);
         endCorner.walls.push(wall);
-        
-        redrawWalls();
-        redrawDimensions();
+        return wall;
     }
     
     function redrawWalls() {
@@ -3677,6 +3649,18 @@ const FloorPlanEditor = (() => {
         el.dataset.wallId = wall.id;
         wallsLayer.appendChild(el);
 
+        // The strip that takes the click: 12px wide at any zoom, and under every
+        // wall, door and window so it never covers one.
+        const hit = el.cloneNode();
+        hit.setAttribute('class', 'wall-hit');
+        hit.removeAttribute('data-wall-id');
+        hit.dataset.hitWallId = wall.id;
+        hit.setAttribute('stroke', 'transparent');
+        hit.setAttribute('stroke-width', 12);
+        hit.setAttribute('vector-effect', 'non-scaling-stroke');
+        hit.setAttribute('pointer-events', 'stroke');
+        wallsLayer.insertBefore(hit, wallsLayer.firstChild);
+
         // Render openings (doors/windows) — not yet supported on curved walls
         if (!wall.control) {
             for (const opening of wall.openings) {
@@ -3707,10 +3691,14 @@ const FloorPlanEditor = (() => {
         floorPlanGroup.appendChild(handle);
     }
 
+    /** The wall an element on the canvas belongs to, if it's a wall's line or the wider strip around it. */
+    function wallOf(target) {
+        const id = target?.dataset?.hitWallId || (target?.classList?.contains('wall-line') && target.dataset.wallId);
+        return (id && walls.find(w => w.id === id)) || null;
+    }
+
     function pickWallPoint(target, pos) {
-        if (!target || !target.classList || !target.classList.contains('wall-line')) return null;
-        const wallId = target.dataset && target.dataset.wallId;
-        const wall = walls.find(w => w.id === wallId);
+        const wall = wallOf(target);
         if (!wall || wall.control) return null;
         const proj = projectPointOntoWallLine(wall, pos);
         if (!proj) return null;
@@ -3760,8 +3748,8 @@ const FloorPlanEditor = (() => {
         const cornerP2 = createCorner(pB, { skipHistory: true });
 
         // Straight wall stubs from the far endpoints to the pick points
-        createWall(farA, cornerP1, { skipHistory: true });
-        createWall(farB, cornerP2, { skipHistory: true });
+        createWall(farA, cornerP1);
+        createWall(farB, cornerP2);
 
         // Curved wall from pA to pB, using the shared corner as the control point
         const curved = {
@@ -3785,7 +3773,7 @@ const FloorPlanEditor = (() => {
     
     function applyAlignmentSnap(end, excludeStart) {
         let { x, y } = end;
-        const alignTh = axisSnapThreshold;
+        const alignTh = axisSnapThreshold();
         let bestAlignX = null, bestAlignY = null;
         for (const c of corners) {
             if (excludeStart && excludeStart.id && c.id === excludeStart.id) continue;
@@ -3811,6 +3799,21 @@ const FloorPlanEditor = (() => {
         return { x, y };
     }
 
+    /** A corner of a room or stairs being dragged out: level with the plan's other corners, or on the grid. */
+    function snapRectPoint(pos, start) {
+        alignmentGuides = [];
+        if (!snapToGrid) return pos;
+        const aligned = applyAlignmentSnap(pos, start);
+        return gridUnlessSnapped(aligned, start);
+    }
+
+    /** Put each direction on the grid unless it's already level with the start or another corner. */
+    function gridUnlessSnapped(p, start) {
+        const grid = gridPoint(p);
+        const held = (axis) => p[axis] === start?.[axis] || alignmentGuides.some(g => g.axis === axis);
+        return { x: held('x') ? p.x : grid.x, y: held('y') ? p.y : grid.y };
+    }
+
     function applyDrawingSnaps(start, end) {
         let x = end.x;
         let y = end.y;
@@ -3818,7 +3821,7 @@ const FloorPlanEditor = (() => {
         const dy = y - start.y;
 
         // Axis snap: snap to horizontal or vertical when close
-        const axisTh = axisSnapThreshold;
+        const axisTh = axisSnapThreshold();
         if (Math.abs(dy) <= axisTh && Math.abs(dx) > Math.abs(dy)) {
             y = start.y;
         } else if (Math.abs(dx) <= axisTh && Math.abs(dy) > Math.abs(dx)) {
@@ -3839,7 +3842,7 @@ const FloorPlanEditor = (() => {
             const curDx = x - start.x;
             const curDy = y - start.y;
             const length = Math.sqrt(curDx * curDx + curDy * curDy);
-            if (length < 2) return { x, y };
+            if (length < 2) return gridUnlessSnapped({ x, y }, start);
             
             let currentAngle = Math.atan2(curDy, curDx);
             let relAngle = currentAngle - baseAngle;
@@ -3858,14 +3861,16 @@ const FloorPlanEditor = (() => {
                     best = step;
                 }
             }
-            if (best !== null) {
+            if (best !== null && bestDiff > 1e-6) {
+                // In line with (or square to) a slanted wall: keep the angle, and step the length instead.
                 const snapAngle = baseAngle + best;
-                x = start.x + length * Math.cos(snapAngle);
-                y = start.y + length * Math.sin(snapAngle);
+                const step = gridStepFeet(unit) * scale;
+                const stepped = Math.max(step, Math.round(length / step) * step);
+                return { x: start.x + stepped * Math.cos(snapAngle), y: start.y + stepped * Math.sin(snapAngle) };
             }
         }
         
-        return { x, y };
+        return gridUnlessSnapped({ x, y }, start);
     }
     
     function drawWallPreview(start, end) {
@@ -4024,15 +4029,8 @@ const FloorPlanEditor = (() => {
         // Single history entry for the whole room so undo removes it in one step
         addToHistory();
 
-        const tl = findNearbyCorner({ x: x1, y: y1 }) || createCorner({ x: x1, y: y1 }, { skipHistory: true });
-        const tr = findNearbyCorner({ x: x2, y: y1 }) || createCorner({ x: x2, y: y1 }, { skipHistory: true });
-        const br = findNearbyCorner({ x: x2, y: y2 }) || createCorner({ x: x2, y: y2 }, { skipHistory: true });
-        const bl = findNearbyCorner({ x: x1, y: y2 }) || createCorner({ x: x1, y: y2 }, { skipHistory: true });
-
-        createWall(tl, tr, { skipHistory: true });
-        createWall(tr, br, { skipHistory: true });
-        createWall(br, bl, { skipHistory: true });
-        createWall(bl, tl, { skipHistory: true });
+        const [tl, tr, br, bl] = [[x1, y1], [x2, y1], [x2, y2], [x1, y2]].map(([x, y]) => createCorner({ x, y }, { skipHistory: true }));
+        addWalls([createWall(tl, tr), createWall(tr, br), createWall(br, bl), createWall(bl, tl)]);
 
         removePreview();
     }
@@ -4073,7 +4071,7 @@ const FloorPlanEditor = (() => {
         
         for (const wall of walls) {
             const dist = pointToLineDistance(pos, wall.start, wall.end);
-            if (dist < minDist && dist < snapDistance) {
+            if (dist < minDist && dist < snapDistance()) {
                 minDist = dist;
                 nearestWall = wall;
             }
@@ -4125,10 +4123,7 @@ const FloorPlanEditor = (() => {
             return { x: wallSnap.point.x, y: wallSnap.point.y };
         }
         if (snapToGrid) {
-            return {
-                x: Math.round(rawPos.x / gridSize) * gridSize,
-                y: Math.round(rawPos.y / gridSize) * gridSize
-            };
+            return gridPoint(rawPos);
         }
         return { x: rawPos.x, y: rawPos.y };
     }
@@ -4322,6 +4317,7 @@ const FloorPlanEditor = (() => {
     // Show preview for wall-attached opening placement
     function showWallOpeningPreview(wall, startPoint, endPoint, type) {
         removeOpeningPreview();
+        const wallThickness = thicknessOf(wall);
         
         const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
         group.classList.add('opening-preview');
@@ -4356,13 +4352,12 @@ const FloorPlanEditor = (() => {
             line.setAttribute('stroke-linecap', 'round');
             group.appendChild(line);
             
-            // Door swing arc
-            const arcRadius = width * 0.9;
-            const arcEndX = startX + perpX * arcRadius;
-            const arcEndY = startY + perpY * arcRadius;
-            
+            // Door swing arc, the way the placed door opens
+            const swing = doorSwing(width, false);
+            const onWall = `translate(${centerX}, ${centerY}) rotate(${Math.atan2(wallDy, wallDx) * 180 / Math.PI})`;
             const arc = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            arc.setAttribute('d', `M ${startX} ${startY} A ${arcRadius} ${arcRadius} 0 0 1 ${arcEndX} ${arcEndY}`);
+            arc.setAttribute('d', swing.arc);
+            arc.setAttribute('transform', onWall);
             arc.setAttribute('stroke', canvas().door);
             arc.setAttribute('stroke-width', '1.5');
             arc.setAttribute('fill', 'none');
@@ -4371,10 +4366,11 @@ const FloorPlanEditor = (() => {
             
             // Door panel line
             const doorLine = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-            doorLine.setAttribute('x1', startX);
-            doorLine.setAttribute('y1', startY);
-            doorLine.setAttribute('x2', arcEndX);
-            doorLine.setAttribute('y2', arcEndY);
+            doorLine.setAttribute('x1', swing.hinge);
+            doorLine.setAttribute('y1', 0);
+            doorLine.setAttribute('x2', swing.hinge);
+            doorLine.setAttribute('y2', swing.leafEnd);
+            doorLine.setAttribute('transform', onWall);
             doorLine.setAttribute('stroke', canvas().door);
             doorLine.setAttribute('stroke-width', '2');
             group.appendChild(doorLine);
@@ -4494,9 +4490,8 @@ const FloorPlanEditor = (() => {
             group.appendChild(frameLine);
             
             // Door swing arc preview
-            const arcRadius = length * 0.9;
             const arc = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            arc.setAttribute('d', `M ${-halfLength} 0 A ${arcRadius} ${arcRadius} 0 0 1 ${-halfLength + arcRadius} ${-arcRadius}`);
+            arc.setAttribute('d', doorSwing(length, false).arc);
             arc.setAttribute('stroke', canvas().door);
             arc.setAttribute('stroke-width', '1');
             arc.setAttribute('fill', 'none');
@@ -4623,13 +4618,9 @@ const FloorPlanEditor = (() => {
             group.appendChild(frameLine);
             
             // Door swing arc (hinge left or right)
-            const arcRadius = length * 0.9;
-            const swingRight = !!opening.swingRight;
-            const hingeX = swingRight ? halfLength : -halfLength;
-            const sweep = swingRight ? 0 : 1;
-            const arcEndX = swingRight ? hingeX - arcRadius : hingeX + arcRadius;
+            const swing = doorSwing(length, !!opening.swingRight);
             const arc = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            arc.setAttribute('d', `M ${hingeX} 0 A ${arcRadius} ${arcRadius} 0 0 ${sweep} ${arcEndX} ${-arcRadius}`);
+            arc.setAttribute('d', swing.arc);
             arc.setAttribute('stroke', canvas().door);
             arc.setAttribute('stroke-width', '1');
             arc.setAttribute('fill', 'none');
@@ -4637,10 +4628,10 @@ const FloorPlanEditor = (() => {
             
             // Door panel (the actual door)
             const doorPanel = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-            doorPanel.setAttribute('x1', hingeX);
+            doorPanel.setAttribute('x1', swing.hinge);
             doorPanel.setAttribute('y1', 0);
-            doorPanel.setAttribute('x2', hingeX);
-            doorPanel.setAttribute('y2', -arcRadius);
+            doorPanel.setAttribute('x2', swing.hinge);
+            doorPanel.setAttribute('y2', swing.leafEnd);
             doorPanel.setAttribute('stroke', canvas().door);
             doorPanel.setAttribute('stroke-width', '3');
             
@@ -4793,19 +4784,16 @@ const FloorPlanEditor = (() => {
             
             // Door swing arc — hinge on left (-halfWidth) or right (+halfWidth) when swingRight is set
             const arc = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            const swingRadius = opening.width * 0.9;
-            const swingRight = !!opening.swingRight;
-            const hingeX = swingRight ? halfWidth : -halfWidth;
-            const sweep = swingRight ? 1 : 0;
-            arc.setAttribute('d', `M ${hingeX} 0 A ${swingRadius} ${swingRadius} 0 0 ${sweep} ${hingeX} ${-swingRadius}`);
+            const swing = doorSwing(opening.width, !!opening.swingRight);
+            arc.setAttribute('d', swing.arc);
             arc.classList.add('door-swing');
             
             // Door panel line
             const doorPanel = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-            doorPanel.setAttribute('x1', hingeX);
+            doorPanel.setAttribute('x1', swing.hinge);
             doorPanel.setAttribute('y1', 0);
-            doorPanel.setAttribute('x2', hingeX);
-            doorPanel.setAttribute('y2', -swingRadius);
+            doorPanel.setAttribute('x2', swing.hinge);
+            doorPanel.setAttribute('y2', swing.leafEnd);
             doorPanel.setAttribute('stroke', canvas().door);
             doorPanel.setAttribute('stroke-width', '2');
             
@@ -4844,6 +4832,7 @@ const FloorPlanEditor = (() => {
             frame.setAttribute('y', -wallThickness / 2);
             frame.setAttribute('width', opening.width);
             frame.setAttribute('height', wallThickness);
+            frame.setAttribute('class', 'garage-frame');
             frame.setAttribute('fill', 'white');
             frame.setAttribute('stroke', canvas().ink);
             frame.setAttribute('stroke-width', 1);
@@ -4917,7 +4906,7 @@ const FloorPlanEditor = (() => {
         }
     }
     
-    function renderWallDimension(wall) {
+    function renderWallDimension(wall, layer = dimensionsLayer, atZoom = zoom) {
         if (wall.control) return; // dimensions on curved walls not yet supported
         const length = Math.sqrt((wall.end.x - wall.start.x) ** 2 + (wall.end.y - wall.start.y) ** 2) / scale;
         const midX = (wall.start.x + wall.end.x) / 2;
@@ -4942,11 +4931,13 @@ const FloorPlanEditor = (() => {
         }
         
         // Scale offset so it stays visually consistent regardless of zoom
-        const dimensionOffset = 20 / zoom;
-        const fontSize = 33 / zoom;
+        const dimensionOffset = 20 / atZoom;
+        const fontSize = 33 / atZoom;
         
-        const textX = midX + perpX * dimensionOffset;
-        const textY = midY + perpY * dimensionOffset;
+        // Zoomed in, 20px isn't enough to clear the wall: leave room for half the text beside or above it
+        const label = formatDimension(length);
+        const textX = midX + perpX * Math.max(dimensionOffset, 8 + thicknessOf(wall) / 2 + label.length * 9);
+        const textY = midY + perpY * Math.max(dimensionOffset, 24 + thicknessOf(wall) / 2);
         
         const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
         text.setAttribute('x', textX);
@@ -4955,8 +4946,8 @@ const FloorPlanEditor = (() => {
         text.setAttribute('dominant-baseline', 'middle');
         text.setAttribute('font-size', fontSize);
         text.classList.add('dimension-text');
-        text.textContent = formatDimension(length);
-        dimensionsLayer.appendChild(text);
+        text.textContent = label;
+        layer.appendChild(text);
     }
     
     function getWallsCenter() {
@@ -4971,18 +4962,8 @@ const FloorPlanEditor = (() => {
         return { x: sumX / count, y: sumY / count };
     }
     
-    function formatDimension(value) {
-        if (unit === 'ft') {
-            const feet = Math.floor(value);
-            const inches = Math.round((value - feet) * 12);
-            if (inches === 12) {
-                return (feet + 1) + "'";
-            }
-            return feet + "'" + (inches > 0 ? ' ' + inches + '"' : '');
-        } else {
-            return value.toFixed(2) + 'm';
-        }
-    }
+    /** Feet as text in the chosen unit. */
+    const formatDimension = (feet) => formatLength(feet, unit);
     
     function getFurnitureIcon(item) {
         return `<img src="${furnitureAssetUrl(item.id)}" alt="${item.name}" width="44" height="44" style="object-fit:contain">`;
@@ -5147,17 +5128,9 @@ const FloorPlanEditor = (() => {
         search?.focus();
     }
 
-    /** Snap furniture to a finer grid than walls (quarter-foot when snap-to-grid is on). */
     function snapFurniturePosition(x, y) {
-        if (!snapToGrid) return { x, y };
-        const inc = gridSize / FURNITURE_GRID_DIVISOR;
-        return {
-            x: Math.round(x / inc) * inc,
-            y: Math.round(y / inc) * inc
-        };
+        return snapToGrid ? gridPoint({ x, y }) : { x, y };
     }
-
-    const FURNITURE_WALL_SNAP_THRESHOLD = 25;
 
     /** Snap furniture position to align with a nearby wall. Returns adjusted {x, y} or null if not near any wall. */
     function snapFurnitureToWall(shape, x, y) {
@@ -5182,8 +5155,8 @@ const FloorPlanEditor = (() => {
                 }
             }
         }
-        if (!bestWall || bestDist >= FURNITURE_WALL_SNAP_THRESHOLD) return null;
-        const halfThick = wallThickness / 2;
+        const halfThick = thicknessOf(bestWall) / 2;
+        if (!bestWall || bestDist - halfThick >= snapDistance()) return null; // measured from the wall's face
         const vx = bestCorner.x - bestProj.x, vy = bestCorner.y - bestProj.y;
         const vlen = Math.sqrt(vx * vx + vy * vy);
         if (vlen < 1e-9) return { x, y };
@@ -5540,6 +5513,7 @@ const FloorPlanEditor = (() => {
         } else if (type === 'wall') {
             const el = wallsLayer.querySelector(`[data-wall-id="${element.id}"]`);
             if (el) el.classList.add('selected');
+            showPropertiesForWall(element);
         } else if (type === 'opening') {
             const el = wallsLayer.querySelector(`[data-opening-id="${element.opening.id}"]`);
             if (el) el.classList.add('selected');
@@ -5582,6 +5556,8 @@ const FloorPlanEditor = (() => {
                 showProperties(selectedElement.element);
             } else if (selectedElement.type === 'opening') {
                 showPropertiesForOpening(selectedElement.element);
+            } else if (selectedElement.type === 'wall') {
+                showPropertiesForWall(selectedElement.element);
             } else if (selectedElement.type === 'referenceImage') {
                 showReferenceImageControls(selectedElement.element);
                 addResizeHandles(selectedElement.element);
@@ -5673,7 +5649,7 @@ const FloorPlanEditor = (() => {
         furnitureLayer.querySelectorAll('.selected').forEach(el => el.classList.remove('selected'));
         labelsLayer.querySelectorAll('.room-label').forEach(el => el.style.fill = '');
         wallsLayer.querySelectorAll('.wall-line.selected').forEach(el => el.classList.remove('selected'));
-        wallsLayer.querySelectorAll('.door-element.selected, .window-element.selected').forEach(el => el.classList.remove('selected'));
+        wallsLayer.querySelectorAll('.door-element.selected, .window-element.selected, .garage-element.selected').forEach(el => el.classList.remove('selected'));
         wallsLayer.querySelectorAll('.imported-svg-element.selected, .imported-svg-group.selected').forEach(el => el.classList.remove('selected'));
         imageLayer.querySelectorAll('.reference-image.selected').forEach(el => el.classList.remove('selected'));
         removeRotationHandle();
@@ -5737,6 +5713,7 @@ const FloorPlanEditor = (() => {
                 addRotationHandle(selectedElement.element);
                 showProperties(selectedElement.element);
             } else if (selectedElement.type === 'wall' || selectedElement.type === 'label' || selectedElement.type === 'imported') {
+                if (selectedElement.type === 'wall') showPropertiesForWall(selectedElement.element);
                 showScaleHandles();
             } else if (selectedElement.type === 'referenceImage') {
                 addResizeHandles(selectedElement.element);
@@ -6189,7 +6166,7 @@ const FloorPlanEditor = (() => {
         let lyMin;
         let lyMax;
         if (opening.type === 'door') {
-            const arcR = length * 0.9;
+            const arcR = length;
             lxMin = -halfL - hitPadding;
             lxMax = halfL + hitPadding;
             lyMin = -arcR - hitPadding;
@@ -6326,6 +6303,8 @@ const FloorPlanEditor = (() => {
                 showProperties(selectedElement.element);
             } else if (selectedElement.type === 'opening') {
                 showPropertiesForOpening(selectedElement.element);
+            } else if (selectedElement.type === 'wall') {
+                showPropertiesForWall(selectedElement.element);
             } else if (selectedElement.type === 'referenceImage') {
                 addResizeHandles(selectedElement.element);
                 showReferenceImageControls(selectedElement.element);
@@ -6619,7 +6598,7 @@ const FloorPlanEditor = (() => {
             }
         }));
 
-        hasUnsavedChanges = true;
+        markChanged();
         updateSelectionActionsPanel();
     }
 
@@ -6664,54 +6643,46 @@ const FloorPlanEditor = (() => {
         labelsLayer.innerHTML = '';
         labels.forEach((label) => renderLabel(label));
         reapplySelectionHighlights();
-        hasUnsavedChanges = true;
+        markChanged();
     }
     
+    /** Open the properties panel with just these rows ('length', 'width', 'height', 'rotation', 'rotate-buttons', 'door-swing'). */
+    function openProperties(name, rows) {
+        const panel = document.getElementById('properties-panel');
+        if (!panel) return;
+        panel.classList.remove('hidden');
+        document.getElementById('property-item-name').textContent = name;
+        for (const row of ['length', 'width', 'height', 'rotation', 'rotate-buttons', 'door-swing']) {
+            document.getElementById(`property-row-${row}`).style.display = rows.includes(row) ? '' : 'none';
+        }
+        for (const row of ['width', 'height']) {
+            document.querySelector(`#property-row-${row} .unit-label`).textContent = unit;
+        }
+    }
+
+    const sizeValue = (px) => String(+fromFeet(px / scale, unit).toFixed(2));
+
     function showProperties(item) {
-        const panel = document.getElementById('properties-panel');
-        if (!panel) return;
-        
-        panel.classList.remove('hidden');
-        const doorSwingRow = document.getElementById('property-row-door-swing');
-        if (doorSwingRow) doorSwingRow.style.display = 'none';
-        const nameEl = document.getElementById('property-item-name');
-        if (nameEl) nameEl.textContent = item.name || '';
-        ['property-row-height', 'property-row-rotation', 'property-row-rotate-buttons'].forEach(id => {
-            const row = document.getElementById(id);
-            if (row) row.style.display = '';
-        });
-        document.getElementById('prop-width').value = (item.width / scale).toFixed(1);
-        document.getElementById('prop-height').value = (item.height / scale).toFixed(1);
-        document.getElementById('prop-rotation').value = item.rotation;
+        openProperties(item.name || '', ['width', 'height', 'rotation', 'rotate-buttons']);
+        document.getElementById('prop-width').value = sizeValue(item.width);
+        document.getElementById('prop-height').value = sizeValue(item.height);
+        document.getElementById('prop-rotation').value = Math.round(item.rotation);
+    }
+
+    const wallLengthOf = (wall) => Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
+
+    function showPropertiesForWall(wall) {
+        openProperties(wall.control ? 'Curved wall' : 'Wall', wall.control ? [] : ['length']);
+        document.getElementById('prop-length').value = formatLength(wallLengthOf(wall) / scale, unit, 1);
     }
     
-    function showPropertiesForOpening(element) {
-        const panel = document.getElementById('properties-panel');
-        if (!panel) return;
-        
-        panel.classList.remove('hidden');
-        const nameEl = document.getElementById('property-item-name');
-        if (nameEl) {
-            const type = element.opening?.type;
-            nameEl.textContent = type ? type.charAt(0).toUpperCase() + type.slice(1) : '';
-        }
-        document.getElementById('property-row-width').style.display = '';
-        document.getElementById('property-row-height').style.display = 'none';
-        document.getElementById('property-row-rotation').style.display = 'none';
-        const rotateRow = document.getElementById('property-row-rotate-buttons');
-        if (rotateRow) rotateRow.style.display = 'none';
-        const doorSwingRow = document.getElementById('property-row-door-swing');
-        if (doorSwingRow) {
-            doorSwingRow.style.display = element.opening?.type === 'door' ? '' : 'none';
-        }
-        let widthPx = element.opening.width;
-        if (widthPx == null && element.opening.start && element.opening.end) {
-            const dx = element.opening.end.x - element.opening.start.x;
-            const dy = element.opening.end.y - element.opening.start.y;
-            widthPx = Math.sqrt(dx * dx + dy * dy);
-        }
-        document.getElementById('prop-width').value = ((widthPx || 0) / scale).toFixed(1);
+    function showPropertiesForOpening({ opening }) {
+        const { type } = opening;
+        openProperties(type ? type.charAt(0).toUpperCase() + type.slice(1) : '', type === 'door' ? ['width', 'door-swing'] : ['width']);
+        document.getElementById('prop-width').value = sizeValue(openingWidth(opening));
     }
+
+    const openingWidth = (o) => (o.width ?? (o.start && o.end ? Math.hypot(o.end.x - o.start.x, o.end.y - o.start.y) : 0));
     
     function reverseSelectedDoorSwing() {
         if (!selectedElement || selectedElement.type !== 'opening') return;
@@ -6738,40 +6709,62 @@ const FloorPlanEditor = (() => {
         document.getElementById('properties-panel')?.classList.add('hidden');
     }
     
-    function updateSelectedProperties() {
+    /** A size, rotation or length was typed. Something that isn't one changes nothing and puts the old value back. */
+    function updateSelectedProperties(e) {
         if (!selectedElement) return;
-        
-        if (selectedElement.type === 'furniture') {
-            const item = selectedElement.element;
-            item.width = parseFloat(document.getElementById('prop-width').value) * scale;
-            item.height = parseFloat(document.getElementById('prop-height').value) * scale;
-            item.rotation = parseInt(document.getElementById('prop-rotation').value);
-            redrawFurniture();
-        } else if (selectedElement.type === 'opening') {
-            const pack = selectedElement.element;
-            const { wall, opening } = pack;
-            const minWidth = 1 * scale;
-            let newWidth = parseFloat(document.getElementById('prop-width').value) * scale;
-            if (wall) {
-                const wallLength = Math.sqrt((wall.end.x - wall.start.x) ** 2 + (wall.end.y - wall.start.y) ** 2);
-                newWidth = Math.max(minWidth, Math.min(wallLength, newWidth));
-                opening.width = newWidth;
-            } else if (pack.freeform && opening.start && opening.end) {
-                newWidth = Math.max(minWidth, newWidth);
-                const cx = (opening.start.x + opening.end.x) / 2;
-                const cy = (opening.start.y + opening.end.y) / 2;
-                const dx = opening.end.x - opening.start.x;
-                const dy = opening.end.y - opening.start.y;
-                const curLen = Math.sqrt(dx * dx + dy * dy) || 1;
-                const ux = dx / curLen;
-                const uy = dy / curLen;
-                const half = newWidth / 2;
-                opening.start = { x: cx - ux * half, y: cy - uy * half };
-                opening.end = { x: cx + ux * half, y: cy + uy * half };
+        const { type, element } = selectedElement;
+        const field = e.target.id;
+        const typed = parseFloat(e.target.value);
+        const px = toFeet(typed, unit) * scale;
+
+        if (type === 'furniture') {
+            const key = { 'prop-width': 'width', 'prop-height': 'height', 'prop-rotation': 'rotation' }[field];
+            const value = key === 'rotation' ? ((typed % 360) + 360) % 360 : px;
+            if (Number.isFinite(value) && (key === 'rotation' || value >= 1) && value !== element[key]) {
+                addToHistory();
+                element[key] = value;
+                redrawFurniture();
             }
-            document.getElementById('prop-width').value = (newWidth / scale).toFixed(1);
-            redrawWalls();
+        } else if (type === 'opening' && px > 0) {
+            const { wall, opening } = element;
+            const width = Math.max(1 * scale, wall ? Math.min(wallLengthOf(wall), px) : px);
+            const old = openingWidth(opening);
+            if (width !== old) {
+                addToHistory();
+                if (wall) {
+                    opening.width = width;
+                    opening.position = clampOpeningPositionOnWall(wall, opening, opening.position);
+                } else {
+                    const cx = (opening.start.x + opening.end.x) / 2, cy = (opening.start.y + opening.end.y) / 2;
+                    const k = width / (old || 1) / 2;
+                    const dx = (opening.end.x - opening.start.x) * k, dy = (opening.end.y - opening.start.y) * k;
+                    opening.start = { x: cx - dx, y: cy - dy };
+                    opening.end = { x: cx + dx, y: cy + dy };
+                }
+                redrawAll();
+            }
+        } else if (type === 'wall') {
+            setWallLength(element, e.target.value);
         }
+        // Show what was kept.
+        reapplySelectionHighlights();
+    }
+
+    function setWallLength(wall, text) {
+        const shown = formatLength(wallLengthOf(wall) / scale, unit, 1);
+        if (text.trim() === shown) return;
+        const feet = parseLength(text, unit);
+        if (!feet) {
+            showToast(unit === 'm' ? 'Type a length like 3.8 or 380 cm.' : 'Type a length like 12\' 6" or 12.5.', 'error');
+            return;
+        }
+        const before = saveState();
+        if (!resizeWall(wall, feet * scale)) {
+            showToast('That length doesn\u2019t fit: a connected wall would shrink away, or a door or window wouldn\u2019t fit.', 'error');
+            return;
+        }
+        pushHistory(before);
+        redrawAll();
     }
     
     function deleteSelected() {
@@ -6831,6 +6824,7 @@ const FloorPlanEditor = (() => {
             }
         }
         
+        roomNames = dropLostRoomNames(roomNames, lastRooms, corners);
         deselectAll();
         redrawAll();
     }
@@ -7107,7 +7101,11 @@ const FloorPlanEditor = (() => {
                 const data = JSON.parse(reader.result);
                 if (data && data.state && Array.isArray(data.state.corners) && Array.isArray(data.state.walls)
                     && (data.format === LAYOUT_FILE_FORMAT || data.format === LEGACY_LAYOUT_FILE_FORMAT)) {
+                    resetInteraction();
+                    addToHistory(); // the whole file is one undo step
+                    if (data.state.unit) setUnit(data.state.unit);
                     restoreState(data.state);
+                    plan = { ...UNSAVED };
                     showLayoutFileMessage('Layout loaded from file.');
                 } else {
                     showLayoutFileMessage('Not a valid DecorAIt layout file.');
@@ -7153,15 +7151,19 @@ const FloorPlanEditor = (() => {
                 html: el.element.outerHTML,
                 parentId: el.element.parentNode?.id || 'walls-layer'
             })),
-            roomNames: JSON.parse(JSON.stringify(roomNames))
+            roomNames: JSON.parse(JSON.stringify(roomNames)),
+            unit,
+            wallThickness
         };
     }
     
     function restoreState(state) {
         if (!state || !state.corners || !state.walls) return;
+        if (state.wallThickness > 0) wallThickness = state.wallThickness;
+        showSettings();
         corners = [];
         walls = [];
-        freeformOpenings = state.freeformOpenings ? state.freeformOpenings.map(o => ({ ...o })) : [];
+        freeformOpenings = state.freeformOpenings ? state.freeformOpenings.map(o => ({ ...o, start: { ...o.start }, end: { ...o.end } })) : [];
         furniture = Array.isArray(state.furniture) ? state.furniture.map(f => ({ ...f })) : [];
         labels = Array.isArray(state.labels) ? state.labels.map(l => ({ ...l })) : [];
         referenceImages = Array.isArray(state.referenceImages) ? state.referenceImages.map(r => ({ ...r })) : [];
@@ -7186,7 +7188,7 @@ const FloorPlanEditor = (() => {
                     id: w.id,
                     start: startCorner,
                     end: endCorner,
-                    openings: w.openings || [],
+                    openings: (w.openings || []).map(o => ({ ...o })),
                     control: w.control ? { x: w.control.x, y: w.control.y } : undefined
                 };
                 if (w.thickness > 0) wall.thickness = w.thickness;
@@ -7214,219 +7216,197 @@ const FloorPlanEditor = (() => {
             }
         });
         
-        // Redraw everything
+        // These rooms' names are keyed to these walls, not to the last plan's
+        lastRooms = [];
         redrawAll();
     }
     
-    function addToHistory() {
-        hasUnsavedChanges = true;
-        // Save current state before making changes
+    /** Which saved plan each undo step was, so undoing a Clear or an import goes back to saving over it. */
+    const planOf = new WeakMap();
+
+    function snapshot() {
         const state = saveState();
-        undoStack.push(state);
+        planOf.set(state, plan);
+        return state;
+    }
+
+    function backTo(state) {
+        restoreState(state);
+        plan = planOf.get(state) || plan;
+    }
+
+    /** Record the plan as it is now, before changing it. */
+    function addToHistory() {
+        pushHistory(snapshot());
+    }
+
+    function pushHistory(before) {
+        undoStack.push(before);
         redoStack = []; // Clear redo stack on new action
         
         // Limit history size to prevent memory issues
         if (undoStack.length > 50) {
             undoStack.shift();
         }
+        markChanged();
+    }
+
+    /** The plan when a press on the canvas began: an undo step if the press ends up changing something. */
+    let gestureStart = null;
+
+    function beginGesture() {
+        gestureStart = snapshot();
+    }
+
+    function commitGesture() {
+        const before = gestureStart;
+        gestureStart = null;
+        if (before && !sameState(before, saveState())) pushHistory(before);
+    }
+
+    /** Images are compared by id, not by their data, which can run to megabytes. */
+    function sameState(a, b) {
+        const text = (state) => JSON.stringify(state, (key, value) => (key === 'dataUrl' ? undefined : value));
+        return text(a) === text(b);
+    }
+
+    /** Drop everything that points at the walls and items on screen, before they're replaced. */
+    function resetInteraction() {
+        commitGesture();
+        cancelDrawing();
+        isDragging = isRotating = isRotatingSelection = isScaling = isMarqueeSelecting = false;
+        dragTarget = rotationTarget = wallDragSnapshot = marqueeStart = null;
+        removeMarqueeBox();
+        document.querySelector('.ref-image-controls')?.remove();
+        deselectAll();
     }
     
     function undo() {
+        resetInteraction();
         if (undoStack.length === 0) return;
-        
-        // Save current state to redo stack
-        const currentState = saveState();
-        redoStack.push(currentState);
-        
-        // Restore previous state
-        const previousState = undoStack.pop();
-        restoreState(previousState);
+        redoStack.push(snapshot());
+        backTo(undoStack.pop());
+        markChanged();
     }
     
     function redo() {
+        resetInteraction();
         if (redoStack.length === 0) return;
-        
-        // Save current state to undo stack
-        const currentState = saveState();
-        undoStack.push(currentState);
-        
-        // Restore next state
-        const nextState = redoStack.pop();
-        restoreState(nextState);
+        undoStack.push(snapshot());
+        backTo(redoStack.pop());
+        markChanged();
+    }
+
+    const UNSAVED = { id: null, name: '' };
+    /** The plan in the account that this one is: saving updates it. UNSAVED until it's saved. */
+    let plan = { ...UNSAVED };
+
+    /** Show a plan as just opened: nothing to undo, nothing unsaved. `saved`: its { id, name } in the account. */
+    function openPlan(state, saved) {
+        if (!state || !state.corners || !state.walls) return;
+        resetInteraction();
+        // Plans saved before they carried their settings: usual walls, and the unit in use
+        if (state.unit) setUnit(state.unit);
+        restoreState({ wallThickness: DEFAULT_WALL_THICKNESS, ...state });
+        plan = { ...UNSAVED, ...saved };
+        undoStack = [];
+        redoStack = [];
+        hasUnsavedChanges = false;
+    }
+
+    // ── Unsaved work, kept on this device (planDraft.js) ──
+    const DRAFT_DELAY_MS = 250;
+    const EMPTY_PLAN = { corners: [], walls: [] };
+    let draftTimer = null;
+    /** Set the first time the editor opens; resolves once any draft is back on the canvas. */
+    let draftChecked = null;
+    const draftOwner = () => window.__decoraitGetUserId?.() || null;
+
+    function markChanged() {
+        hasUnsavedChanges = true;
+        clearTimeout(draftTimer);
+        draftTimer = setTimeout(saveDraft, DRAFT_DELAY_MS);
+    }
+
+    function saveDraft() {
+        if (!draftTimer) return;
+        clearTimeout(draftTimer);
+        draftTimer = null;
+        const name = document.getElementById('layout-name-display')?.textContent.trim() || '';
+        savePlanDraft(draftOwner(), { state: saveState(), name, saved: { ...plan } });
+    }
+
+    function dropDraft() {
+        clearTimeout(draftTimer);
+        draftTimer = null;
+        clearPlanDraft(draftOwner());
+    }
+
+    async function restoreDraft(openedName) {
+        const opened = saveState(), openedPlan = { ...plan };
+        const draft = await loadPlanDraft(draftOwner());
+        if (!draft || hasUnsavedChanges) return; // none, or already drawing
+        openPlan(draft.state, draft.saved);
+        hasUnsavedChanges = true;
+        window.__decoraitOnLayoutEditorShown?.({ name: draft.name });
+        showToast('Your unsaved changes are back.', 'info', {
+            actionLabel: 'Discard',
+            onAction: () => {
+                openPlan(opened, openedPlan);
+                dropDraft();
+                window.__decoraitOnLayoutEditorShown?.({ name: openedName });
+            },
+        });
     }
     
     async function clearAll() {
         if (window.showConfirmDialog) {
             const proceed = await window.showConfirmDialog(
-                'Clear the entire floor plan?',
+                'Clear the entire floor plan? You can undo this.',
                 'Clear floor plan',
                 'Clear',
                 'Cancel'
             );
             if (!proceed) return;
         }
-        
-        corners = [];
-        walls = [];
-        furniture = [];
-        labels = [];
-        freeformOpenings = [];
-        referenceImages = [];
-        importedElements = [];
-        roomNames = {};
-        undoStack = [];
-        redoStack = [];
-        
-        // Remove reference image controls
-        document.querySelector('.ref-image-controls')?.remove();
-        
-        const nameEl = document.getElementById('layout-name-display');
-        if (nameEl) nameEl.textContent = '';
-        
-        redrawAll();
+        resetInteraction();
+        addToHistory();
+        restoreState(EMPTY_PLAN);
+        // What's drawn next is a new plan, not a new version of this one
+        plan = { ...UNSAVED };
     }
     
     // Redraw functions
-    function getCornerId(corner) {
-        return typeof corner === 'object' ? corner.id : corner;
-    }
-
-    function polygonSignedArea(points) {
-        let sum = 0;
-        for (let i = 0; i < points.length; i++) {
-            const j = (i + 1) % points.length;
-            sum += points[i].x * points[j].y - points[j].x * points[i].y;
-        }
-        return sum / 2;
-    }
-
+    /** The rooms the walls enclose, from 2 sq ft up. */
     function findEnclosedRoomFaces() {
-        if (walls.length < 3 || corners.length < 3) return [];
-
-        const cornerById = new Map(corners.map((c) => [c.id, c]));
-        const outgoing = new Map();
-
-        for (const wall of walls) {
-            const aId = getCornerId(wall.start);
-            const bId = getCornerId(wall.end);
-            const ca = cornerById.get(aId);
-            const cb = cornerById.get(bId);
-            if (!ca || !cb) continue;
-
-            const angleAB = Math.atan2(cb.y - ca.y, cb.x - ca.x);
-            const angleBA = Math.atan2(ca.y - cb.y, ca.x - cb.x);
-            if (!outgoing.has(aId)) outgoing.set(aId, []);
-            if (!outgoing.has(bId)) outgoing.set(bId, []);
-            outgoing.get(aId).push({ to: bId, angle: angleAB });
-            outgoing.get(bId).push({ to: aId, angle: angleBA });
-        }
-
-        for (const edges of outgoing.values()) {
-            edges.sort((a, b) => a.angle - b.angle);
-        }
-
-        const visited = new Set();
-        const faces = [];
-
-        for (const [from, edges] of outgoing) {
-            for (const { to } of edges) {
-                const startKey = `${from}->${to}`;
-                if (visited.has(startKey)) continue;
-
-                const points = [];
-                let u = from;
-                let v = to;
-                let guard = 0;
-
-                while (guard++ < walls.length * 4) {
-                    visited.add(`${u}->${v}`);
-                    const pt = cornerById.get(u);
-                    if (pt) points.push({ x: pt.x, y: pt.y });
-
-                    const out = outgoing.get(v) || [];
-                    const incomingIdx = out.findIndex((edge) => edge.to === u);
-                    if (incomingIdx === -1) {
-                        points.length = 0;
-                        break;
-                    }
-                    const nextIdx = (incomingIdx - 1 + out.length) % out.length;
-                    u = v;
-                    v = out[nextIdx].to;
-                    if (u === from && v === to) break;
-                }
-
-                if (points.length < 3) continue;
-                const signedArea = polygonSignedArea(points);
-                if (signedArea <= 0) continue;
-                if (signedArea < scale * scale * 2) continue;
-
-                faces.push({ points, areaPx: signedArea });
-            }
-        }
-
-        const unique = [];
-        const seen = new Set();
-        for (const face of faces) {
-            const cx = face.points.reduce((sum, p) => sum + p.x, 0) / face.points.length;
-            const cy = face.points.reduce((sum, p) => sum + p.y, 0) / face.points.length;
-            const key = `${Math.round(cx / 10)},${Math.round(cy / 10)},${Math.round(face.areaPx / 100)}`;
-            if (seen.has(key)) continue;
-            seen.add(key);
-            unique.push(face);
-        }
-
-        if (unique.length > 1) {
-            unique.sort((a, b) => b.areaPx - a.areaPx);
-            // The orientation check above usually removes the outer boundary already. Only drop the
-            // largest face when it really is the outline of everything (its area ≈ all the rooms
-            // together); otherwise it's the biggest room and must stay.
-            const rest = unique.slice(1).reduce((sum, f) => sum + f.areaPx, 0);
-            if (unique[0].areaPx >= rest * 0.98 && rest > 0 && unique[0].areaPx <= rest * 1.02) return unique.slice(1);
-            return unique;
-        }
-        return unique;
-    }
-
-    function formatRoomArea(areaPx) {
-        const areaUnits = areaPx / (scale * scale);
-        if (unit === 'ft') {
-            return `${Math.round(areaUnits)} sq ft`;
-        }
-        return `${areaUnits.toFixed(1)} sq m`;
-    }
-
-    function getRoomFaceKey(face) {
-        const cx = face.points.reduce((sum, p) => sum + p.x, 0) / face.points.length;
-        const cy = face.points.reduce((sum, p) => sum + p.y, 0) / face.points.length;
-        return `room-${Math.round(cx)}-${Math.round(cy)}`;
+        return findRooms(walls, scale * scale * 2);
     }
 
     // ── Render a room (3D) ────────────────────────────────────────────────
-    function pointInPolygonPx(x, y, pts) {
-        let inside = false;
-        for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-            const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
-            const intersect = ((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi) + xi);
-            if (intersect) inside = !inside;
-        }
-        return inside;
-    }
-
     /** The whole floor in feet for the render dialog: rooms, walls with openings, furniture. */
     function buildRenderPlan(inferRoomName) {
         const ft = (v) => v / scale;
         const faces = findEnclosedRoomFaces();
         const plan = {
             rooms: faces.map(face => {
-                const key = getRoomFaceKey(face);
+                const { key } = face;
                 return { id: key, key, name: roomNames[key] || '', points: face.points.map(p => ({ x: ft(p.x), y: ft(p.y) })) };
             }),
-            walls: walls.map(w => ({
-                a: { x: ft(w.start.x), y: ft(w.start.y) },
-                b: { x: ft(w.end.x), y: ft(w.end.y) },
-                thickness: ft(thicknessOf(w)),
-                openings: (w.openings || []).map(o => ({ type: o.type, position: o.position, width: ft(o.width) }))
-            })),
+            // The 3D view only builds straight walls, so a curved one goes over as short pieces
+            walls: placeFreeOpenings(walls.flatMap(w => wallPoints(w).slice(1).map((b, i) => {
+                const a = wallPoints(w)[i];
+                return {
+                    a: { x: ft(a.x), y: ft(a.y) },
+                    b: { x: ft(b.x), y: ft(b.y) },
+                    thickness: ft(thicknessOf(w)),
+                    openings: w.control ? [] : (w.openings || []).map(o => ({ type: o.type, position: o.position, width: ft(o.width) }))
+                };
+            })), freeformOpenings.map(o => ({
+                type: o.type,
+                start: { x: ft(o.start.x), y: ft(o.start.y) },
+                end: { x: ft(o.end.x), y: ft(o.end.y) }
+            })), ft(wallThickness)),
+            unit,
             furniture: furniture.map(f => ({
                 typeId: f.typeId,
                 cx: ft(f.x + f.width / 2), cy: ft(f.y + f.height / 2),
@@ -7436,7 +7416,7 @@ const FloorPlanEditor = (() => {
         // Free labels sitting in an unnamed room name it; otherwise guess from what's in it
         for (const room of plan.rooms) {
             if (room.name) continue;
-            const label = labels.find(l => pointInPolygonPx(ft(l.x), ft(l.y), room.points));
+            const label = labels.find(l => pointInPolygon(ft(l.x), ft(l.y), room.points));
             room.name = label ? label.text : inferRoomName(plan, room);
         }
         return plan;
@@ -7483,20 +7463,43 @@ const FloorPlanEditor = (() => {
         addToHistory();
         const trimmed = name.trim();
         if (trimmed) roomNames[faceKey] = trimmed;
-        else delete roomNames[faceKey];
-        hasUnsavedChanges = true;
+        else {
+            // Along with any name left from a room this one took in, or it would come back.
+            const { points } = lastRooms.find(r => r.key === faceKey) || { points: [] };
+            const shown = new Set(findEnclosedRoomFaces().map(r => r.key));
+            for (const key of Object.keys(roomNames)) {
+                const [, x, y] = key.match(/^room-(-?\d+)-(-?\d+)$/) || [];
+                if (key === faceKey || (!shown.has(key) && pointInPolygon(+x, +y, points))) delete roomNames[key];
+            }
+        }
+        markChanged();
         renderRoomFills();
         updateRoomFillInteraction();
+    }
+
+    const ROOM_TEXT_PX = 12;
+
+    /** Keep room names and areas the same readable size on screen at any zoom, unless the room is too small for it. */
+    function sizeRoomText(layer, atZoom) {
+        layer.querySelectorAll('.room-name-label, .room-area-label').forEach(text => {
+            const { middle, line, largest } = text.dataset;
+            const size = Math.min(ROOM_TEXT_PX / atZoom, +largest);
+            text.style.fontSize = `${size}px`;
+            text.setAttribute('y', +middle + line * size * 1.25);
+        });
     }
 
     function renderRoomFills() {
         if (!roomsLayer) return;
         roomsLayer.innerHTML = '';
         const faces = findEnclosedRoomFaces();
+        roomNames = carryRoomNames(roomNames, lastRooms, faces);
+        const shown = new Set(faces.map(f => f.key));
+        // Remember a named room that isn't closed right now, for when it is again.
+        lastRooms = [...faces, ...lastRooms.filter(r => roomNames[r.key] && !shown.has(r.key))];
         faces.forEach((face, index) => {
-            const faceKey = getRoomFaceKey(face);
-            const cx = face.points.reduce((sum, p) => sum + p.x, 0) / face.points.length;
-            const cy = face.points.reduce((sum, p) => sum + p.y, 0) / face.points.length;
+            const faceKey = face.key;
+            const { x: cx, y: cy } = interiorPoint(face.points);
             const roomName = roomNames[faceKey];
 
             const polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
@@ -7509,7 +7512,6 @@ const FloorPlanEditor = (() => {
             if (roomName) {
                 const nameLabel = document.createElementNS('http://www.w3.org/2000/svg', 'text');
                 nameLabel.setAttribute('x', cx);
-                nameLabel.setAttribute('y', cy - 10);
                 nameLabel.setAttribute('text-anchor', 'middle');
                 nameLabel.setAttribute('dominant-baseline', 'middle');
                 nameLabel.setAttribute('class', 'room-name-label');
@@ -7520,14 +7522,21 @@ const FloorPlanEditor = (() => {
 
             const areaLabel = document.createElementNS('http://www.w3.org/2000/svg', 'text');
             areaLabel.setAttribute('x', cx);
-            areaLabel.setAttribute('y', roomName ? cy + 12 : cy);
             areaLabel.setAttribute('text-anchor', 'middle');
             areaLabel.setAttribute('dominant-baseline', 'middle');
             areaLabel.setAttribute('class', 'room-area-label');
             areaLabel.dataset.roomKey = faceKey;
-            areaLabel.textContent = formatRoomArea(face.areaPx);
+            areaLabel.textContent = formatArea(face.areaPx / (scale * scale), unit);
             roomsLayer.appendChild(areaLabel);
+
+            // As large as still fits the room (a letter is a bit over half as wide as it's tall)
+            const span = (axis) => Math.max(...face.points.map(p => p[axis])) - Math.min(...face.points.map(p => p[axis]));
+            const texts = [...roomsLayer.querySelectorAll('text')].filter(t => t.dataset.roomKey === faceKey);
+            const letters = Math.max(...texts.map(t => t.textContent.length));
+            const largest = Math.min(span('x') * 0.9 / (letters * 0.6), span('y') * 0.35);
+            texts.forEach((t, i) => Object.assign(t.dataset, { middle: cy, line: i - (texts.length - 1) / 2, largest }));
         });
+        sizeRoomText(roomsLayer, zoom);
         updateRoomFillInteraction();
     }
 
@@ -7565,6 +7574,8 @@ const FloorPlanEditor = (() => {
                 showProperties(s.element);
             } else if (s.type === 'opening') {
                 showPropertiesForOpening(s.element);
+            } else if (s.type === 'wall') {
+                showPropertiesForWall(s.element);
             } else if (s.type === 'referenceImage') {
                 showReferenceImageControls(s.element);
             }
@@ -7676,6 +7687,7 @@ const FloorPlanEditor = (() => {
         }
         updateRulers();
         redrawDimensions();
+        sizeRoomText(roomsLayer, zoom);
     }
     
     function resetPan() {
@@ -7725,10 +7737,6 @@ const FloorPlanEditor = (() => {
             panOffset.y -= e.deltaY;
             applyTransform();
         }
-    }
-    
-    function fitToScreen() {
-        setInitialZoom();
     }
     
     // Export
@@ -7814,100 +7822,62 @@ const FloorPlanEditor = (() => {
         };
     }
 
-    /** Bounds of all floor plan content (reference images, walls, furniture, labels) for preview/export. */
-    function getAllContentBounds() {
-        let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-        for (const ref of referenceImages) {
-            minX = Math.min(minX, ref.x);
-            minY = Math.min(minY, ref.y);
-            maxX = Math.max(maxX, ref.x + (ref.width || 0));
-            maxY = Math.max(maxY, ref.y + (ref.height || 0));
-        }
-        for (const wall of walls) {
-            minX = Math.min(minX, wall.start.x, wall.end.x);
-            minY = Math.min(minY, wall.start.y, wall.end.y);
-            maxX = Math.max(maxX, wall.start.x, wall.end.x);
-            maxY = Math.max(maxY, wall.start.y, wall.end.y);
-        }
-        for (const item of furniture) {
-            minX = Math.min(minX, item.x);
-            minY = Math.min(minY, item.y);
-            maxX = Math.max(maxX, item.x + item.width);
-            maxY = Math.max(maxY, item.y + item.height);
-        }
-        for (const label of labels) {
-            minX = Math.min(minX, label.x - 30);
-            minY = Math.min(minY, label.y - 15);
-            maxX = Math.max(maxX, label.x + 30);
-            maxY = Math.max(maxY, label.y + 15);
-        }
-        const padding = 40;
-        if (minX === Infinity) {
-            return { x: 0, y: 0, width: 400, height: 300 };
-        }
-        return {
-            x: minX - padding,
-            y: minY - padding,
-            width: Math.max(100, maxX - minX + padding * 2),
-            height: Math.max(100, maxY - minY + padding * 2)
-        };
-    }
-
-    /** Build a minimal SVG containing all floor plan content for preview thumbnail (matches what's visible in the editor). */
-    function buildPreviewSVG() {
-        const bounds = getAllContentBounds();
+    /**
+     * The plan as an SVG of its own, styled inline and sized to everything it
+     * shows (curves, door swings and dimensions included), for the exports and
+     * the saved plan's thumbnail.
+     */
+    function buildExportSVG({ dimensions = false } = {}) {
         const exportSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         exportSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
         exportSvg.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
-        exportSvg.setAttribute('width', bounds.width);
-        exportSvg.setAttribute('height', bounds.height);
-        exportSvg.setAttribute('viewBox', `${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`);
-        const contentGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-        contentGroup.setAttribute('transform', `translate(${-bounds.x}, ${-bounds.y})`);
-        if (imageLayer && imageLayer.children.length > 0) {
-            const imageClone = imageLayer.cloneNode(true);
-            contentGroup.appendChild(imageClone);
+        const content = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+        exportSvg.appendChild(content);
+
+        for (const layer of [imageLayer, roomsLayer, wallsLayer, furnitureLayer, labelsLayer]) {
+            appendClonedExportLayer(layer, content, ['.selection-handle', '.rotation-handle', '.opening-preview', '.wall-hit']);
         }
-        if (roomsLayer && roomsLayer.children.length > 0) {
-            contentGroup.appendChild(roomsLayer.cloneNode(true));
+        if (dimensions) {
+            const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            for (const wall of walls) renderWallDimension(wall, group, 1);
+            content.appendChild(group);
         }
-        if (wallsLayer) {
-            const wallsClone = wallsLayer.cloneNode(true);
-            wallsClone.querySelectorAll('.selection-handle, .rotation-handle, .opening-preview').forEach(el => el.remove());
-            wallsClone.querySelectorAll('[marker-end], [marker-start], [marker-mid]').forEach(el => {
-                el.removeAttribute('marker-end');
-                el.removeAttribute('marker-start');
-                el.removeAttribute('marker-mid');
-            });
-            contentGroup.appendChild(wallsClone);
-        }
-        if (furnitureLayer) {
-            const furnitureClone = furnitureLayer.cloneNode(true);
-            furnitureClone.querySelectorAll('.selection-handle, .rotation-handle').forEach(el => el.remove());
-            contentGroup.appendChild(furnitureClone);
-        }
-        if (labelsLayer) {
-            contentGroup.appendChild(labelsLayer.cloneNode(true));
-        }
-        exportSvg.appendChild(contentGroup);
         applyInlineStylesToSVG(exportSvg);
-        return { svg: exportSvg, bounds };
+        sizeRoomText(content, 0.5);
+
+        // Only a rendered SVG can be measured
+        exportSvg.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;visibility:hidden';
+        document.body.appendChild(exportSvg);
+        const box = content.getBBox();
+        exportSvg.remove();
+        exportSvg.removeAttribute('style');
+
+        const padding = 40;
+        const empty = !box.width && !box.height;
+        const width = empty ? 400 : Math.max(100, box.width + padding * 2);
+        const height = empty ? 300 : Math.max(100, box.height + padding * 2);
+        exportSvg.setAttribute('width', width);
+        exportSvg.setAttribute('height', height);
+        exportSvg.setAttribute('viewBox', `${box.x - padding} ${box.y - padding} ${width} ${height}`);
+        return { svg: exportSvg, width, height };
     }
+
+    const exportWithDimensions = () => buildExportSVG({ dimensions: !!document.getElementById('export-include-dimensions')?.checked });
 
     /** Returns a small gray placeholder image as data URL (for failed preview or empty layout). */
     function getPlaceholderPreviewDataURL(maxSize = 120) {
-        const canvas = document.createElement('canvas');
-        canvas.width = maxSize;
-        canvas.height = Math.round(maxSize * 0.75);
-        const ctx = canvas.getContext('2d');
+        const thumb = document.createElement('canvas');
+        thumb.width = maxSize;
+        thumb.height = Math.round(maxSize * 0.75);
+        const ctx = thumb.getContext('2d');
         ctx.fillStyle = canvas().rulerLine;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillRect(0, 0, thumb.width, thumb.height);
         ctx.fillStyle = canvas().inkFaint;
         ctx.font = '12px sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText('Preview', maxSize / 2, canvas.height / 2);
-        return canvas.toDataURL('image/jpeg', 0.8);
+        ctx.fillText('Preview', maxSize / 2, thumb.height / 2);
+        return thumb.toDataURL('image/jpeg', 0.8);
     }
     
     function appendClonedExportLayer(layer, target, removeSelectors = []) {
@@ -7924,35 +7894,6 @@ const FloorPlanEditor = (() => {
         target.appendChild(clone);
     }
 
-    function prepareExportSVG() {
-        const includeDimensions = document.getElementById('export-include-dimensions')?.checked || false;
-        const bounds = getAllContentBounds();
-
-        const exportSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        exportSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-        exportSvg.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
-
-        const contentGroup = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-        contentGroup.setAttribute('transform', `translate(${-bounds.x}, ${-bounds.y})`);
-
-        appendClonedExportLayer(imageLayer, contentGroup);
-        appendClonedExportLayer(roomsLayer, contentGroup);
-        appendClonedExportLayer(wallsLayer, contentGroup, ['.selection-handle', '.rotation-handle', '.opening-preview']);
-        appendClonedExportLayer(furnitureLayer, contentGroup, ['.selection-handle', '.rotation-handle']);
-        appendClonedExportLayer(labelsLayer, contentGroup);
-        if (includeDimensions) {
-            appendClonedExportLayer(dimensionsLayer, contentGroup);
-        }
-
-        exportSvg.appendChild(contentGroup);
-        applyInlineStylesToSVG(exportSvg);
-
-        return {
-            svg: exportSvg,
-            bounds: { x: 0, y: 0, width: bounds.width, height: bounds.height },
-        };
-    }
-    
     function applyInlineStylesToSVG(svgElement) {
         // Apply inline styles to wall lines
         svgElement.querySelectorAll('.wall-line').forEach(el => {
@@ -8013,13 +7954,11 @@ const FloorPlanEditor = (() => {
         
         svgElement.querySelectorAll('.room-name-label').forEach(el => {
             el.setAttribute('font-family', 'Arial, sans-serif');
-            el.setAttribute('font-size', '14');
             el.setAttribute('fill', canvas().rulerText);
         });
 
         svgElement.querySelectorAll('.room-area-label').forEach(el => {
             el.setAttribute('font-family', 'Arial, sans-serif');
-            el.setAttribute('font-size', '14');
             el.setAttribute('fill', canvas().inkMuted);
         });
 
@@ -8037,26 +7976,14 @@ const FloorPlanEditor = (() => {
     }
     
     function exportSVG() {
-        const { svg: exportSvg, bounds } = prepareExportSVG();
-        
-        // Set dimensions based on selected elements bounds
-        exportSvg.setAttribute('width', bounds.width);
-        exportSvg.setAttribute('height', bounds.height);
-        exportSvg.setAttribute('viewBox', `0 0 ${bounds.width} ${bounds.height}`);
-        
-        // Apply inline styles
-        applyInlineStylesToSVG(exportSvg);
-        
+        const { svg: exportSvg } = exportWithDimensions();
         const svgString = new XMLSerializer().serializeToString(exportSvg);
         const blob = new Blob([svgString], { type: 'image/svg+xml' });
         downloadBlob(blob, 'floor-plan.svg');
-        hasUnsavedChanges = false;
     }
     
     function exportPNG() {
-        const { svg: exportSvg, bounds } = prepareExportSVG();
-        const width = bounds.width;
-        const height = bounds.height;
+        const { svg: exportSvg, width, height } = exportWithDimensions();
         
         // Create canvas
         const canvas = document.createElement('canvas');
@@ -8069,15 +7996,6 @@ const FloorPlanEditor = (() => {
         ctx.fillStyle = 'white';
         ctx.fillRect(0, 0, width, height);
         
-        // Set SVG dimensions
-        exportSvg.setAttribute('width', width);
-        exportSvg.setAttribute('height', height);
-        exportSvg.setAttribute('viewBox', `0 0 ${width} ${height}`);
-        exportSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-        
-        // Apply inline styles to all elements for PNG rendering
-        applyInlineStylesToSVG(exportSvg);
-        
         const svgString = new XMLSerializer().serializeToString(exportSvg);
         const img = new Image();
         
@@ -8085,7 +8003,6 @@ const FloorPlanEditor = (() => {
             ctx.drawImage(img, 0, 0);
             canvas.toBlob(blob => {
                 downloadBlob(blob, 'floor-plan.png');
-                hasUnsavedChanges = false;
             }, 'image/png');
         };
         
@@ -8290,18 +8207,12 @@ const FloorPlanEditor = (() => {
     async function getPreviewDataURL(maxSize = 120) {
         const placeholder = getPlaceholderPreviewDataURL(maxSize);
         if (!wallsLayer && !furnitureLayer && !labelsLayer) return placeholder;
-        let exportSvg, bounds;
+        let exportSvg;
         try {
-            const built = buildPreviewSVG();
-            exportSvg = built.svg;
-            bounds = built.bounds;
+            exportSvg = buildExportSVG().svg;
         } catch (e) {
             return placeholder;
         }
-        const w = bounds.width;
-        const h = bounds.height;
-        exportSvg.setAttribute('width', w);
-        exportSvg.setAttribute('height', h);
         const serializer = new XMLSerializer();
         const svgStr = serializer.serializeToString(exportSvg);
         const blob = new Blob([svgStr], { type: 'image/svg+xml' });
@@ -9450,7 +9361,7 @@ const FloorPlanEditor = (() => {
                     }
                 }
                 redrawFurniture();
-                hasUnsavedChanges = true;
+                markChanged();
                 showFengShuiMessage('Layout applied.');
                 panel.remove();
             });
@@ -9458,45 +9369,7 @@ const FloorPlanEditor = (() => {
     }
     
     
-    /** Count enclosed regions (rooms) from the wall graph. Planar formula: rooms = E - V + C. */
-    function countEnclosedRooms() {
-        if (!walls.length) return 0;
-        const vertexIds = new Set();
-        const adj = new Map();
-        for (const w of walls) {
-            const a = w.start?.id ?? w.start;
-            const b = w.end?.id ?? w.end;
-            if (a == null || b == null) continue;
-            vertexIds.add(a);
-            vertexIds.add(b);
-            if (!adj.has(a)) adj.set(a, new Set());
-            if (!adj.has(b)) adj.set(b, new Set());
-            adj.get(a).add(b);
-            adj.get(b).add(a);
-        }
-        const V = vertexIds.size;
-        const E = walls.length;
-        if (E === 0 || V === 0) return 0;
-        let C = 0;
-        const visited = new Set();
-        for (const id of vertexIds) {
-            if (visited.has(id)) continue;
-            C++;
-            const stack = [id];
-            visited.add(id);
-            while (stack.length) {
-                const cur = stack.pop();
-                for (const next of (adj.get(cur) || [])) {
-                    if (!visited.has(next)) {
-                        visited.add(next);
-                        stack.push(next);
-                    }
-                }
-            }
-        }
-        const rooms = E - V + C;
-        return Math.max(0, rooms);
-    }
+    const countEnclosedRooms = () => findEnclosedRoomFaces().length;
 
     function getRoomBounds() {
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -9546,12 +9419,44 @@ const FloorPlanEditor = (() => {
         return saveState();
     }
     
-    function loadState(state) {
-        if (state) restoreState(state);
+    /** Replace the plan with one from the account. Ask confirmReplace() first. */
+    function loadState(state, saved) {
+        openPlan(state, saved);
+        dropDraft();
+    }
+
+    /** Before opening another plan: true if nothing would be lost, or the user says to go ahead. */
+    async function confirmReplace() {
+        await draftChecked;
+        if (!hasUnsavedChanges || !window.showConfirmDialog) return true;
+        return window.showConfirmDialog(
+            'You have unsaved changes in this plan. Open the other one without saving them?',
+            'Unsaved changes',
+            'Open',
+            'Cancel'
+        );
     }
     
-    function markSaved() {
+    /** What to save, and which plan it is. Pass both back to markSaved(). */
+    function getPlan() {
+        return { state: saveState(), plan };
+    }
+
+    /**
+     * `state` of `savedPlan` is now in the account as { id, name }. Another plan
+     * may be open by now, and anything drawn since is still unsaved.
+     */
+    function markSaved(state, savedPlan, { id, name }) {
+        Object.assign(savedPlan, { id, name });
+        if (savedPlan !== plan) return;
+        if (!sameState(state, saveState())) { markChanged(); return; }
         hasUnsavedChanges = false;
+        dropDraft();
+    }
+
+    /** A plan was deleted from the account: if it's this one, saving makes a new one. */
+    function forgetSaved(id) {
+        if (plan.id === id) plan.id = null;
     }
 
     // Public API
@@ -9561,8 +9466,11 @@ const FloorPlanEditor = (() => {
         hide,
         getState,
         loadState,
+        confirmReplace,
         getPreviewDataURL,
-        markSaved
+        getPlan,
+        markSaved,
+        forgetSaved
     };
 })();
 

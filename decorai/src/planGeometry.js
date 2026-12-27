@@ -1,0 +1,505 @@
+/**
+ * The floor plan's geometry and units, apart from the editor's drawing code so
+ * it can be tested on its own (test/unit/planGeometry.test.mjs).
+ *
+ * Coordinates are the editor's canvas pixels (y down). A wall is
+ * { id, start, end, openings, control? } where start and end are corner
+ * objects { id, x, y, walls } and control bends it (quadratic curve).
+ */
+
+// ── Units ──────────────────────────────────────────────────────────────────
+
+const M_PER_FT = 0.3048;
+
+/** Feet to the number shown in `unit` ('ft' or 'm'). */
+export const fromFeet = (feet, unit) => (unit === 'm' ? feet * M_PER_FT : feet);
+/** A number in `unit` to feet. */
+export const toFeet = (value, unit) => (unit === 'm' ? value / M_PER_FT : value);
+
+/** 12.5 → `12' 6"` or `3.81m`. `inchDigits` keeps fractions of an inch. */
+export function formatLength(feet, unit, inchDigits = 0) {
+    if (unit === 'm') return `${fromFeet(feet, 'm').toFixed(2)}m`;
+    const k = 10 ** inchDigits;
+    const total = Math.round(Math.abs(feet) * 12 * k) / k;
+    const whole = Math.floor(total / 12);
+    const inches = Math.round((total - whole * 12) * k) / k;
+    return `${feet < 0 && total > 0 ? '-' : ''}${whole}'${inches > 0 ? ` ${inches}"` : ''}`;
+}
+
+export function formatArea(sqFeet, unit) {
+    return unit === 'm' ? `${(sqFeet * M_PER_FT * M_PER_FT).toFixed(1)} sq m` : `${Math.round(sqFeet)} sq ft`;
+}
+
+/**
+ * A typed length in feet, or null if it isn't one. In feet: 12.5, 12', 12' 6",
+ * 12 ft 6 in, 150". In meters: 3.8, 3,8, 3.8m, 380cm.
+ */
+export function parseLength(text, unit) {
+    const s = String(text ?? '').trim().toLowerCase().replace(/[’′]/g, "'").replace(/[”″]|''/g, '"');
+    let feet = null;
+    if (unit === 'm') {
+        const m = s.match(/^(\d+(?:[.,]\d+)?|[.,]\d+)\s*(m|cm)?$/);
+        if (m) feet = toFeet(Number(m[1].replace(',', '.')) / (m[2] === 'cm' ? 100 : 1), 'm');
+    } else {
+        const num = '(\\d+(?:\\.\\d+)?|\\.\\d+)';
+        let m;
+        if ((m = s.match(new RegExp(`^${num}\\s*(?:'|ft|feet)?$`)))) feet = Number(m[1]);
+        else if ((m = s.match(new RegExp(`^${num}\\s*(?:"|in|inches)$`)))) feet = Number(m[1]) / 12;
+        else if ((m = s.match(new RegExp(`^${num}\\s*(?:'|ft|feet)\\s*${num}\\s*(?:"|in|inches)?$`)))) feet = Number(m[1]) + Number(m[2]) / 12;
+    }
+    return feet > 0 && Number.isFinite(feet) ? feet : null;
+}
+
+/** What Snap to Grid snaps to, in feet: 3 inches, or 10 cm. */
+export const gridStepFeet = (unit) => (unit === 'm' ? 0.1 / M_PER_FT : 0.25);
+
+// ── Shapes ─────────────────────────────────────────────────────────────────
+
+/** Shoelace area; positive for the direction rooms are traced in. */
+export function signedArea(points) {
+    let a = 0;
+    for (let i = 0, j = points.length - 1; i < points.length; j = i++) {
+        a += points[j].x * points[i].y - points[i].x * points[j].y;
+    }
+    return a / 2;
+}
+
+export function pointInPolygon(x, y, pts) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const a = pts[i], b = pts[j];
+        if (((a.y > y) !== (b.y > y)) && (x < ((b.x - a.x) * (y - a.y)) / (b.y - a.y) + a.x)) inside = !inside;
+    }
+    return inside;
+}
+
+/** A point inside the polygon: its centroid, or for an L or U shape the middle of its widest part there. */
+export function interiorPoint(pts) {
+    const area = signedArea(pts);
+    let cx = 0, cy = 0;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const f = pts[j].x * pts[i].y - pts[i].x * pts[j].y;
+        cx += (pts[j].x + pts[i].x) * f;
+        cy += (pts[j].y + pts[i].y) * f;
+    }
+    cx /= 6 * area;
+    cy /= 6 * area;
+    if (pointInPolygon(cx, cy, pts)) return { x: cx, y: cy };
+    const xs = [];
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const a = pts[i], b = pts[j];
+        if ((a.y > cy) !== (b.y > cy)) xs.push(((b.x - a.x) * (cy - a.y)) / (b.y - a.y) + a.x);
+    }
+    xs.sort((a, b) => a - b);
+    let best = { x: cx, y: cy }, widest = 0;
+    for (let i = 0; i + 1 < xs.length; i += 2) {
+        if (xs[i + 1] - xs[i] > widest) {
+            widest = xs[i + 1] - xs[i];
+            best = { x: (xs[i] + xs[i + 1]) / 2, y: cy };
+        }
+    }
+    return best;
+}
+
+const CURVE_STEPS = 16;
+
+/** The wall's line as points: two for a straight wall, more along a curved one. */
+export function wallPoints(wall) {
+    const { start: a, end: b, control: c } = wall;
+    if (!c) return [{ x: a.x, y: a.y }, { x: b.x, y: b.y }];
+    const out = [];
+    for (let i = 0; i <= CURVE_STEPS; i++) {
+        const t = i / CURVE_STEPS, u = 1 - t;
+        out.push({ x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y });
+    }
+    return out;
+}
+
+// ── Rooms ──────────────────────────────────────────────────────────────────
+
+/** Closer than this (px, a quarter inch) is the same point. */
+const TOUCH = 1;
+
+/** Where along a→b (0..1) p sits, or null if p isn't on that line. */
+function alongSegment(p, a, b) {
+    const dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+    if (!len2) return null;
+    const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2));
+    return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy)) <= TOUCH ? t : null;
+}
+
+/** Where two segments cross, as { t, u } along each, or null (parallel lines never cross). */
+function crossing(a, b, c, d) {
+    const rx = b.x - a.x, ry = b.y - a.y, sx = d.x - c.x, sy = d.y - c.y;
+    const den = rx * sy - ry * sx;
+    if (Math.abs(den) < 1e-9 * Math.hypot(rx, ry) * Math.hypot(sx, sy) || !den) return null;
+    const t = ((c.x - a.x) * sy - (c.y - a.y) * sx) / den;
+    const u = ((c.x - a.x) * ry - (c.y - a.y) * rx) / den;
+    return t >= 0 && t <= 1 && u >= 0 && u <= 1 ? { t, u } : null;
+}
+
+/**
+ * The rooms the walls enclose: [{ points, areaPx, key, cornerIds }].
+ *
+ * It works from where the walls actually run, not from which corners they
+ * share: walls that cross, end on each other or lie on top of each other
+ * (plans saved before walls were joined as they're drawn) still make rooms.
+ */
+export function findRooms(walls, minAreaPx = 0) {
+    const nodes = [];
+    const cells = new Map();
+    const nodeAt = (p, cornerId) => {
+        const gx = Math.floor(p.x / TOUCH), gy = Math.floor(p.y / TOUCH);
+        let found = null;
+        for (let x = gx - 1; x <= gx + 1 && !found; x++) {
+            for (let y = gy - 1; y <= gy + 1 && !found; y++) {
+                found = (cells.get(`${x},${y}`) || []).find((n) => Math.hypot(n.x - p.x, n.y - p.y) <= TOUCH) || null;
+            }
+        }
+        if (!found) {
+            found = { index: nodes.length, x: p.x, y: p.y, cornerIds: [], next: new Set() };
+            nodes.push(found);
+            const cell = `${gx},${gy}`;
+            if (!cells.has(cell)) cells.set(cell, []);
+            cells.get(cell).push(found);
+        }
+        if (cornerId && !found.cornerIds.includes(cornerId)) found.cornerIds.push(cornerId);
+        return found;
+    };
+
+    const segments = [];
+    for (const wall of walls) {
+        nodeAt(wall.start, wall.start.id);
+        nodeAt(wall.end, wall.end.id);
+        const pts = wallPoints(wall);
+        for (let i = 1; i < pts.length; i++) {
+            const a = pts[i - 1], b = pts[i];
+            segments.push({
+                a, b, cuts: [0, 1],
+                minX: Math.min(a.x, b.x) - TOUCH, maxX: Math.max(a.x, b.x) + TOUCH,
+                minY: Math.min(a.y, b.y) - TOUCH, maxY: Math.max(a.y, b.y) + TOUCH,
+            });
+        }
+    }
+    for (let i = 0; i < segments.length; i++) {
+        const s = segments[i];
+        for (let j = i + 1; j < segments.length; j++) {
+            const o = segments[j];
+            if (s.maxX < o.minX || o.maxX < s.minX || s.maxY < o.minY || o.maxY < s.minY) continue;
+            for (const p of [o.a, o.b]) { const t = alongSegment(p, s.a, s.b); if (t !== null) s.cuts.push(t); }
+            for (const p of [s.a, s.b]) { const t = alongSegment(p, o.a, o.b); if (t !== null) o.cuts.push(t); }
+            const x = crossing(s.a, s.b, o.a, o.b);
+            if (x) { s.cuts.push(x.t); o.cuts.push(x.u); }
+        }
+    }
+    for (const { a, b, cuts } of segments) {
+        let prev = null;
+        for (const t of cuts.sort((p, q) => p - q)) {
+            const node = nodeAt({ x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) });
+            if (prev && prev !== node) { prev.next.add(node); node.next.add(prev); }
+            prev = node;
+        }
+    }
+
+    // Walls that lead nowhere don't enclose anything.
+    const ends = nodes.filter((n) => n.next.size === 1);
+    while (ends.length) {
+        const n = ends.pop();
+        for (const m of n.next) {
+            m.next.delete(n);
+            if (m.next.size === 1) ends.push(m);
+        }
+        n.next.clear();
+    }
+
+    // Walk each side of each wall, always taking the tightest turn.
+    const around = new Map(nodes.map((n) => [n, [...n.next].sort((p, q) => Math.atan2(p.y - n.y, p.x - n.x) - Math.atan2(q.y - n.y, q.x - n.x))]));
+    const walked = new Set();
+    const rooms = [];
+    for (const from of nodes) {
+        for (const to of from.next) {
+            if (walked.has(`${from.index}>${to.index}`)) continue;
+            const loop = [];
+            let u = from, v = to;
+            do {
+                walked.add(`${u.index}>${v.index}`);
+                loop.push(u);
+                const out = around.get(v);
+                const w = out[(out.indexOf(u) - 1 + out.length) % out.length];
+                u = v;
+                v = w;
+            } while (u !== from || v !== to);
+            const areaPx = signedArea(loop);
+            // The outside of a group of walls is walked the other way round.
+            if (areaPx <= 0 || areaPx < minAreaPx) continue;
+            const points = loop.filter((p, i) => {
+                const a = loop[(i - 1 + loop.length) % loop.length], b = loop[(i + 1) % loop.length];
+                const cross = (p.x - a.x) * (b.y - p.y) - (p.y - a.y) * (b.x - p.x);
+                return Math.abs(cross) > 1e-6 * Math.hypot(p.x - a.x, p.y - a.y) * Math.hypot(b.x - p.x, b.y - p.y);
+            }).map(({ x, y }) => ({ x, y }));
+            rooms.push({ points, areaPx, key: roomKey(points), cornerIds: loop.flatMap((n) => n.cornerIds) });
+        }
+    }
+    // An outline drawn separately around all the rooms (imported plans) isn't a room itself.
+    const inner = rooms.map((r) => interiorPoint(r.points));
+    return rooms.filter((r) => {
+        const within = rooms.filter((o, i) => o !== r && o.areaPx < r.areaPx && pointInPolygon(inner[i].x, inner[i].y, r.points));
+        return within.reduce((sum, o) => sum + o.areaPx, 0) < r.areaPx * 0.98;
+    });
+}
+
+/** The key a room's name is saved under: its middle, rounded. */
+export function roomKey(points) {
+    const mean = (axis) => Math.round(points.reduce((sum, p) => sum + p[axis], 0) / points.length);
+    return `room-${mean('x')}-${mean('y')}`;
+}
+
+/**
+ * Move each name to its room's new key after the walls changed. A room is
+ * recognized by its corners (`before` is the last findRooms result), or
+ * failing that by lying where the named room was. Names with no room keep
+ * their old key, so a name survives its wall being removed and redrawn.
+ */
+export function carryRoomNames(names, before, rooms) {
+    const out = {};
+    const taken = new Set();
+    const lost = [];
+    const current = new Set(rooms.map((r) => r.key));
+    for (const [key, name] of Object.entries(names)) {
+        if (current.has(key)) { out[key] = name; taken.add(key); } else lost.push([key, name]);
+    }
+    for (const [key, name] of lost) {
+        const old = before.find((r) => r.key === key);
+        const at = roomAnchor(key, old);
+        let best = null;
+        for (const room of rooms) {
+            if (taken.has(room.key)) continue;
+            const shared = old ? new Set(old.cornerIds.filter((id) => room.cornerIds.includes(id))).size : 0;
+            const inside = !!at && pointInPolygon(at.x, at.y, room.points);
+            // More than two: next-door rooms share the two ends of a wall.
+            if (!inside && shared < 3) continue;
+            const score = shared + (inside ? 1.5 : 0);
+            if (!best || score > best.score) best = { room, score };
+        }
+        if (best) { out[best.room.key] = name; taken.add(best.room.key); } else out[key] = name;
+    }
+    return out;
+}
+
+function roomAnchor(key, room) {
+    if (room) return interiorPoint(room.points);
+    const m = key.match(/^room-(-?\d+)-(-?\d+)$/);
+    return m ? { x: Number(m[1]), y: Number(m[2]) } : null;
+}
+
+/**
+ * Drop the names of deleted rooms, so a new room drawn there doesn't get one.
+ * A room with most of its corners left only lost a wall, and keeps its name.
+ */
+export function dropLostRoomNames(names, before, corners) {
+    const left = new Set(corners.map((c) => c.id));
+    const gone = new Set(before.filter((r) => new Set(r.cornerIds.filter((id) => left.has(id))).size < 3).map((r) => r.key));
+    return Object.fromEntries(Object.entries(names).filter(([key]) => !gone.has(key)));
+}
+
+// ── Walls ──────────────────────────────────────────────────────────────────
+
+const lengthOf = (wall) => Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
+
+/** Split a straight wall at one of the plan's corners. Null if a door or window is in the way. */
+export function splitWall(plan, wall, corner, newId) {
+    const length = lengthOf(wall);
+    const at = Math.hypot(corner.x - wall.start.x, corner.y - wall.start.y);
+    const openings = wall.openings || [];
+    if (openings.some((o) => Math.abs(o.position * length - at) < o.width / 2 - TOUCH)) return null;
+
+    const { end } = wall;
+    const rest = { ...wall, id: newId('wall'), start: corner, end, openings: [] };
+    wall.openings = [];
+    for (const o of openings) {
+        const center = o.position * length;
+        if (center > at) rest.openings.push({ ...o, position: (center - at) / (length - at) });
+        else wall.openings.push({ ...o, position: center / at });
+    }
+    wall.end = corner;
+    end.walls = end.walls.filter((w) => w !== wall);
+    end.walls.push(rest);
+    corner.walls.push(wall, rest);
+    plan.walls.push(rest);
+    return rest;
+}
+
+/**
+ * Join newly drawn walls to the plan, changing `plan` ({ corners, walls }) in
+ * place: a wall that touches or crosses another splits there, and a wall drawn
+ * on top of another becomes one wall. So two rooms drawn side by side share a
+ * wall, and its door is one door.
+ */
+export function joinWalls(plan, added, newId) {
+    // Corners in the same place are one corner.
+    for (const c of [...new Set(added.flatMap((w) => [w.start, w.end]))]) {
+        const same = plan.corners.find((o) => o !== c && Math.hypot(o.x - c.x, o.y - c.y) <= TOUCH);
+        if (!same) continue;
+        for (const w of c.walls) {
+            if (w.start === c) w.start = same;
+            if (w.end === c) w.end = same;
+            if (!same.walls.includes(w)) same.walls.push(w);
+        }
+        plan.corners = plan.corners.filter((o) => o !== c);
+    }
+
+    const todo = [...added];
+    while (todo.length) {
+        const wall = todo.pop();
+        if (wall.control || !plan.walls.includes(wall)) continue;
+        for (const other of [...plan.walls]) {
+            if (other === wall || other.control) continue;
+            const onWall = (c, w) => c !== w.start && c !== w.end && alongSegment(c, w.start, w.end) !== null;
+
+            for (const c of [wall.start, wall.end]) {
+                if (onWall(c, other) && splitWall(plan, other, c, newId)) todo.push(wall); // look again at both halves
+            }
+            const c = [other.start, other.end].find((p) => onWall(p, wall));
+            if (c) {
+                const rest = splitWall(plan, wall, c, newId);
+                if (rest) { todo.push(wall, rest); break; }
+            }
+            const ends = [wall.start, wall.end, other.start, other.end];
+            const x = crossing(wall.start, wall.end, other.start, other.end);
+            if (!x) continue;
+            const at = { x: wall.start.x + x.t * (wall.end.x - wall.start.x), y: wall.start.y + x.t * (wall.end.y - wall.start.y) };
+            if (ends.some((p) => Math.hypot(p.x - at.x, p.y - at.y) <= TOUCH)) continue;
+            const corner = { id: newId('corner'), ...at, walls: [] };
+            const restOther = splitWall(plan, other, corner, newId);
+            const rest = splitWall(plan, wall, corner, newId);
+            if (rest || restOther) plan.corners.push(corner);
+            if (rest) { todo.push(wall, rest); break; }
+        }
+    }
+
+    mergeDuplicateWalls(plan);
+}
+
+/** One wall between two corners: the first drawn stays and takes the other's doors and windows. */
+export function mergeDuplicateWalls(plan) {
+    const kept = new Map();
+    for (const w of plan.walls) {
+        const pair = w.control ? w.id : [w.start.id, w.end.id].sort().join('|');
+        const first = kept.get(pair);
+        if (!first) { kept.set(pair, w); continue; }
+        const reversed = first.start !== w.start;
+        first.openings.push(...w.openings.map((o) => ({ ...o, position: reversed ? 1 - o.position : o.position })));
+    }
+    const keep = new Set(kept.values());
+    plan.walls = plan.walls.filter((w) => w.start !== w.end && keep.has(w));
+    const left = new Set(plan.walls);
+    for (const c of plan.corners) c.walls = c.walls.filter((w) => left.has(w));
+}
+
+/**
+ * Give a straight wall an exact length (px). Its end moves, and with it
+ * everything square to the wall there, so the room keeps its right angles and
+ * the walls running alongside stretch to match.
+ * @returns {boolean} false, with nothing changed, if a wall would shrink away
+ *   or no longer hold its doors and windows.
+ */
+export function resizeWall(wall, length) {
+    const now = lengthOf(wall);
+    if (wall.control || !(length > 0) || !now) return false;
+    const d = { x: (wall.end.x - wall.start.x) / now, y: (wall.end.y - wall.start.y) / now };
+    const moving = new Set([wall.end]);
+    for (const c of moving) {
+        for (const w of c.walls) {
+            const l = lengthOf(w) || 1;
+            const along = ((w.end.x - w.start.x) * d.x + (w.end.y - w.start.y) * d.y) / l;
+            if (w !== wall && Math.abs(along) < 0.01) { moving.add(w.start); moving.add(w.end); }
+        }
+    }
+    if (moving.has(wall.start)) return false;
+
+    const affected = new Set([...moving].flatMap((c) => c.walls));
+    const before = new Map([...affected].map((w) => [w, { x: w.end.x - w.start.x, y: w.end.y - w.start.y, length: lengthOf(w) }]));
+    const by = { x: d.x * (length - now), y: d.y * (length - now) };
+    const undo = [];
+    const shift = (point, share) => {
+        const { x, y } = point;
+        undo.push(() => Object.assign(point, { x, y }));
+        point.x += by.x * share;
+        point.y += by.y * share;
+    };
+    moving.forEach((c) => shift(c, 1));
+    for (const w of affected) if (w.control) shift(w.control, moving.has(w.start) && moving.has(w.end) ? 1 : 0.5);
+    for (const [w, was] of before) {
+        const l = lengthOf(w);
+        const flipped = (w.end.x - w.start.x) * was.x + (w.end.y - w.start.y) * was.y <= 0;
+        const needed = (w.openings || []).reduce((sum, o) => sum + o.width, 0);
+        if (flipped || l < needed) { undo.forEach((put) => put()); return false; }
+    }
+    // Doors and windows keep their distance from the end of the wall that stayed.
+    for (const [w, was] of before) {
+        const l = lengthOf(w);
+        if (Math.abs(l - was.length) < 1e-6) continue;
+        const fromEnd = moving.has(w.start) && !moving.has(w.end);
+        for (const o of w.openings || []) {
+            const px = fromEnd ? l - (1 - o.position) * was.length : o.position * was.length;
+            o.position = Math.max(o.width / 2, Math.min(l - o.width / 2, px)) / l;
+        }
+    }
+    return true;
+}
+
+// ── Doors and windows ──────────────────────────────────────────────────────
+
+/**
+ * An open door drawn on its wall, along the x axis and centered on 0: the leaf
+ * standing open from the hinge, and the arc its tip sweeps to the other jamb.
+ */
+export function doorSwing(width, hingeRight) {
+    const hinge = hingeRight ? width / 2 : -width / 2;
+    return {
+        hinge,
+        leafEnd: -width,
+        arc: `M ${hinge} ${-width} A ${width} ${width} 0 0 ${hingeRight ? 0 : 1} ${-hinge} 0`,
+    };
+}
+
+/** Shorter than this (feet) isn't a door or a wall. */
+const SLIVER = 0.1;
+
+/**
+ * Add free-standing doors and windows to the walls of a 3D plan (in feet:
+ * { a, b, thickness, openings }). One drawn on a wall becomes a hole in it;
+ * whatever isn't on a wall gets a piece of wall just its own size.
+ * @param {Array<{ type: string, start: {x,y}, end: {x,y} }>} free
+ */
+export function placeFreeOpenings(walls, free, thickness) {
+    const out = walls.map((w) => ({ ...w, openings: [...w.openings] }));
+    const pieces = [];
+    for (const { type, start, end } of free) {
+        const length = Math.hypot(end.x - start.x, end.y - start.y);
+        if (!(length > SLIVER)) continue;
+        const d = { x: (end.x - start.x) / length, y: (end.y - start.y) / length };
+        const covered = [];
+        for (const w of out) {
+            const l = Math.hypot(w.b.x - w.a.x, w.b.y - w.a.y);
+            if (!l) continue;
+            const u = { x: (w.b.x - w.a.x) / l, y: (w.b.y - w.a.y) / l };
+            const off = (p) => Math.abs((p.x - w.a.x) * u.y - (p.y - w.a.y) * u.x);
+            if (Math.max(off(start), off(end)) > w.thickness / 2 + 0.25) continue;
+            const along = [start, end].map((p) => (p.x - w.a.x) * u.x + (p.y - w.a.y) * u.y);
+            const from = Math.max(0, Math.min(...along)), to = Math.min(l, Math.max(...along));
+            if (to - from < SLIVER) continue;
+            w.openings.push({ type, position: (from + to) / 2 / l, width: to - from });
+            covered.push([from, to].map((t) => (w.a.x + u.x * t - start.x) * d.x + (w.a.y + u.y * t - start.y) * d.y).sort((p, q) => p - q));
+        }
+        let at = 0;
+        for (const [from, to] of [...covered.sort((p, q) => p[0] - q[0]), [length, length]]) {
+            if (from - at > SLIVER) {
+                const point = (t) => ({ x: start.x + d.x * t, y: start.y + d.y * t });
+                pieces.push({ a: point(at), b: point(from), thickness, openings: [{ type, position: 0.5, width: from - at }] });
+            }
+            at = Math.max(at, to);
+        }
+    }
+    return [...out, ...pieces];
+}

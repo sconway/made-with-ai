@@ -1,0 +1,595 @@
+// The floor plan editor with a mouse, on a desktop. The geometry behind it is
+// covered in test/unit/planGeometry.test.mjs; the phone in core-flow.spec.mjs.
+import { test, expect } from '@playwright/test';
+import { readFile, writeFile } from 'node:fs/promises';
+
+const USER = {
+  id: '11111111-1111-1111-1111-111111111111', aud: 'authenticated', role: 'authenticated', email: 'smoke@example.com',
+  email_confirmed_at: '2026-01-01T00:00:00Z', app_metadata: {}, user_metadata: {}, created_at: '2026-01-01T00:00:00Z',
+};
+
+/** The editor, open for a subscriber, with the server mocked. */
+async function openEditor(page, { layouts = {} } = {}) {
+  const seen = { saves: [], errors: [] };
+  page.on('pageerror', (e) => seen.errors.push(String(e)));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.addInitScript((user) => localStorage.setItem('sb-smoke-test-auth-token', JSON.stringify({
+    access_token: 't', refresh_token: 'r', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user,
+  })), USER);
+  await page.route(/supabase\.invalid|googletagmanager|google-analytics/, (r) => r.abort());
+  await page.route((u) => u.pathname === '/health' || ['/api/', '/replicate/', '/openai/'].some((p) => u.pathname.startsWith(p)), async (route) => {
+    const { pathname } = new URL(route.request().url());
+    const json = (body, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
+    if (pathname === '/health') return json({ ok: true });
+    if (pathname === '/api/config') return json({ supabaseUrl: 'https://smoke-test.supabase.invalid', supabaseAnonKey: 'k', stripePublishableKey: '', tokenPacks: [], subscription: { amount: 1999, monthlyLimit: 50 }, gaMeasurementId: '', anonGenerationsEnabled: true, oauthProviders: [], shareLinksEnabled: true, roomsEnabled: true });
+    if (pathname === '/api/credits') return json({ credits: 5 });
+    if (pathname === '/api/subscription') return json({ isActive: true });
+    if (pathname === '/api/layout') return json({ state: null });
+    const method = route.request().method();
+    const id = pathname.split('/').pop();
+    if (pathname === '/api/layouts/by-name') {
+      const name = new URL(route.request().url()).searchParams.get('name');
+      const found = Object.keys(layouts).find((key) => layouts[key].name === name);
+      return found ? json({ id: found, name }) : json({ error: 'No layout with this name' }, 404);
+    }
+    if ((pathname === '/api/layouts' && method === 'POST') || (method === 'PUT' && layouts[id])) {
+      const saved = method === 'PUT' ? id : seen.saves.some((s) => s.id === 'new') ? `new${seen.saves.length}` : 'new';
+      const body = route.request().postDataJSON();
+      seen.saves.push({ ...body, method, id: saved });
+      layouts[saved] = { name: body.name, state: body.state };
+      return json({ id: saved, name: body.name }, method === 'PUT' ? 200 : 201);
+    }
+    if (method === 'DELETE') { delete layouts[id]; return json({ success: true }); }
+    if (pathname === '/api/layouts') return json({ layouts: Object.entries(layouts).map(([id, l]) => ({ id, name: l.name, updated_at: '2026-01-01T00:00:00Z' })) });
+    const layout = layouts[id];
+    return layout ? json(layout) : json({ error: 'not found' }, 404);
+  });
+  await page.goto('/plan');
+  await ready(page);
+  return seen;
+}
+
+async function ready(page) {
+  await page.waitForFunction(() => window.__decoraitHasSubscription === true);
+  await expect(page.locator('#layout-editor-screen')).toBeVisible();
+  await expect(page.locator('#ruler-top')).toBeAttached();
+}
+
+const state = (page) => page.evaluate(async () => (await import('/src/floorPlanEditor.js')).default.getState());
+const tool = (page, name) => page.locator(`.floor-tool[data-tool="${name}"]`).click();
+const areas = (page) => page.locator('.room-area-label').allTextContents();
+
+/** Where a plan point (in feet) is on the screen. */
+async function at(page, x, y) {
+  return page.evaluate(([px, py]) => {
+    const p = new DOMPoint(px * 50, py * 50).matrixTransform(document.getElementById('floor-plan-group').getScreenCTM());
+    return [p.x, p.y];
+  }, [x, y]);
+}
+async function click(page, x, y) { await page.mouse.move(...await at(page, x, y)); await page.mouse.click(...await at(page, x, y)); }
+async function drag(page, x1, y1, x2, y2) {
+  await page.mouse.move(...await at(page, x1, y1));
+  await page.mouse.down();
+  await page.mouse.move(...await at(page, x2, y2), { steps: 8 });
+  await page.mouse.up();
+}
+async function room(page, x1, y1, x2, y2) { await tool(page, 'room'); await drag(page, x1, y1, x2, y2); }
+const undo = (page) => page.keyboard.press('ControlOrMeta+z');
+const redo = (page) => page.keyboard.press('ControlOrMeta+Shift+z');
+
+/** Wall lengths in feet, sorted. */
+function lengths(s) {
+  const at = new Map(s.corners.map((c) => [c.id, c]));
+  return s.walls.map((w) => Math.hypot(at.get(w.startId).x - at.get(w.endId).x, at.get(w.startId).y - at.get(w.endId).y) / 50)
+    .map((l) => +l.toFixed(4)).sort((a, b) => a - b);
+}
+
+test('inside walls, doors, windows and garage doors can be clicked with rooms on both sides', async ({ page }) => {
+  const seen = await openEditor(page);
+  await room(page, 5, 5, 20, 25);
+  await room(page, 20, 5, 35, 25);
+  await tool(page, 'door'); await click(page, 20, 7); await click(page, 20, 10);
+  await tool(page, 'window'); await click(page, 20, 12); await click(page, 20, 15);
+  await tool(page, 'garage'); await click(page, 20, 17); await click(page, 20, 20);
+  const panel = page.locator('#property-item-name');
+  await tool(page, 'select');
+  for (const [y, name] of [[8.5, 'Door'], [13.5, 'Window'], [18.5, 'Garage'], [23, 'Wall']]) {
+    await click(page, 30, 30);
+    await expect(panel).toBeHidden();
+    await click(page, 20, y);
+    await expect(panel).toHaveText(name);
+  }
+  // A thin wall has 12 pixels to hit, however far out the plan is zoomed.
+  await click(page, 30, 30);
+  const [x, y] = await at(page, 20, 23);
+  await page.mouse.click(x + 5, y);
+  await expect(panel).toHaveText('Wall');
+  expect(seen.errors).toEqual([]);
+});
+
+test('a room drawn against a taller one shares its wall, and both count', async ({ page }) => {
+  await openEditor(page);
+  await room(page, 5, 5, 20, 25);
+  await expect.poll(() => areas(page)).toEqual(['300 sq ft']); // at once, not after the next change
+  await room(page, 20, 5, 30, 15);
+  await expect.poll(async () => (await areas(page)).sort()).toEqual(['100 sq ft', '300 sq ft']);
+  expect((await state(page)).walls).toHaveLength(8);
+  await undo(page);
+  expect((await state(page)).walls).toHaveLength(4);
+});
+
+test('a wall across the middle makes two rooms, straight, in one undo step', async ({ page }) => {
+  await openEditor(page);
+  await room(page, 5, 5, 25, 25);
+  await tool(page, 'wall');
+  await click(page, 15, 5);
+  await click(page, 15.3, 25);
+  await page.keyboard.press('Escape');
+  await expect.poll(() => areas(page)).toEqual(['200 sq ft', '200 sq ft']);
+  await undo(page);
+  await expect.poll(() => areas(page)).toEqual(['400 sq ft']);
+  expect((await state(page)).corners).toHaveLength(4);
+});
+
+test('meters convert every number: areas, walls, sizes and the ruler', async ({ page }) => {
+  await openEditor(page);
+  await room(page, 5, 5, 25, 20);
+  await page.locator('#unit-select').selectOption('m', { force: true });
+  await expect(page.locator('.room-area-label')).toHaveText('27.9 sq m');
+  await expect(page.locator('.dimension-text').first()).toHaveText('6.10m');
+  await expect(page.locator('.ruler-corner')).toHaveText('m');
+  await tool(page, 'select');
+  await click(page, 10, 5);
+  await expect(page.locator('#prop-length')).toHaveValue('6.10m');
+  await page.locator('#prop-length').fill('5');
+  await page.locator('#prop-length').press('Enter');
+  await expect(page.locator('.room-area-label')).toHaveText('22.9 sq m');
+  // Now snapping goes by 10 cm.
+  await room(page, 5, 30, 14.9, 40.1);
+  const step = (0.1 / 0.3048) * 50;
+  const s = await state(page);
+  const drawn = s.corners.filter((c) => c.y > 28 * 50);
+  expect(drawn).toHaveLength(4);
+  for (const c of drawn) expect(Math.abs(c.y / step - Math.round(c.y / step))).toBeLessThan(1e-6);
+});
+
+test('Snap to Grid puts rooms, walls and drags on 3-inch steps', async ({ page }) => {
+  await openEditor(page);
+  await room(page, 5.07, 5.09, 20.6, 15.2);
+  expect(lengths(await state(page))).toEqual([10.25, 10.25, 15.5, 15.5]);
+  // Drag the right wall out: a small move isn't held back by the walls attached to it.
+  await tool(page, 'select');
+  await drag(page, 20.5, 8, 21.27, 8.05);
+  expect(lengths(await state(page))).toEqual([10.25, 10.25, 16.25, 16.25]);
+  await tool(page, 'wall');
+  await click(page, 30.1, 30.05);
+  await click(page, 37.4, 30.2);
+  expect(lengths(await state(page))).toContain(7.5);
+});
+
+test('a wall takes a typed length; the room stays square, and nonsense changes nothing', async ({ page }) => {
+  await openEditor(page);
+  await room(page, 5, 5, 25, 20);
+  await tool(page, 'select');
+  await click(page, 10, 5);
+  const field = page.locator('#prop-length');
+  await expect(field).toHaveValue("20'");
+  await field.fill(`12' 6"`);
+  await field.press('Enter');
+  expect(lengths(await state(page))).toEqual([12.5, 12.5, 15, 15]);
+  await field.fill('wide');
+  await field.press('Enter');
+  await expect(page.locator('.toast')).toContainText('Type a length like');
+  await expect(field).toHaveValue(`12' 6"`);
+  await undo(page);
+  expect(lengths(await state(page))).toEqual([15, 15, 20, 20]);
+});
+
+test('a size typed for one thing is kept for it when something else is clicked next', async ({ page }) => {
+  await openEditor(page);
+  await room(page, 5, 5, 25, 20);
+  await tool(page, 'door'); await click(page, 9, 5); await click(page, 12, 5);
+  const openings = async () => (await state(page)).walls.flatMap((w) => w.openings);
+  const drawn = (await openings())[0].width;
+  await tool(page, 'select');
+  await click(page, 10.5, 5);
+  await page.locator('#prop-width').fill('4');
+  await click(page, 5, 12);
+  await expect(page.locator('#property-item-name')).toHaveText('Wall');
+  expect((await openings())[0].width).toBe(200);
+  await click(page, 10.5, 5);
+  for (const bad of ['', '-4']) {
+    await page.locator('#prop-width').fill(bad);
+    await page.locator('#prop-width').press('Enter');
+    await expect(page.locator('#prop-width')).toHaveValue('4');
+  }
+  await undo(page);
+  expect((await openings())[0].width).toBe(drawn);
+});
+
+test('a room keeps its name when its corner moves, and loses it when the room is deleted', async ({ page }) => {
+  await openEditor(page);
+  page.on('dialog', (d) => d.accept('Kitchen'));
+  await room(page, 5, 5, 25, 20);
+  await tool(page, 'select');
+  await page.mouse.dblclick(...await at(page, 12, 12));
+  const name = page.locator('.room-name-label');
+  await expect(name).toHaveText('Kitchen');
+  await drag(page, 25, 20, 38, 33);
+  await expect(name).toHaveText('Kitchen');
+  expect(Object.keys((await state(page)).roomNames)).toHaveLength(1);
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Delete');
+  await room(page, 5, 5, 25, 20);
+  await expect(page.locator('.room-area-label')).toHaveText('300 sq ft');
+  await expect(name).toHaveCount(0);
+});
+
+test('Clear can be undone, and a click alone keeps Redo', async ({ page }) => {
+  await openEditor(page);
+  await room(page, 5, 5, 25, 20);
+  await page.locator('#layout-name-display').fill('My house');
+  await page.locator('#layout-clear-btn').click();
+  await page.getByRole('button', { name: 'Clear', exact: true }).last().click();
+  await expect.poll(async () => (await state(page)).walls.length).toBe(0);
+  await undo(page);
+  expect((await state(page)).walls).toHaveLength(4);
+  await expect(page.locator('#layout-name-display')).toHaveText('My house');
+  await tool(page, 'select');
+  await click(page, 10, 5); // selects the wall, moves nothing
+  await redo(page);
+  expect((await state(page)).walls).toHaveLength(0);
+});
+
+test('unsaved work survives a refresh, can be discarded, and is gone once saved', async ({ page }) => {
+  const seen = await openEditor(page);
+  page.on('dialog', (d) => d.accept()); // "Leave site?"
+  await room(page, 5, 5, 25, 20);
+  await page.locator('#layout-name-display').fill('My house');
+  await drag(page, 25, 20, 30, 25); // still the room tool: something to save after the name
+  await page.waitForTimeout(500);
+  await page.reload();
+  await ready(page);
+  await expect(page.locator('.toast')).toContainText('Your unsaved changes are back.');
+  expect((await state(page)).walls.length).toBeGreaterThanOrEqual(4);
+  await expect(page.locator('#layout-name-display')).toHaveText('My house');
+
+  await page.locator('#layout-save-btn').click();
+  await expect(page.locator('.toast')).toContainText('Layout saved.');
+  // With a real picture of the plan, not the empty one.
+  expect(seen.saves[0].preview_data_url).toMatch(/^data:image\/jpeg/);
+  await page.reload();
+  await ready(page);
+  await page.waitForTimeout(500);
+  await expect(page.locator('.toast')).toHaveCount(0);
+  expect((await state(page)).walls).toHaveLength(0);
+
+  await room(page, 5, 5, 25, 20);
+  await page.waitForTimeout(800);
+  await page.reload();
+  await ready(page);
+  await page.getByRole('button', { name: 'Discard' }).click();
+  await expect.poll(async () => (await state(page)).walls.length).toBe(0);
+  expect(seen.errors).toEqual([]);
+});
+
+test('opening another plan asks about unsaved work first, and Undo does not bring the old plan back', async ({ page }) => {
+  const other = {
+    corners: [[0, 0], [500, 0], [500, 500]].map(([x, y], i) => ({ id: `c${i}`, x, y, wallIds: [] })),
+    walls: [[0, 1], [1, 2], [2, 0]].map(([a, b], i) => ({ id: `w${i}`, startId: `c${a}`, endId: `c${b}`, openings: [] })),
+    furniture: [], labels: [],
+  };
+  await openEditor(page, { layouts: { other: { name: 'Cabin', state: other } } });
+  await room(page, 5, 5, 25, 20);
+  const open = () => page.evaluate(async () => {
+    const editor = (await import('/src/floorPlanEditor.js')).default;
+    const go = await editor.confirmReplace();
+    if (go) editor.loadState((await (await fetch('/api/layouts/other')).json()).state);
+  });
+  const dialog = page.getByText('You have unsaved changes in this plan.');
+  let opening = open();
+  await expect(dialog).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).last().click();
+  await opening;
+  expect((await state(page)).walls).toHaveLength(4);
+  opening = open();
+  await expect(dialog).toBeVisible();
+  await page.getByRole('button', { name: 'Open', exact: true }).last().click();
+  await opening;
+  expect((await state(page)).walls).toHaveLength(3);
+  await undo(page);
+  expect((await state(page)).walls).toHaveLength(3);
+});
+
+/** Where there's ink in an image, as a share of its width and height. */
+async function inkBounds(page, dataUrl) {
+  return page.evaluate(async (src) => {
+    const img = new Image();
+    img.src = src;
+    await img.decode();
+    const c = document.createElement('canvas');
+    c.width = img.width; c.height = img.height;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, 0, 0);
+    const { data } = ctx.getImageData(0, 0, c.width, c.height);
+    let x0 = c.width, y0 = c.height, x1 = 0, y1 = 0;
+    for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+      const i = (y * c.width + x) * 4;
+      if (data[i] + data[i + 1] + data[i + 2] < 700) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    }
+    return { width: c.width, height: c.height, left: x0, top: y0, right: c.width - 1 - x1, bottom: c.height - 1 - y1 };
+  }, dataUrl);
+}
+
+test('exports and thumbnails show the whole plan: curves, door swings and dimensions', async ({ page }) => {
+  const seen = await openEditor(page);
+  // A plan whose curve and door swing both reach well past its corners.
+  await page.evaluate(async () => {
+    const corners = [[500, 500], [1000, 500], [1000, 1000], [500, 1000]].map(([x, y], i) => ({ id: `c${i}`, x, y, wallIds: [] }));
+    const wall = (i, extra) => ({ id: `w${i}`, startId: `c${i}`, endId: `c${(i + 1) % 4}`, openings: [], ...extra });
+    (await import('/src/floorPlanEditor.js')).default.loadState({
+      corners, furniture: [], labels: [],
+      walls: [wall(0, { openings: [{ id: 'd', type: 'door', position: 0.5, width: 200 }] }), wall(1, { control: { x: 1600, y: 750 } }), wall(2), wall(3)],
+    });
+  });
+  // The curve's 300 px past the corner, plus padding, at 2x.
+  await page.locator('#export-include-dimensions').evaluate((el) => { el.checked = true; });
+  const download = page.waitForEvent('download');
+  await page.locator('#export-png-btn').evaluate((el) => el.click());
+  const png = await readFile(await (await download).path());
+  if (process.env.SHOTS) { await writeFile(`${process.env.SHOTS}/export.png`, png); await page.screenshot({ path: `${process.env.SHOTS}/editor.png` }); }
+  const ink = await inkBounds(page, `data:image/png;base64,${png.toString('base64')}`);
+  expect(ink.width).toBeGreaterThan((500 + 300 + 80) * 2);
+  for (const side of ['left', 'top', 'right', 'bottom']) expect(ink[side], side).toBeGreaterThan(20);
+
+  const svgDownload = page.waitForEvent('download');
+  await page.locator('#export-svg-btn').evaluate((el) => el.click());
+  const svg = await readFile(await (await svgDownload).path(), 'utf8');
+  expect(svg).toContain("10'");
+  expect(svg).not.toContain('wall-hit');
+
+  const thumb = await page.evaluate(async () => (await import('/src/floorPlanEditor.js')).default.getPreviewDataURL(120));
+  const small = await inkBounds(page, thumb);
+  expect(Math.max(small.width, small.height)).toBe(120);
+  for (const side of ['left', 'top', 'right', 'bottom']) expect(small[side], side).toBeLessThan(20);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a curved wall reaches the 3D view as a curve, and counts toward the size', async ({ page }) => {
+  const seen = await openEditor(page);
+  await page.evaluate(async () => {
+    const corners = [[500, 500], [1000, 500], [1000, 1000], [500, 1000]].map(([x, y], i) => ({ id: `c${i}`, x, y, wallIds: [] }));
+    const wall = (i, extra) => ({ id: `w${i}`, startId: `c${i}`, endId: `c${(i + 1) % 4}`, openings: [], ...extra });
+    (await import('/src/floorPlanEditor.js')).default.loadState({
+      corners, furniture: [], labels: [], walls: [wall(0), wall(1, { control: { x: 1600, y: 750 } }), wall(2), wall(3)],
+    });
+  });
+  await expect(page.locator('.room-area-label')).toHaveText('140 sq ft'); // 100 inside the corners, 40 in the bulge
+  await page.locator('#generate-3d-room-btn').evaluate((el) => el.click());
+  await expect(page.locator('.rr-room-facts')).toHaveText('16 × 10 ft, 140 sq ft');
+  if (process.env.SHOTS) { await page.waitForTimeout(1500); await page.screenshot({ path: `${process.env.SHOTS}/3d.png` }); }
+  expect(seen.errors).toEqual([]);
+});
+
+test('a room can be drawn by touch', async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true });
+  const page = await context.newPage();
+  await openEditor(page);
+  await tool(page, 'room');
+  const [[x1, y1], [x2, y2]] = [await at(page, 5, 5), await at(page, 25, 20)];
+  await page.evaluate((pts) => {
+    const svg = document.getElementById('layout-svg');
+    const fire = (type, [x, y], down) => {
+      const t = [new Touch({ identifier: 1, target: svg, clientX: x, clientY: y })];
+      svg.dispatchEvent(new TouchEvent(type, { touches: down ? t : [], changedTouches: t, bubbles: true, cancelable: true }));
+    };
+    fire('touchstart', pts[0], true);
+    fire('touchmove', pts[1], true);
+    fire('touchend', pts[1], false);
+  }, [[x1, y1], [x2, y2]]);
+  await expect(page.locator('.room-area-label')).toHaveText('300 sq ft');
+  await context.close();
+});
+
+/** A 10 ft square room at (10, 10) feet, as saved. `walls` and `more` add to it. */
+function square(walls = [], more = {}) {
+  return {
+    corners: [[500, 500], [1000, 500], [1000, 1000], [500, 1000]].map(([x, y], i) => ({ id: `c${i}`, x, y, wallIds: [] })),
+    walls: [0, 1, 2, 3].map((i) => ({ id: `w${i}`, startId: `c${i}`, endId: `c${(i + 1) % 4}`, openings: [], ...walls[i] })),
+    furniture: [], labels: [], ...more,
+  };
+}
+const load = (page, plan, saved) => page.evaluate(async ([s, to]) => (await import('/src/floorPlanEditor.js')).default.loadState(s, to), [plan, saved]);
+/** Zoom with the wheel over the square's first corner, which stays where it is. */
+const zoomTo = async (page, percent) => page.evaluate(([target, [x, y]]) => {
+  const level = () => parseInt(document.getElementById('zoom-level').textContent, 10);
+  const svg = document.getElementById('layout-svg');
+  for (let i = 0; i < 60 && Math.abs(level() - target) > target * 0.04; i++) {
+    svg.dispatchEvent(new WheelEvent('wheel', { deltaY: Math.max(-100, Math.min(100, (level() - target) / level() * 400)), ctrlKey: true, clientX: x, clientY: y, bubbles: true, cancelable: true }));
+  }
+}, [percent, await at(page, 10, 10)]);
+const save = async (page) => {
+  await page.locator('#layout-save-btn').click();
+  await expect(page.locator('.toast').filter({ hasText: 'Layout saved.' })).toBeVisible();
+  await expect(page.locator('.toast')).toHaveCount(0, { timeout: 10000 });
+};
+
+test('free-standing doors and windows are in the 3D view', async ({ page }) => {
+  const seen = await openEditor(page);
+  const bare = square();
+  const door = { id: 'd', type: 'door', start: { x: 650, y: 500 }, end: { x: 800, y: 500 } };
+  const pictures = [];
+  for (const freeformOpenings of [[], [door], [{ ...door, type: 'window' }]]) {
+    await load(page, { ...bare, freeformOpenings });
+    await page.locator('#generate-3d-room-btn').evaluate((el) => el.click());
+    await expect(page.locator('.rr-room-facts')).toBeVisible();
+    await page.waitForTimeout(1200);
+    const file = process.env.SHOTS ? `${process.env.SHOTS}/3d-free-${pictures.length}.png` : undefined;
+    pictures.push((await page.screenshot({ path: file })).toString('base64'));
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.rr-room-facts')).toBeHidden();
+  }
+  expect(new Set(pictures).size, 'none, a door and a window all look different').toBe(3);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a door drawn on a wall and one drawn free-standing show the same swing, before and after placing', async ({ page }) => {
+  await openEditor(page);
+  await room(page, 5, 5, 25, 25);
+  await tool(page, 'door');
+  await click(page, 10, 5);
+  await page.mouse.move(...await at(page, 13, 5));
+  const quarter = async (selector) => {
+    const d = await page.locator(selector).getAttribute('d');
+    const [, x1, y1, , r, , , , , x2, y2] = d.split(' ').map(Number);
+    expect(Math.abs(r - 150)).toBeLessThan(5); // to the nearest screen pixel
+    for (const [got, want] of [[x1, -r / 2], [y1, -r], [x2, r / 2], [y2, 0]]) expect(got).toBeCloseTo(want, 3);
+  };
+  const outline = (selector) => page.locator(selector).evaluate((el) => { const b = el.getBoundingClientRect(); return [b.x, b.y, b.width, b.height].map(Math.round); });
+  await quarter('.opening-preview path');
+  const preview = await outline('.opening-preview path');
+  await click(page, 13, 5);
+  await quarter('.door-swing');
+  expect(await outline('.door-swing')).toEqual(preview);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/door.png` });
+});
+
+test('walls start at 4.5 inches, thickness can go below 4, and both it and the unit are saved with the plan', async ({ page }) => {
+  const layouts = { old: { name: 'Old', state: square() } };
+  const seen = await openEditor(page, { layouts });
+  const width = () => page.locator('.wall-line').first().getAttribute('stroke-width').then(Number);
+  const slider = page.locator('#wall-thickness'), shown = page.locator('#wall-thickness-value');
+  await room(page, 5, 5, 25, 20);
+  expect(await width()).toBeCloseTo(18.75);
+  await expect(shown).toHaveText('4.5"');
+  await slider.fill('3.5');
+  expect(await width()).toBeCloseTo(3.5 / 12 * 50);
+  await undo(page);
+  expect(await width()).toBeCloseTo(18.75);
+  await expect(slider).toHaveValue('4.5');
+  await redo(page);
+  await page.locator('#unit-select').selectOption('m', { force: true });
+  await expect(shown).toHaveText('9 cm');
+  await save(page);
+  expect(seen.saves[0].state).toMatchObject({ unit: 'm' });
+
+  // A plan from before this was saved: usual walls. Then ours again, as it was left.
+  await load(page, layouts.old.state);
+  await expect(slider).toHaveValue('4.5');
+  await page.locator('#unit-select').selectOption('ft', { force: true });
+  await load(page, layouts.new.state);
+  await expect(page.locator('#unit-select')).toHaveValue('m');
+  await expect(slider).toHaveValue('3.5');
+  await expect(page.locator('.ruler-corner')).toHaveText('m');
+  expect(await width()).toBeCloseTo(3.5 / 12 * 50);
+  expect(seen.errors).toEqual([]);
+});
+
+test('Fit brings the whole plan into view, wherever it is', async ({ page }) => {
+  await openEditor(page);
+  // Far from the start, with a curve and a free-standing door past the corners.
+  const far = square([{}, { control: { x: 6200, y: 5250 } }], { freeformOpenings: [{ id: 'd', type: 'door', start: { x: 5000, y: 6500 }, end: { x: 5150, y: 6500 } }] });
+  far.corners.forEach((c) => { c.x += 4500; c.y += 4500; });
+  await load(page, far);
+  await page.locator('#zoom-fit-btn').click();
+  const box = await page.locator('#layout-canvas-wrapper').boundingBox();
+  const points = [[100, 100], [117, 105], [100, 130], [103, 130]];
+  for (const [x, y] of points) {
+    const [sx, sy] = await at(page, x, y);
+    expect(sx > box.x && sx < box.x + box.width && sy > box.y && sy < box.y + box.height, `${x}, ${y} ft in view`).toBe(true);
+  }
+  const height = (await at(page, 100, 130))[1] - (await at(page, 100, 100))[1];
+  expect(height, 'and fills it').toBeGreaterThan(box.height * 0.6);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/fit.png` });
+});
+
+test('snapping reaches the same distance on screen at any zoom', async ({ page }) => {
+  await openEditor(page);
+  for (const percent of [30, 150]) {
+    await load(page, square());
+    await zoomTo(page, percent);
+    const [cx, cy] = await at(page, 10, 10);
+    for (const [off, snaps] of [[7, true], [25, false]]) {
+      await load(page, square());
+      await tool(page, 'wall');
+      await page.mouse.move(cx - off, cy - off * 0.1);
+      await page.mouse.click(cx - off, cy - off * 0.1);
+      await page.mouse.move(cx - 120, cy - 90, { steps: 4 });
+      await page.mouse.click(cx - 120, cy - 90);
+      await page.keyboard.press('Escape');
+      const s = await state(page);
+      expect(s.walls, `${off}px away at ${percent}%`).toHaveLength(5);
+      const added = s.walls.find((w) => !/^w\d$/.test(w.id));
+      expect([added.startId, added.endId].includes('c0'), `${off}px away at ${percent}%`).toBe(snaps);
+    }
+  }
+});
+
+test('room names and areas are readable at any zoom, and stay inside a small room', async ({ page }) => {
+  await openEditor(page);
+  const s = square();
+  await load(page, s);
+  await tool(page, 'select');
+  const size = () => page.locator('.room-area-label').evaluate((el) => parseFloat(getComputedStyle(el).fontSize) * el.getScreenCTM().a);
+  expect(await size()).toBeGreaterThan(11);
+  await zoomTo(page, 150);
+  expect(await size()).toBeCloseTo(12, 0);
+  await zoomTo(page, 12);
+  const text = await page.locator('.room-area-label').boundingBox();
+  const [[x1], [x2]] = [await at(page, 10, 10), await at(page, 20, 20)];
+  expect(text.x >= x1 && text.x + text.width <= x2, 'inside the room when it is tiny').toBe(true);
+});
+
+test('saving again just saves; renaming renames; only another plan\'s name asks first', async ({ page }) => {
+  const layouts = { cabin: { name: 'Cabin', state: square() } };
+  const seen = await openEditor(page, { layouts });
+  const name = page.locator('#layout-name-display');
+  const asks = page.getByText('already exists. Overwrite it?');
+  await room(page, 5, 5, 25, 20);
+  await name.fill('House');
+  await save(page);
+  await save(page);
+  await name.fill('Our house');
+  await save(page);
+  expect(seen.saves.map((s) => [s.method, s.id, s.name])).toEqual([['POST', 'new', 'House'], ['PUT', 'new', 'House'], ['PUT', 'new', 'Our house']]);
+  expect(Object.keys(layouts)).toEqual(['cabin', 'new']);
+
+  // Someone else's name: ask, and leave it alone on Cancel.
+  await name.fill('Cabin');
+  await page.locator('#layout-save-btn').click();
+  await expect(asks).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).last().click();
+  await expect(asks).toBeHidden();
+  expect(seen.saves).toHaveLength(3);
+  expect(layouts.cabin.state.walls).toHaveLength(4);
+  await name.fill('Our house');
+
+  // Cleared, it's a new plan, so it asks; undo the Clear and it's the saved one again.
+  await page.locator('#layout-clear-btn').click();
+  await page.getByRole('button', { name: 'Clear', exact: true }).last().click();
+  await expect.poll(async () => (await state(page)).walls.length).toBe(0);
+  await page.locator('#layout-save-btn').click();
+  await expect(asks).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).last().click();
+  await expect(asks).toBeHidden();
+  await undo(page);
+  await save(page);
+  expect(seen.saves.at(-1)).toMatchObject({ method: 'PUT', id: 'new' });
+
+  // Unsaved work back from a refresh still belongs to its plan.
+  await room(page, 30, 5, 40, 15);
+  await page.waitForTimeout(500);
+  page.on('dialog', (d) => d.accept());
+  await page.reload();
+  await ready(page);
+  await expect(page.locator('.toast')).toContainText('Your unsaved changes are back.');
+  await page.locator('#layout-save-btn').click();
+  await expect(page.locator('.toast').filter({ hasText: 'Layout saved.' })).toBeVisible();
+  expect(seen.saves.at(-1)).toMatchObject({ method: 'PUT', id: 'new' });
+
+  // Deleted elsewhere since: saved as a new one, not lost.
+  delete layouts.new;
+  await page.locator('#layout-save-btn').click();
+  await expect.poll(() => seen.saves.at(-1).method).toBe('POST');
+  expect(seen.errors).toEqual([]);
+});

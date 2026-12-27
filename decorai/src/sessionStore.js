@@ -37,7 +37,8 @@ function openDb() {
     });
 }
 
-async function withStore(mode, fn) {
+/** Run one request against the app's on-device store (also used by planDraft.js). */
+export async function withStore(mode, fn) {
     const db = await openDb();
     try {
         return await new Promise((resolve, reject) => {

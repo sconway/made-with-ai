@@ -944,8 +944,8 @@
                     </div>
                     <div class="option-group snap-threshold-row" id="snap-threshold-row">
                         <label>Snap threshold</label>
-                        <input type="range" id="snap-threshold" min="8" max="50" value="30">
-                        <span id="snap-threshold-value">30px</span>
+                        <input type="range" id="snap-threshold" min="4" max="24" value="10">
+                        <span id="snap-threshold-value">10px</span>
                     </div>
                     <div class="option-group">
                         <label class="checkbox-label">
@@ -955,8 +955,8 @@
                     </div>
                     <div class="option-group">
                         <label>Wall Thickness</label>
-                        <input type="range" id="wall-thickness" min="4" max="16" value="8">
-                        <span id="wall-thickness-value">8px</span>
+                        <input type="range" id="wall-thickness" min="3" max="12" step="0.5" value="4.5">
+                        <span id="wall-thickness-value">4.5"</span>
                     </div>
                 </div>
                 </div>
@@ -988,8 +988,8 @@
                         <g id="floor-plan-group" transform="translate(0,0) scale(1)">
                             <rect id="grid-background" x="-5000" y="-5000" width="10000" height="10000" fill="url(#grid-large)"/>
                             <g id="image-layer"></g>
-                            <g id="walls-layer"></g>
                             <g id="rooms-layer"></g>
+                            <g id="walls-layer"></g>
                             <g id="furniture-layer"></g>
                             <g id="labels-layer"></g>
                             <g id="dimensions-layer"></g>
@@ -1103,6 +1103,10 @@
                 <div class="properties-panel hidden" id="properties-panel">
                     <h4>Properties</h4>
                     <div class="property-item-name" id="property-item-name"></div>
+                    <div class="property-row" id="property-row-length" style="display: none;">
+                        <label for="prop-length">Length:</label>
+                        <input type="text" id="prop-length" autocomplete="off" spellcheck="false">
+                    </div>
                     <div class="property-row" id="property-row-width">
                         <label>Width:</label>
                         <input type="number" id="prop-width" step="0.5">

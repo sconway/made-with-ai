@@ -179,7 +179,7 @@ export function viewpointsFor(plan, room) {
         const unit = (q) => { const L = Math.hypot(q.x - p.x, q.y - p.y) || 1; return { x: (q.x - p.x) / L, y: (q.y - p.y) / L }; };
         const e1 = unit(prev), e2 = unit(next);
         const bl = Math.hypot(e1.x + e2.x, e1.y + e2.y);
-        if (bl < 1e-3) continue;
+        if (bl < 0.35) continue; // nearly straight (over 160°): a point along a curved wall, not a corner
         const bis = { x: (e1.x + e2.x) / bl, y: (e1.y + e2.y) / bl };
         // back into the corner: just clear of both wall faces
         const sinHalf = Math.abs(e1.x * bis.y - e1.y * bis.x) || 1;
