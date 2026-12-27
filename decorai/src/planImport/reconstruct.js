@@ -507,9 +507,7 @@ export function reconstructLayout(prims, options = {}) {
         }
     }
 
-    if (!pieces.length) {
-        return emptyResult(scale, warnings.concat('No walls found. The file may be a scanned image or use an unusual drawing style.'));
-    }
+    if (!pieces.length) return emptyResult(scale, warnings.concat(NO_WALLS));
 
     // ---- drop thin pieces that sit inside a thicker wall (window glass lines) ----
     pieces.sort((a, b) => b.len - a.len);
@@ -772,6 +770,8 @@ export function reconstructLayout(prims, options = {}) {
 
     // ---- labels ----
     const usedCorners = new Set(edges.flatMap(e => [e.a, e.b]));
+    // What looked like walls can all be dropped along the way; then there's nowhere to put the rest
+    if (!usedCorners.size) return emptyResult(scale, warnings.concat(NO_WALLS));
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const c of usedCorners) { minX = Math.min(minX, c.x); minY = Math.min(minY, c.y); maxX = Math.max(maxX, c.x); maxY = Math.max(maxY, c.y); }
     const inside = (x, y, pad = 0) => x >= minX - pad && x <= maxX + pad && y >= minY - pad && y <= maxY + pad;
@@ -913,6 +913,8 @@ function hatchEdges(hatch, strokes) {
     }
     return [...hits].filter(([, n]) => n >= 3).map(([s]) => s);
 }
+
+const NO_WALLS = 'No walls found. The file may be a scanned image or use an unusual drawing style.';
 
 function emptyResult(scale, warnings) {
     return {
