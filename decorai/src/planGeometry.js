@@ -50,6 +50,17 @@ export function parseLength(text, unit) {
     return feet > 0 && Number.isFinite(feet) ? feet : null;
 }
 
+/** Where an image goes, and how big, so that `from`–`to` on it is `length` long. `from` stays where it is. */
+export function scaleImageTo(image, from, to, length) {
+    const by = length / Math.hypot(to.x - from.x, to.y - from.y);
+    return {
+        x: from.x - (from.x - image.x) * by,
+        y: from.y - (from.y - image.y) * by,
+        width: image.width * by,
+        height: image.height * by,
+    };
+}
+
 /** How wide a door, window or garage door is when it's placed with one click, in feet. */
 export function standardOpeningFeet(type, unit) {
     const [feet, meters] = { door: [3, 0.9], window: [4, 1.2], garage: [9, 2.4] }[type];

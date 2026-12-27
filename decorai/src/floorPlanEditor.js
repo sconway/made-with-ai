@@ -4,7 +4,7 @@ import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
     carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, fromFeet, gridStepFeet, interiorPoint, openingSpot,
-    furnitureFootprint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, splitWall, standardOpeningFeet, toFeet, wallPoints,
+    furnitureFootprint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleImageTo, splitWall, standardOpeningFeet, toFeet, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { clearPlanDraft, loadPlanDraft, savePlanDraft } from './planDraft.js';
@@ -47,6 +47,8 @@ const FloorPlanEditor = (() => {
     let wallDragSnapshot = null;
     /** First wall click on empty space: store {x,y} until second click commits both corners + wall (so undo removes the whole segment). */
     let wallDrawPendingStart = null;
+    /** Marking a known length on a traced image: { image, from, to, press }, all but the image filled in as it goes. */
+    let measuring = null;
     /** Which way the wall being drawn runs, as a unit vector, and where it ends now. */
     let wallAim = null;
     let wallEnd = null;
@@ -529,6 +531,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('delete-selected-btn')?.addEventListener('click', deleteSelected);
         initRoomPanel();
         initLengthField();
+        initImageScale();
         document.getElementById('door-reverse-swing-btn')?.addEventListener('click', reverseSelectedDoorSwing);
         document.getElementById('door-invert-direction-btn')?.addEventListener('click', invertSelectedDoorDirection);
         document.getElementById('rotate-left-btn')?.addEventListener('click', () => rotateSelectedBy(-90));
@@ -1107,6 +1110,13 @@ const FloorPlanEditor = (() => {
             return;
         }
         
+        if (measuring) {
+            if (e.button) return;
+            e.preventDefault?.();
+            pressMeasure(e);
+            return;
+        }
+
         const pos = getMousePos(e, currentTool === 'select');
         const target = e.target;
         
@@ -1450,6 +1460,11 @@ const FloorPlanEditor = (() => {
             applyTransform();
             return;
         }
+
+        if (measuring) {
+            moveMeasure(e);
+            return;
+        }
         
         const pos = getMousePos(e, currentTool === 'select');
         
@@ -1674,6 +1689,11 @@ const FloorPlanEditor = (() => {
             return;
         }
         
+        if (measuring) {
+            if (e.type !== 'mouseleave') releaseMeasure(e);
+            return;
+        }
+
         // Stop group selection rotation (undo is recorded by commitGesture)
         if (isRotatingSelection) {
             isRotatingSelection = false;
@@ -2262,7 +2282,7 @@ const FloorPlanEditor = (() => {
                         </button>
                     </div>
                     <ol class="ref-image-tips-list">
-                        <li><strong>Size the image.</strong> Drag the corners to scale it to match your floor's real dimensions, then center it on the canvas.</li>
+                        <li><strong>Set the scale.</strong> Click <em>Set scale</em> below, mark a length you know, such as a wall with its size written on it, and type how long it is.</li>
                         <li><strong>Turn on snapping.</strong> Click <em>Snap to image</em> below — it detects the dark lines in your image so the wall tool magnetically locks onto them.</li>
                         <li><strong>Trace with the wall tool.</strong> Switch to the wall tool and click along the image's walls. Snapped corners and lines stay pixel-accurate to the underlying drawing.</li>
                     </ol>
@@ -2272,6 +2292,10 @@ const FloorPlanEditor = (() => {
                     <input type="range" id="ref-opacity" min="0" max="100" value="${refImage.opacity * 100}">
                     <span id="ref-opacity-value">${Math.round(refImage.opacity * 100)}%</span>
                 </div>
+                <div class="control-row">
+                    <button type="button" id="ref-scale-btn" class="secondary-btn" aria-pressed="false">Set scale</button>
+                </div>
+                <small class="ref-scale-note" id="ref-scale-note" role="status"></small>
                 <div class="control-row resize-info">
                     <small>
                         <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>
@@ -2299,7 +2323,8 @@ const FloorPlanEditor = (() => {
             </div>
         `;
         
-        document.querySelector('.layout-toolbar').appendChild(controls);
+        // Under the tools, scrolling with them: tracing needs both
+        document.querySelector('.layout-toolbar .tool-section--tools').after(controls);
         
         // Opacity slider
         document.getElementById('ref-opacity').addEventListener('input', (e) => {
@@ -2312,6 +2337,12 @@ const FloorPlanEditor = (() => {
             }
         });
         
+        document.getElementById('ref-scale-btn').addEventListener('click', () => {
+            if (measuring) cancelDrawing();
+            else startMeasuring(refImage);
+        });
+        showImageSize(refImage);
+
         // Center button
         document.getElementById('ref-center-btn').addEventListener('click', () => {
             centerReferenceImage(refImage);
@@ -2504,6 +2535,161 @@ const FloorPlanEditor = (() => {
         document.getElementById('scale-grid')?.remove();
     }
     
+    // ── Setting a traced image's scale from one known length ──────────────
+
+    /** Under the button: what to do while marking, and how big the image is otherwise. */
+    function showImageSize(refImage) {
+        const note = document.getElementById('ref-scale-note');
+        if (!note) return;
+        note.textContent = measuring
+            ? 'Click both ends of a length you know, such as a wall with its size written on it.'
+            : `The image is ${formatDimension(refImage.width / scale)} × ${formatDimension(refImage.height / scale)}.`;
+    }
+
+    function startMeasuring(refImage) {
+        cancelDrawing();
+        deselectAll(); // its handles would take the clicks
+        measuring = { image: refImage };
+        document.getElementById('layout-canvas-wrapper').classList.add('is-measuring');
+        document.getElementById('ref-scale-btn')?.setAttribute('aria-pressed', 'true');
+        document.getElementById('selection-info').textContent = 'Mark a length you know';
+        showImageSize(refImage);
+    }
+
+    function stopMeasuring() {
+        if (!measuring) return;
+        const { image } = measuring;
+        measuring = null;
+        document.getElementById('image-scale').hidden = true;
+        document.getElementById('measure-line')?.remove();
+        document.getElementById('layout-canvas-wrapper').classList.remove('is-measuring');
+        document.getElementById('ref-scale-btn')?.setAttribute('aria-pressed', 'false');
+        document.getElementById('selection-info').textContent = '';
+        showImageSize(image);
+    }
+
+    /** A point on the image: on a line found in it when Snap to image is on, and level or upright from the first. */
+    function measurePoint(e) {
+        const pos = getMousePos(e, true), found = findNearbyDetectedSnap(pos);
+        if (found) return { x: found.x, y: found.y };
+        const from = measuring.from;
+        if (from && !measuring.to && snapToGrid) {
+            const dx = Math.abs(pos.x - from.x), dy = Math.abs(pos.y - from.y), near = axisSnapThreshold();
+            if (dy <= near && dx > dy) return { x: pos.x, y: from.y };
+            if (dx <= near && dy > dx) return { x: from.x, y: pos.y };
+        }
+        return pos;
+    }
+
+    /** Two clicks mark the length, or one drag. A click after both are marked starts over. */
+    function pressMeasure(e) {
+        if (measuring.to) {
+            measuring.from = measuring.to = null;
+            document.getElementById('image-scale').hidden = true;
+        }
+        if (measuring.from) {
+            endMeasure(e);
+        } else {
+            measuring.from = measuring.at = measurePoint(e);
+            measuring.press = { x: e.clientX, y: e.clientY };
+            drawMeasure();
+        }
+    }
+
+    function moveMeasure(e) {
+        if (!measuring.from || measuring.to) return;
+        measuring.at = measurePoint(e);
+        drawMeasure();
+    }
+
+    function releaseMeasure(e) {
+        const press = measuring.press;
+        measuring.press = null;
+        if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) >= 6) endMeasure(e);
+    }
+
+    function endMeasure(e) {
+        const to = measurePoint(e);
+        if (Math.hypot(to.x - measuring.from.x, to.y - measuring.from.y) * zoom < 6) return; // the same spot twice
+        measuring.to = measuring.at = to;
+        const input = document.getElementById('image-scale-input');
+        input.value = '';
+        input.placeholder = unit === 'm' ? '3.8' : '12\' 6"';
+        scaleHint(walls.length ? 'Only the image is resized. Walls you’ve drawn stay as they are.' : '');
+        document.getElementById('image-scale').hidden = false;
+        drawMeasure();
+        input.focus({ preventScroll: true });
+    }
+
+    function scaleHint(text, wrong = false) {
+        const input = document.getElementById('image-scale-input');
+        if (wrong) input.setAttribute('aria-invalid', 'true');
+        else input.removeAttribute('aria-invalid');
+        document.getElementById('image-scale-hint').textContent = text;
+    }
+
+    /** The marked line, the same thickness at any zoom, and the question beside its middle. */
+    function drawMeasure() {
+        if (!measuring?.from) return;
+        const { from, at } = measuring;
+        const length = Math.hypot(at.x - from.x, at.y - from.y) || 1, tick = 7 / zoom;
+        const across = { x: -(at.y - from.y) / length * tick, y: (at.x - from.x) / length * tick };
+        let line = document.getElementById('measure-line');
+        if (!line) {
+            line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+            line.id = 'measure-line';
+            line.classList.add('measure-line');
+            document.getElementById('floor-plan-group').appendChild(line);
+        }
+        const end = (p) => `M ${p.x - across.x} ${p.y - across.y} L ${p.x + across.x} ${p.y + across.y}`;
+        line.setAttribute('d', `M ${from.x} ${from.y} L ${at.x} ${at.y} ${end(from)} ${end(at)}`);
+        line.setAttribute('stroke-width', 3 / zoom);
+
+        const box = document.getElementById('image-scale');
+        if (box.hidden) return;
+        const room = box.parentElement;
+        const within = (v, size, most) => Math.max(8, Math.min(v, most - size - 8));
+        const x = within((from.x + at.x) / 2 * zoom + panOffset.x + 20, box.offsetWidth, room.clientWidth);
+        const y = within((from.y + at.y) / 2 * zoom + panOffset.y + 20, box.offsetHeight, room.clientHeight);
+        box.style.transform = `translate(${x}px, ${y}px)`;
+    }
+
+    function setImageScale() {
+        const { image, from, to } = measuring;
+        const feet = parseLength(document.getElementById('image-scale-input').value, unit);
+        if (!feet) {
+            scaleHint(`That isn’t a length. Try ${unit === 'm' ? '3.8 or 380cm' : '12.5 or 12\' 6"'}.`, true);
+            drawMeasure();
+            return;
+        }
+        const sized = scaleImageTo(image, from, to, feet * scale);
+        const size = `${formatDimension(sized.width / scale)} × ${formatDimension(sized.height / scale)}`;
+        if (Math.max(sized.width, sized.height) > 1000 * scale || Math.min(sized.width, sized.height) < scale) {
+            scaleHint(`That would make the whole image ${size}. Check the length.`, true);
+            drawMeasure();
+            return;
+        }
+        addToHistory();
+        Object.assign(image, sized);
+        stopMeasuring();
+        const el = imageLayer.querySelector(`[data-ref-image-id="${image.id}"]`);
+        for (const [name, value] of Object.entries(sized)) el?.setAttribute(name, value);
+        fitToContent();
+        showToast(`Scale set. The image is ${size}.`, 'success');
+    }
+
+    function initImageScale() {
+        const form = document.getElementById('image-scale');
+        form.addEventListener('submit', (e) => { e.preventDefault(); setImageScale(); });
+        form.addEventListener('input', () => scaleHint(''));
+        form.addEventListener('keydown', (e) => {
+            // The plan's own shortcuts are for when nothing is being typed
+            e.stopPropagation();
+            if (e.key === 'Escape') { e.preventDefault(); cancelDrawing(); }
+        });
+        document.getElementById('image-scale-cancel').addEventListener('click', cancelDrawing);
+    }
+
     // Add resize handles to reference image
     function addResizeHandles(refImage) {
         // Remove existing handles
@@ -2615,6 +2801,7 @@ const FloorPlanEditor = (() => {
             
             // Update all handles
             updateAllHandlePositions(refImage);
+            showImageSize(refImage);
         };
         
         const onMouseUp = () => {
@@ -2643,6 +2830,7 @@ const FloorPlanEditor = (() => {
     }
     
     function removeReferenceImage(id) {
+        if (measuring?.image.id === id) stopMeasuring();
         referenceImages = referenceImages.filter(img => img.id !== id);
         
         const imgEl = imageLayer.querySelector(`[data-ref-image-id="${id}"]`);
@@ -2719,10 +2907,10 @@ const FloorPlanEditor = (() => {
         const downscale = Math.min(1, SNAP_DETECT_MAX_SIDE / Math.max(naturalW, naturalH));
         const sw = Math.max(1, Math.round(naturalW * downscale));
         const sh = Math.max(1, Math.round(naturalH * downscale));
-        const canvas = document.createElement('canvas');
-        canvas.width = sw;
-        canvas.height = sh;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const sheet = document.createElement('canvas');
+        sheet.width = sw;
+        sheet.height = sh;
+        const ctx = sheet.getContext('2d', { willReadFrequently: true });
         ctx.fillStyle = canvas().paper;
         ctx.fillRect(0, 0, sw, sh);
         ctx.drawImage(img, 0, 0, sw, sh);
@@ -4176,6 +4364,8 @@ const FloorPlanEditor = (() => {
         removeWallSnapIndicator();
         removeMagneticIndicator();
         
+        stopMeasuring();
+
         // Also cancel door/window placement
         openingStartPoint = null;
         openingPress = null;
@@ -7112,14 +7302,14 @@ const FloorPlanEditor = (() => {
         const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
         const w = Math.max(1, Math.round(srcW * scale));
         const h = Math.max(1, Math.round(srcH * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
+        const sheet = document.createElement('canvas');
+        sheet.width = w;
+        sheet.height = h;
+        const ctx = sheet.getContext('2d');
         ctx.fillStyle = canvas().paper;
         ctx.fillRect(0, 0, w, h);
         ctx.drawImage(img, 0, 0, w, h);
-        return { dataUrl: canvas.toDataURL('image/png'), width: w, height: h };
+        return { dataUrl: sheet.toDataURL('image/png'), width: w, height: h };
     }
 
     // Convert an SVG document's vector geometry into a layout state. Returns
@@ -8012,6 +8202,7 @@ const FloorPlanEditor = (() => {
             group.setAttribute('transform', `translate(${panOffset.x}, ${panOffset.y}) scale(${zoom})`);
         }
         moveLengthField();
+        drawMeasure();
         // Keep grid sized to fill viewport regardless of pan/zoom
         const gridBg = document.getElementById('grid-background');
         const wrapper = document.getElementById('layout-canvas-wrapper');

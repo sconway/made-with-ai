@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    openingSpot, standardOpeningFeet,
+    openingSpot, scaleImageTo, standardOpeningFeet,
   carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
@@ -248,4 +248,15 @@ test('a door goes where it is asked for, and moves or narrows only to fit', () =
 test('standard doors and windows are round sizes in both units', () => {
   assert.deepEqual(['door', 'window', 'garage'].map((t) => standardOpeningFeet(t, 'ft')), [3, 4, 9]);
   assert.deepEqual(['door', 'window', 'garage'].map((t) => +(standardOpeningFeet(t, 'm') * 0.3048).toFixed(6)), [0.9, 1.2, 2.4]);
+});
+
+test('an image is resized so the marked length is right, and its first end stays put', () => {
+  const image = { x: 100, y: 50, width: 800, height: 600 };
+  const from = { x: 200, y: 150 }, to = { x: 500, y: 550 }; // 500 long
+  const sized = scaleImageTo(image, from, to, 1250);
+  assert.deepEqual(sized, { x: -50, y: -100, width: 2000, height: 1500 });
+  // The same spots of the picture, before and after
+  const spot = (p) => ({ x: sized.x + (p.x - image.x) / image.width * sized.width, y: sized.y + (p.y - image.y) / image.height * sized.height });
+  assert.deepEqual(spot(from), from);
+  assert.equal(Math.hypot(spot(to).x - from.x, spot(to).y - from.y), 1250);
 });

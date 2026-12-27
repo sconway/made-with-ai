@@ -1303,3 +1303,127 @@ test('a tap places a door, and two fingers never do', async ({ page }) => {
   expect((await openingsPlaced(page)).map((o) => [o.type, o.width])).toEqual([['door', 3]]);
   await expect(page.locator('.opening-preview')).toHaveCount(0);
 });
+
+/** A picture of a plan, 800 × 600, with a room from 100,100 to 700,400: twice as wide as it's deep. */
+const TRACED = `<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"><rect width="800" height="600" fill="#fff"/><rect x="100" y="100" width="600" height="300" fill="none" stroke="#111" stroke-width="8"/><path d="M400 100V400" stroke="#111" stroke-width="8"/><text x="380" y="80" font-size="28">24 ft</text></svg>`;
+async function addPicture(page) {
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(TRACED) });
+  await expect(page.locator('#ref-scale-btn')).toBeVisible();
+}
+const picture = async (page) => (await state(page)).referenceImages[0];
+/** Where a spot of the picture is on the screen. */
+const inPicture = async (page, x, y) => { const b = await page.locator('.reference-image').boundingBox(); return [b.x + x / 800 * b.width, b.y + y / 600 * b.height]; };
+const markWall = async (page) => { for (const x of [100, 700]) await page.mouse.click(...await inPicture(page, x, 100)); };
+const realLength = page => page.locator('#image-scale-input');
+
+test('one known length sets a traced image to scale, and undo takes it back', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addPicture(page);
+  const before = await picture(page);
+  await page.locator('#ref-scale-btn').click();
+  await expect(page.locator('#ref-scale-note')).toContainText('Click both ends');
+  await expect(page.locator('#selection-info')).toHaveText('Mark a length you know');
+  await markWall(page);
+  await expect(realLength(page)).toBeFocused();
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/scale.png` });
+  await page.keyboard.type("24'");
+  await page.keyboard.press('Enter');
+  const after = await picture(page);
+  // The room is 600 of the picture's 800: 24 ft makes the picture 32 × 24.
+  expect(after.width / 50).toBeCloseTo(32, 0);
+  expect(Math.abs(after.width / 50 - 32)).toBeLessThan(0.3); // to the nearest screen pixel
+  expect(after.width / after.height).toBeCloseTo(before.width / before.height, 5);
+  await expect(page.locator('#image-scale')).toBeHidden();
+  await expect(page.locator('#measure-line')).toHaveCount(0);
+  await expect(page.locator('#ref-scale-note')).toContainText('The image is');
+  // All of it is in view, and a wall traced over it is as long as it says.
+  const view = await page.locator('#layout-canvas-wrapper').boundingBox(), shown = await page.locator('.reference-image').boundingBox();
+  expect(shown.x).toBeGreaterThanOrEqual(view.x);
+  expect(shown.x + shown.width).toBeLessThanOrEqual(view.x + view.width);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/scaled.png` });
+  await tool(page, 'wall');
+  await markWall(page);
+  expect(Math.abs((await wallLengths(page))[0] - 24)).toBeLessThan(0.4);
+  await undo(page);
+  await undo(page);
+  expect(await picture(page)).toMatchObject({ x: before.x, y: before.y, width: before.width, height: before.height });
+  expect(seen.errors).toEqual([]);
+});
+
+test('with Snap to image on, the marks land on the drawing itself', async ({ page }) => {
+  await openEditor(page);
+  await addPicture(page);
+  await page.locator('#ref-trace-btn').click();
+  await expect(page.locator('#ref-trace-btn')).toHaveAttribute('data-snap-enabled', 'true');
+  await page.locator('#ref-scale-btn').click();
+  for (const [x, y] of [[104, 104], [696, 97]]) await page.mouse.click(...await inPicture(page, x, y));
+  await page.keyboard.type('24');
+  await page.keyboard.press('Enter');
+  expect(Math.abs((await picture(page)).width / 50 - 32)).toBeLessThan(0.1);
+});
+
+test('a length can be marked by dragging, marked again, and left alone', async ({ page }) => {
+  await openEditor(page);
+  await addPicture(page);
+  const before = await picture(page);
+  const start = page.locator('#ref-scale-btn');
+  await start.click();
+  const mark = async (x1, x2) => { await page.mouse.move(...await inPicture(page, x1, 400)); await page.mouse.down(); await page.mouse.move(...await inPicture(page, x2, 400), { steps: 4 }); await page.mouse.up(); };
+  await mark(200, 300);
+  await expect(realLength(page)).toBeVisible();
+  // Nonsense, and sizes no plan has, change nothing.
+  for (const [text, says] of [['long', 'isn’t a length'], ['9000', 'Check the length'], ['', 'isn’t a length']]) {
+    await realLength(page).fill(text);
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#image-scale-hint')).toContainText(says);
+    await expect(realLength(page)).toHaveAttribute('aria-invalid', 'true');
+  }
+  await mark(100, 700); // over again
+  await expect(realLength(page)).toHaveValue('');
+  // The question goes along when the plan moves.
+  const box = () => page.locator('#image-scale').boundingBox();
+  const was = await box();
+  await page.mouse.move(...await inPicture(page, 400, 500));
+  await page.mouse.wheel(0, 60);
+  await expect.poll(async () => (await box()).y).toBeLessThan(was.y - 20);
+  for (const leave of [() => page.keyboard.press('Escape'), () => page.locator('#image-scale-cancel').click(), () => start.click(), () => tool(page, 'wall')]) {
+    if (await page.locator('#image-scale').isHidden()) { await start.click(); await mark(100, 700); }
+    await leave();
+    await expect(page.locator('#image-scale')).toBeHidden();
+    await expect(page.locator('#measure-line')).toHaveCount(0);
+    await expect(start).toHaveAttribute('aria-pressed', 'false');
+  }
+  expect(await picture(page)).toEqual(before);
+  // Removed while being marked, there's nothing left to mark.
+  await start.click();
+  await page.locator('#ref-delete-btn').click();
+  await expect(page.locator('#selection-info')).toHaveText('');
+});
+
+test('scaling an image in meters leaves drawn walls alone, and says so', async ({ page }) => {
+  await openEditor(page);
+  await page.locator('.unit-control select').selectOption('m');
+  await room(page, 2, 2, 6, 6);
+  await addPicture(page);
+  const walls = await wallLengths(page);
+  await page.locator('#ref-scale-btn').click();
+  await markWall(page);
+  await expect(page.locator('#image-scale-hint')).toContainText('Walls you’ve drawn stay');
+  await page.keyboard.type('7,5');
+  await page.keyboard.press('Enter');
+  expect(Math.abs((await picture(page)).width / 50 * 0.3048 - 10)).toBeLessThan(0.1);
+  expect(await wallLengths(page)).toEqual(walls);
+});
+
+test('the tools stay in reach beside an image being traced', async ({ page }) => {
+  await openEditor(page);
+  await addPicture(page);
+  for (const [width, height] of [[1440, 900], [1280, 640], [900, 800]]) {
+    await page.setViewportSize({ width, height });
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/image-panel-${width}.png` });
+    await page.locator('.floor-tool[data-tool="wall"]').click({ timeout: 3000 });
+    await page.locator('#ref-delete-btn').click({ trial: true, timeout: 3000 });
+    const inside = await page.locator('#ref-delete-btn').evaluate((el) => { const b = el.getBoundingClientRect(); return b.bottom <= innerHeight && b.right <= innerWidth; });
+    expect(inside, `Remove Image at ${width}`).toBe(true);
+  }
+});

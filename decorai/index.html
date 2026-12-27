@@ -1001,6 +1001,16 @@
                         <input type="text" id="wall-length-input" aria-label="Wall length" aria-describedby="wall-length-hint" autocomplete="off" spellcheck="false">
                         <span class="wall-length-hint" id="wall-length-hint" role="status"></span>
                     </div>
+                    <!-- How long the line marked on a traced image really is -->
+                    <form class="wall-length image-scale" id="image-scale" hidden novalidate>
+                        <label for="image-scale-input">How long is this in real life?</label>
+                        <input type="text" id="image-scale-input" aria-describedby="image-scale-hint" autocomplete="off" spellcheck="false">
+                        <span class="wall-length-hint" id="image-scale-hint" role="status"></span>
+                        <div class="image-scale-actions">
+                            <button type="button" class="secondary-btn" id="image-scale-cancel">Cancel</button>
+                            <button type="submit" class="primary-btn">Set scale</button>
+                        </div>
+                    </form>
                     <div class="layout-empty-hint" id="layout-empty-hint" role="note">
                         <i data-feather="upload" class="layout-empty-hint-icon" aria-hidden="true"></i>
                         <p class="layout-empty-hint-title">Start drawing, or bring in a floor plan</p>

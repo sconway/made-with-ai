@@ -5483,6 +5483,16 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 .wall-length-hint { font-size: 0.75rem; line-height: 1.35; color: var(--color-text-tertiary); }
 .canvas-status #selection-info { white-space: nowrap; }
 
+/* Marking a known length on a traced image, and saying how long it is */
+.image-scale { width: 248px; padding: 12px; gap: 8px; pointer-events: auto; }
+.image-scale label { font-size: 0.8125rem; font-weight: 600; color: var(--color-text-primary); }
+.image-scale .wall-length-hint:empty { display: none; }
+.image-scale-actions { display: flex; gap: 8px; }
+.image-scale-actions button { flex: 1; min-height: 36px; padding: 6px 10px; white-space: nowrap; }
+.layout-canvas-wrapper.is-measuring, .layout-canvas-wrapper.is-measuring svg, .layout-canvas-wrapper.is-measuring svg * { cursor: crosshair !important; }
+.measure-line { stroke: var(--primary-color); stroke-linecap: round; pointer-events: none; }
+.ref-scale-note { display: block; font-size: 0.75rem; line-height: 1.4; color: var(--color-text-secondary); margin: -4px 0 12px; }
+
 /* The plan in 3D, beside it */
 .layout-canvas-container { container: plan-area / inline-size; }
 @container plan-area (max-width: 680px) {
