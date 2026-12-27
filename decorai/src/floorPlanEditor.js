@@ -13,6 +13,7 @@ import { planDrafts } from './drafts.js';
 import { mirroredPiece, turnPlan } from './planTurn.js';
 import { boxOf, gapsFor, lineUp, linesFor } from './lineUp.js';
 import { FURNITURE_SETS, layOut, setPicture, setWords } from './furnitureSets.js';
+import { findPlace } from './placeFurniture.js';
 import { findTilt, offLevel } from './straighten.js';
 import { canFlatten, flattenPixels, roomAround, trueRatio } from './flatten.js';
 import { findCorners } from './findCorners.js';
@@ -6099,7 +6100,7 @@ const FloorPlanEditor = (() => {
                 <span>${item.name}</span>
             `;
             div.dataset.tooltip = 'Click or drag';
-            div.setAttribute('aria-label', `Add ${item.name} to the plan—click to place at center, or drag onto the canvas`);
+            div.setAttribute('aria-label', `Add ${item.name} to the plan—click to place it in the room, or drag onto the canvas`);
             
             div.addEventListener('dragstart', (e) => {
                 if (window.__decoraitHasSubscription !== true) {
@@ -6273,14 +6274,47 @@ const FloorPlanEditor = (() => {
     /** A piece from the list, or a set of them. */
     const templateOf = (id) => furnitureLibrary.find(f => f.id === id) || FURNITURE_SETS.find(s => s.id === id);
 
+    /** The room new furniture goes in: the one picked, the one what's selected is in, the only one, or the one in the middle of the view. */
+    function roomToFurnish(view) {
+        const rooms = findEnclosedRoomFaces().sort((a, b) => a.areaPx - b.areaPx), at = (p) => rooms.find(r => pointInPolygon(p.x, p.y, r.points));
+        const last = selectedElements.findLast(s => s.type === 'furniture')?.element;
+        return rooms.find(r => r.key === chosenRoom) || (last && at({ x: last.x + last.width / 2, y: last.y + last.height / 2 })) || (rooms.length === 1 ? rooms[0] : at(view));
+    }
+
+    /** Add a piece or a set from the list: where it fits in the room being furnished, or else at `x`, `y`, the middle of the view. */
     function addFurniture(typeId, x, y) {
         const template = templateOf(typeId);
         if (!template) return;
+        const room = roomToFurnish({ x, y });
         const made = newFurniture(template, 'furniture-' + Date.now(), { x, y });
+        if (room) {
+            const in3D = planIn3D(onScreen(), { perFoot: scale, unit, thickness: wallThickness });
+            const place = findPlace(layOut(template, furnitureLibrary), in3D.rooms.find(r => r.key === room.key), { walls, furniture, freeformOpenings, thickness: wallThickness, in3D });
+            if (place) {
+                made.items.forEach((item, i) => Object.assign(item, place[i]));
+            } else {
+                const middle = interiorPoint(room.points);
+                made.place(made.box, { x: middle.x - made.box.width / 2, y: middle.y - made.box.height / 2 });
+                showToast(`There’s no clear space for ${template.pieces ? 'that set' : 'that'} in ${roomNames[room.key] || 'this room'}. It’s in the middle for now.`, 'info');
+            }
+            putFurniture(made.items);
+            bringIntoView(made.items);
+            return;
+        }
         // A set goes in the middle of the view, not off to one side of it
         if (template.pieces) { x -= made.box.width / 2; y -= made.box.height / 2; }
         moveFurniture(made.box, x, y, made.place);
         putFurniture(made.items);
+    }
+
+    /** Move the plan so these pieces can be seen, if they can't be. */
+    function bringIntoView(items) {
+        const boxes = items.map(boxOf), area = document.getElementById('layout-canvas-wrapper');
+        const [left, right, top, bottom] = [Math.min(...boxes.map(b => b.x[0])), Math.max(...boxes.map(b => b.x[1])), Math.min(...boxes.map(b => b.y[0])), Math.max(...boxes.map(b => b.y[1]))];
+        if (left * zoom + panOffset.x >= 0 && right * zoom + panOffset.x <= area.clientWidth && top * zoom + panOffset.y >= 0 && bottom * zoom + panOffset.y <= area.clientHeight) return;
+        panOffset.x = area.clientWidth / 2 - (left + right) / 2 * zoom;
+        panOffset.y = area.clientHeight / 2 - (top + bottom) / 2 * zoom;
+        applyTransform();
     }
 
     /** What's in a template, with its corner at `pos`: { items, box, place }. `box` goes round them all, and `place` moves them with it. */

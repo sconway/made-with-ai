@@ -1,7 +1,9 @@
 // Walking through a floor: what's in the way, and where a step ends up.
 // All in feet, in plan coordinates: x right, y down.
-import { furnitureFootprint, interiorPoint, isOutOfTheWay } from '../planGeometry.js';
+import { interiorPoint } from '../planGeometry.js';
 import { inferRoomName, pointInPolygon, viewpointsFor } from './scene.js';
+
+export { solids } from '../planShapes.js';
 
 /** How close a person gets to walls and furniture. */
 const REACH = 0.4;
@@ -13,28 +15,6 @@ const nearestOn = (p, a, b) => {
     const t = long ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / long)) : 0;
     return { x: a.x + dx * t, y: a.y + dy * t };
 };
-
-/** What can't be walked through, as boxes: a middle, which way they run, and half their length and depth. */
-export function solids(plan) {
-    const walls = plan.walls.flatMap((wall) => {
-        const dx = wall.b.x - wall.a.x, dy = wall.b.y - wall.a.y, long = Math.hypot(dx, dy);
-        if (!long) return [];
-        const gaps = (wall.openings || []).filter((o) => o.type !== 'window').map((o) => [o.position * long - o.width / 2, o.position * long + o.width / 2]).sort((a, b) => a[0] - b[0]);
-        const spans = [];
-        let from = 0;
-        for (const [start, end] of gaps) { if (start > from) spans.push([from, start]); from = Math.max(from, end); }
-        if (from < long) spans.push([from, long]);
-        return spans.map(([start, end]) => {
-            const middle = (start + end) / 2 / long;
-            return { x: wall.a.x + dx * middle, y: wall.a.y + dy * middle, cos: dx / long, sin: dy / long, w: (end - start) / 2, h: (wall.thickness || 0.4) / 2, wall: true };
-        });
-    });
-    const furniture = plan.furniture.filter((f) => !isOutOfTheWay(f.typeId) && f.typeId !== 'floor-mat').flatMap((f) => {
-        const turn = (f.rotation || 0) * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
-        return furnitureFootprint(f.typeId, f.w, f.h).map((r) => ({ x: f.cx + r.x * cos - r.y * sin, y: f.cy + r.x * sin + r.y * cos, cos, sin, w: r.width / 2, h: r.height / 2, wall: false }));
-    });
-    return [...walls, ...furniture];
-}
 
 /** How far to move `p` to be clear of a box; null if it's clear already. */
 function push(p, box) {

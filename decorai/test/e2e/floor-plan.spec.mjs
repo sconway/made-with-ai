@@ -5187,3 +5187,83 @@ test('on a phone, a tapped set is all in view', async ({ browser }) => {
   await shot(page, 'sets-phone-added');
   await context.close();
 });
+
+// ── Finding furniture a place ──────────────────────────────────────────────
+/** Pick a kind of furniture and click one of it in the list. */
+async function addFromList(page, id) {
+  await page.locator('#furniture-search').fill('');
+  await page.evaluate((type) => { if (!document.querySelector(`.furniture-item[data-furniture-type="${type}"]`)) document.querySelectorAll('.category-btn.active').forEach((b) => b.click()); }, id);
+  await page.locator(`.furniture-item[data-furniture-type="${id}"]`).click();
+}
+const lastPiece = async (page) => (await state(page)).furniture.at(-1);
+/** Two rooms side by side, 14 and 16 by 14 ft, with a door between and one into each. */
+const PAIR = { corners: [[500, 500], [1200, 500], [2000, 500], [2000, 1200], [1200, 1200], [500, 1200]].map(([x, y], i) => ({ id: `c${i}`, x, y, wallIds: [] })), labels: [], furniture: [],
+  walls: [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0], [1, 4]].map(([a, b], i) => ({ id: `w${i}`, startId: `c${a}`, endId: `c${b}`, openings: { 3: [{ id: 'd1', type: 'door', position: 0.5, width: 150 }], 4: [{ id: 'd2', type: 'door', position: 0.5, width: 150 }], 6: [{ id: 'd3', type: 'door', position: 0.7, width: 150 }] }[i] || [] })) };
+
+test('furniture clicked in the list goes in the picked room, to a wall and clear of its doors, and the next one with it', async ({ page }) => {
+  await openEditor(page);
+  await load(page, PAIR);
+  const inside = (f, left, right) => { const x = f.x + f.width / 2; expect(x).toBeGreaterThan(left); expect(x).toBeLessThan(right); };
+  await page.mouse.click(...await at(page, 850 / 50, 850 / 50));
+  await expect(page.locator('#room-panel')).toBeVisible();
+  const before = await state(page);
+  await addFromList(page, 'set-queen');
+  const [bed, one, two] = (await state(page)).furniture;
+  for (const f of [bed, one, two]) inside(f, 500, 1200);
+  // Its head to the top wall, in the middle of it
+  expect(bed.rotation).toBe(0);
+  expect(bed.x + bed.width / 2).toBeCloseTo(850, 3);
+  expect(bed.y).toBeCloseTo(500 + (await state(page)).wallThickness / 2, 3);
+  // The bed is what's selected, so the rest goes in with it
+  await addFromList(page, 'dresser');
+  inside(await lastPiece(page), 500, 1200);
+  await addFromList(page, 'wardrobe');
+  inside(await lastPiece(page), 500, 1200);
+  await shot(page, 'place-bedroom');
+  await page.locator('#plan-check-btn').click();
+  await expect(problems(page).filter({ hasText: /overlaps|blocked|open all the way|into a wall|way through/ })).toHaveCount(0);
+  await page.locator('#plan-check-btn').click();
+  for (let i = 0; i < 3; i++) await undo(page);
+  expect(await state(page)).toEqual(before);
+
+  // The other room, one piece after another
+  await page.mouse.click(...await at(page, 1600 / 50, 850 / 50));
+  for (const id of ['sofa', 'coffee-table', 'tv-stand', 'area-rug']) await addFromList(page, id);
+  const placed = (await state(page)).furniture;
+  for (const f of placed) inside(f, 1200, 2000);
+  const [sofa, table, tv] = placed, middle = (f) => [f.x + f.width / 2, f.y + f.height / 2], apart = (a, b) => Math.hypot(middle(a)[0] - middle(b)[0], middle(a)[1] - middle(b)[1]);
+  expect(apart(sofa, table)).toBeCloseTo(200, 3); // half of each, and a foot and a half between
+  expect(Math.abs(sofa.rotation - tv.rotation)).toBe(180);
+  await shot(page, 'place-living');
+});
+
+test('a full room says so, and what is added out of view is brought into it', async ({ page }) => {
+  await openEditor(page);
+  const small = { ...LOUNGE, corners: [[500, 500], [750, 500], [750, 750], [500, 750]].map(([x, y], i) => ({ id: `c${i}`, x, y, wallIds: [] })), furniture: [] };
+  await load(page, small);
+  await addFromList(page, 'king-bed');
+  await expect(page.locator('.toast')).toContainText('no clear space for that in this room');
+  const bed = await lastPiece(page);
+  expect(bed.x + bed.width / 2).toBeCloseTo(625, 3);
+  await undo(page);
+  await page.mouse.move(700, 500);
+  await page.mouse.wheel(3000, 0); // the plan is off to the side
+  await addFromList(page, 'nightstand');
+  const area = await page.locator('#layout-canvas-wrapper').boundingBox(), piece = await page.locator('#furniture-layer > [data-furniture-id]').boundingBox();
+  expect(piece.x).toBeGreaterThan(area.x);
+  expect(piece.x + piece.width).toBeLessThan(area.x + area.width);
+});
+
+test('on a phone, a tapped set goes in the room, not across its wall', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  await load(page, { ...LOUNGE, furniture: [] });
+  await page.locator('#furniture-sheet-toggle').tap();
+  await setTile(page, 'set-tv').tap();
+  for (const f of (await state(page)).furniture) {
+    const x = f.x + f.width / 2, y = f.y + f.height / 2;
+    expect(x > 500 && x < 2000 && y > 500 && y < 1500).toBe(true);
+  }
+  await page.waitForTimeout(400);
+  await shot(page, 'place-phone');
+  await context.close();
+});
