@@ -903,9 +903,9 @@ const FloorPlanEditor = (() => {
         document.body.classList.add('layout-editor-active');
         document.body.style.overflow = 'hidden';
         // The account's latest plan, as it was when last read: maybe older than
-        // the one here, so it only opens where this account has nothing yet.
+        // the one here, so it only opens where there's nothing yet.
         const latest = typeof window.__decoraitGetLayoutStateToRestore === 'function' ? window.__decoraitGetLayoutStateToRestore() : null;
-        const stateToRestore = isBlank() || shownTo !== draftOwner() ? latest : null;
+        const stateToRestore = isBlank() ? latest : null;
         shownTo = draftOwner();
         if (stateToRestore && !hasUnsavedChanges) {
             const state = stateToRestore && (stateToRestore.state !== undefined ? stateToRestore.state : stateToRestore);
@@ -7689,7 +7689,7 @@ const FloorPlanEditor = (() => {
     /** The plan in the account that this one is: saving updates it. UNSAVED until it's saved. */
     let plan = { ...UNSAVED };
 
-    /** Whose plan is in the editor: the account it was last opened for. */
+    /** Whose plan is in the editor: the account it was last opened for, until that one signs out. */
     let shownTo = null;
     /** Nothing drawn, and not a plan from the account. */
     const isBlank = () => !plan.id && [corners, walls, furniture, labels, freeformOpenings, referenceImages, importedElements].every((items) => !items.length);
@@ -7736,15 +7736,16 @@ const FloorPlanEditor = (() => {
     }
 
     async function restoreDraft(openedName) {
-        const opened = saveState(), openedPlan = { ...plan };
-        const draft = await loadPlanDraft(draftOwner());
-        if (!draft || hasUnsavedChanges) return; // none, or already drawing
+        const opened = saveState(), openedPlan = { ...plan }, owner = shownTo;
+        const draft = await loadPlanDraft(owner);
+        if (!draft || hasUnsavedChanges || shownTo !== owner) return; // none, already drawing, or signed out since
         openPlan(draft.state, draft.saved);
         hasUnsavedChanges = true;
         window.__decoraitOnLayoutEditorShown?.({ name: draft.name });
         showToast('Your unsaved changes are back.', 'info', {
             actionLabel: 'Discard',
             onAction: () => {
+                if (shownTo !== owner) return;
                 openPlan(opened, openedPlan);
                 dropDraft();
                 window.__decoraitOnLayoutEditorShown?.({ name: openedName });
@@ -9971,6 +9972,32 @@ const FloorPlanEditor = (() => {
         showToast(msg, 'info');
     }
     
+    /**
+     * The account that had the editor has signed out, here or in another tab, or
+     * another has signed in: leave nothing of theirs for the next person. What
+     * they hadn't saved is kept as their draft, back when they sign in again.
+     */
+    function endSession() {
+        if (!shownTo) return;
+        const owner = shownTo;
+        shownTo = null;
+        // Its window is a picture of their plan
+        document.querySelector('.rr-modal [data-action="close"]')?.click();
+        const unsaved = hasUnsavedChanges && { state: getState(), name: document.getElementById('layout-name-display')?.textContent.trim() || '', saved: { ...plan } };
+        openPlan(EMPTY_PLAN);
+        clearTimeout(draftTimer);
+        draftTimer = null;
+        draftChecked = null; // the next account may have a draft of its own
+        clipboard = null;
+        closeRoomPanel();
+        document.getElementById('feng-shui-panel')?.remove();
+        window.__decoraitOnLayoutEditorShown?.({ name: '' });
+        if (!layoutEditorScreen.classList.contains('hidden')) hide();
+        if (!unsaved) return;
+        savePlanDraft(owner, unsaved);
+        showToast('Your unsaved floor plan is kept on this device. Sign in again to carry on.', 'info');
+    }
+
     function getState() {
         settleWalls(); // what's saved is the plan with moved walls joined up
         return saveState();
@@ -10027,7 +10054,8 @@ const FloorPlanEditor = (() => {
         getPreviewDataURL,
         getPlan,
         markSaved,
-        forgetSaved
+        forgetSaved,
+        endSession
     };
 })();
 

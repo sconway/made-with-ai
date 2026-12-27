@@ -349,6 +349,121 @@ test('the plan just saved is still there after leaving the editor, not an older 
   expect(seen.errors).toEqual([]);
 });
 
+/** The accounts screen, minus the typing: sign out from the menu, or in as someone. */
+async function mockSignIn(page) {
+  await page.route('**/auth/v1/**', async (route) => {
+    const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' };
+    if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 200, headers: cors });
+    if (route.request().url().includes('/logout')) return route.fulfill({ status: 204, headers: cors });
+    const { email } = route.request().postDataJSON();
+    const user = email === USER.email ? USER : { ...USER, id: '22222222-2222-2222-2222-222222222222', email };
+    return route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ access_token: email, refresh_token: 'r', token_type: 'bearer', expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600, user }) });
+  });
+  return {
+    signOut: async () => {
+      await page.locator('#layout-editor-back-btn').click(); // the editor covers the header
+      await expect(page.locator('#layout-editor-screen')).toBeHidden();
+      await page.locator('#user-menu-btn').click();
+      await page.locator('#logout-btn').click();
+      await expect(page.locator('#user-menu')).toBeHidden();
+    },
+    /** From another tab, or a sign-in that ran out: the editor may be open. */
+    signedOutElsewhere: () => page.evaluate(() => window.__decoraitSupabase.auth.signOut()),
+    signIn: async (email) => {
+      const { error } = await page.evaluate((e) => window.__decoraitSupabase.auth.signInWithPassword({ email: e, password: 'x' }).then(({ error }) => ({ error: error?.message })), email);
+      expect(error).toBeUndefined();
+      await expect(page.locator('#user-email-display')).toHaveText(email.split('@')[0]);
+      await page.waitForFunction(() => window.__decoraitHasSubscription === true);
+    },
+    reopen: async () => {
+      await page.locator('#layout-editor-btn').click();
+      await expect(page.locator('#layout-editor-screen')).toBeVisible();
+      await page.waitForTimeout(300); // a draft, if there is one
+    },
+  };
+}
+
+test('signing out leaves nothing of the plan for the next account, saved or not', async ({ page }) => {
+  const seen = await openEditor(page);
+  const { signOut, signIn, reopen } = await mockSignIn(page);
+  const name = page.locator('#layout-name-display');
+  await room(page, 5, 5, 25, 20);
+  await name.fill('My house');
+  await save(page);
+  await click(page, 15, 12);
+  await page.keyboard.press('ControlOrMeta+c');
+  await page.getByRole('button', { name: /^Open My layouts/ }).click();
+  await expect(page.locator('.my-layouts-item-name')).toHaveText('My house');
+  await page.locator('#my-layouts-panel').getByRole('button', { name: /close/i }).first().click();
+
+  await signOut();
+  await expect(page.locator('.my-layouts-item-name')).toHaveCount(0);
+  await signIn('other@example.com');
+  await reopen();
+  expect((await state(page)).walls).toHaveLength(0);
+  await expect(name).not.toHaveText('My house');
+  await undo(page);
+  await page.keyboard.press('ControlOrMeta+v');
+  expect((await state(page)).walls).toHaveLength(0);
+
+  // Theirs is a new plan, not an update of the first person's.
+  await room(page, 5, 5, 15, 15);
+  await name.fill('Their flat');
+  await save(page);
+  expect(seen.saves.at(-1)).toMatchObject({ method: 'POST', name: 'Their flat' });
+  expect(seen.errors).toEqual([]);
+});
+
+test('unsaved changes are kept through a sign-out, for the same account only', async ({ page }) => {
+  const seen = await openEditor(page);
+  const { signOut, signedOutElsewhere, signIn, reopen } = await mockSignIn(page);
+  await page.locator('#layout-name-display').fill('My house');
+  await room(page, 5, 5, 25, 20);
+  await signedOutElsewhere(); // straight away, before the draft's timer
+  await expect(page.locator('.toast')).toContainText('Your unsaved floor plan is kept on this device');
+  await expect(page.locator('#layout-editor-screen')).toBeHidden();
+  await expect(page).toHaveURL('/');
+  await signIn('other@example.com');
+  await reopen();
+  expect((await state(page)).walls).toHaveLength(0);
+
+  await signOut();
+  await signIn(USER.email);
+  await reopen();
+  await expect(page.locator('.toast').last()).toContainText('Your unsaved changes are back.');
+  expect((await state(page)).walls).toHaveLength(4);
+  await expect(page.locator('#layout-name-display')).toHaveText('My house');
+  expect(seen.errors).toEqual([]);
+});
+
+test('a plan still on its way when its owner signs out never opens', async ({ page }) => {
+  const layouts = { old: { name: 'Cabin', state: square() } };
+  const seen = await openEditor(page, { layouts });
+  const { signedOutElsewhere, signIn, reopen } = await mockSignIn(page);
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  for (const path of ['**/api/layout', '**/api/layouts/old']) {
+    await page.route(path, async (route) => {
+      if (route.request().headers().authorization?.includes('other@')) return route.fulfill({ status: 200, contentType: 'application/json', body: '{"state":null}' });
+      await held;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ id: 'old', ...layouts.old }) });
+    });
+  }
+  const asked = page.waitForRequest('**/api/layout');
+  await page.evaluate(() => window.dispatchEvent(new Event('visibilitychange')));
+  await asked;
+  await page.getByRole('button', { name: /^Open My layouts/ }).click();
+  await page.locator('.my-layouts-load-btn').click();
+  await page.keyboard.press('Escape');
+  await signedOutElsewhere();
+  await signIn('other@example.com');
+  release();
+  await page.waitForTimeout(500);
+  if (await page.locator('#layout-editor-screen').isHidden()) await reopen();
+  expect((await state(page)).walls).toHaveLength(0);
+  expect(seen.errors).toEqual([]);
+});
+
 /** Where there's ink in an image, as a share of its width and height. */
 async function inkBounds(page, dataUrl) {
   return page.evaluate(async (src) => {

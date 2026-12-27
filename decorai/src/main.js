@@ -2403,6 +2403,7 @@ async function initializeApp() {
                 currentSession = session ?? null;
                 // A refreshed token changes nothing the header shows.
                 if (event === 'TOKEN_REFRESHED' && sameUser) return;
+                if (!sameUser) endPlanSession();
                 if (session) {
                     anonGenerationsRemaining = 0;
                     if (!sameUser) {
@@ -2414,9 +2415,6 @@ async function initializeApp() {
                     // Signed in with the editor open: tap to select works now.
                     if (maskEditor && !maskEditor.hasSegments() && maskEditor.outlines !== 'loading') attachSegments(maskEditor);
                 } else {
-                    savedLayoutState = null;
-                    savedLayoutId = null;
-                    savedLayoutName = null;
                     userTokens = 0;
                     userHasSubscription = false;
                     window.__decoraitHasSubscription = false;
@@ -3213,15 +3211,29 @@ function initFeedbackWidget() {
     });
 }
 
+/** Another account, or none: nothing of the last one's floor plans stays on the page. */
+function endPlanSession() {
+    savedLayoutState = null;
+    savedLayoutId = null;
+    savedLayoutName = null;
+    FloorPlanEditor?.endSession();
+    const panel = document.getElementById('my-layouts-panel');
+    panel?.classList.remove('show');
+    panel?.classList.add('hidden');
+    document.getElementById('my-layouts-list')?.replaceChildren();
+    layoutsLastCount = 0;
+}
+
 async function fetchSavedLayout() {
     if (!currentSession?.access_token) return;
+    const userId = currentUser?.id;
     try {
         const res = await fetch(`${PROXY_SERVER_URL}/api/layout`, {
             headers: { Authorization: `Bearer ${currentSession.access_token}` }
         });
         if (res.ok) {
             const data = await res.json();
-            if (data.state != null) {
+            if (data.state != null && currentUser?.id === userId) {
                 savedLayoutState = data.state;
                 savedLayoutId = data.id || null;
                 savedLayoutName = data.name || null;
@@ -3379,7 +3391,9 @@ function refreshLayoutsList(bustCache = false) {
     const listEl = document.getElementById('my-layouts-list');
     if (!listEl) return;
     listEl.innerHTML = placeholderMarkup('layout-row', { count: layoutsLastCount, label: 'Loading your layouts…' });
+    const userId = currentUser?.id;
     fetchLayouts(bustCache).then(layouts => {
+        if (currentUser?.id !== userId) return; // signed out meanwhile
         layoutsLastCount = layouts.length;
         listEl.innerHTML = '';
         if (layouts.length === 0) {
@@ -3443,6 +3457,7 @@ function refreshLayoutsList(bustCache = false) {
 
 async function loadLayoutById(id) {
     if (!currentSession?.access_token) return;
+    const userId = currentUser?.id;
     try {
         const res = await fetch(`${PROXY_SERVER_URL}/api/layouts/${id}`, {
             headers: { Authorization: `Bearer ${currentSession.access_token}` }
@@ -3451,6 +3466,7 @@ async function loadLayoutById(id) {
         const data = await res.json();
         await loadFloorPlanEditor();
         if (!await FloorPlanEditor.confirmReplace()) return;
+        if (currentUser?.id !== userId) return; // signed out meanwhile
         FloorPlanEditor.loadState(data.state, { id, name: data.name || DEFAULT_LAYOUT_NAME });
         setLayoutNameDisplay(data.name || DEFAULT_LAYOUT_NAME);
         showLayoutSaveToast('Layout loaded.');
