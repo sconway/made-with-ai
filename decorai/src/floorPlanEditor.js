@@ -4,7 +4,7 @@ import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
-    fromFeet, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
+    fromFeet, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
     standardOpeningFeet, toFeet, wallPoints,
 } from './planGeometry.js';
@@ -394,6 +394,7 @@ const FloorPlanEditor = (() => {
             toggleExportMenu();
         });
         document.getElementById('export-pdf-btn')?.addEventListener('click', () => exportAs('pdf'));
+        document.getElementById('materials-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); showMaterials(); });
         document.getElementById('export-paper')?.addEventListener('change', (e) => { e.target.dataset.chosen = '1'; });
         document.getElementById('export-png-btn')?.addEventListener('click', () => exportAs('png'));
         document.getElementById('export-svg-btn')?.addEventListener('click', () => exportAs('svg'));
@@ -9623,6 +9624,21 @@ const FloorPlanEditor = (() => {
         return `floor-plan${floor && `-${floor}`}.${type}`;
     }
 
+    /** What to buy to redo the rooms, on every floor (see planMaterialsDialog.js). */
+    async function showMaterials() {
+        const all = savedFloors(saveState()).map(floor => ({ name: floor.name, plan: planIn3D(floor, { perFoot: scale, unit, thickness: wallThickness }) }));
+        if (!all.some(f => f.plan.rooms.length)) { showExportMessage('Draw an enclosed room first, then list its materials.'); return; }
+        const turn = ++materialsTurn;
+        try {
+            const { openMaterials } = await import('./planMaterialsDialog.js');
+            if (turn === materialsTurn) closeMaterials = openMaterials(all, { unit, save: downloadBlob });
+        } catch (err) {
+            console.error('The materials list did not open:', err);
+            showExportMessage('The materials list didn’t open. Please try again.');
+        }
+    }
+    let materialsTurn = 0, closeMaterials = null;
+
     /** Every floor to scale, a page each (see planPdf.js). */
     async function exportPDF() {
         try {
@@ -11149,8 +11165,10 @@ const FloorPlanEditor = (() => {
         if (!shownTo) return;
         const owner = shownTo;
         shownTo = null;
-        // Its window is a picture of their plan
+        // These windows show their plan
         document.querySelector('.rr-modal [data-action="close"]')?.click();
+        materialsTurn++;
+        closeMaterials?.();
         const unsaved = hasUnsavedChanges && { state: getState(), name: document.getElementById('layout-name-display')?.textContent.trim() || '', saved: { ...plan } };
         openPlan(EMPTY_PLAN);
         clearTimeout(draftTimer);

@@ -4267,3 +4267,71 @@ test('without the database script, sharing a plan isn’t offered', async ({ pag
   await expect(page.locator('#export-menu')).toBeVisible();
   await expect(page.locator('#share-plan-btn')).toBeHidden();
 });
+
+// ── Materials list ──────────────────────────────────────────────────────────
+const openMaterials = async (page, touch) => {
+  for (const id of ['#layout-export-btn', '#materials-btn']) await (touch ? page.locator(id).tap() : page.locator(id).click());
+  await expect(page.locator('#materials-modal')).toBeVisible();
+  await expect(page.locator('#materials-modal .close-modal-btn svg')).toBeVisible();
+};
+const buying = (page) => page.locator('.materials-buy tbody tr').evaluateAll((rows) => Object.fromEntries(rows.map((r) => [r.cells[0].innerText.replace(/\s+/g, ' '), r.cells[2].innerText])));
+
+test('the materials list covers every floor, follows the ticks and choices, and downloads as a spreadsheet', async ({ page }) => {
+  const seen = await openEditor(page);
+  const middle = (x) => `room-${x}-850`;
+  await load(page, { ...HOUSE, roomFinishes: { [middle(950)]: { floor: 'walnut', wall: 'sage' } } });
+  const before = JSON.stringify(await state(page));
+  await openMaterials(page);
+  const rooms = page.locator('.materials-rooms');
+  await expect(rooms.locator('.materials-floor')).toHaveText(['1st floor', '2nd floor']);
+  await expect(rooms.locator('tbody tr', { hasText: 'Living room' }).locator('td').first()).toHaveText('252');
+  // 420 sq ft on each floor, less the stairs' opening upstairs
+  const all = await buying(page);
+  expect(all['Flooring Walnut']).toBe('278 sq ft');
+  expect(all['Wall paint Sage']).toMatch(/^\d gallons$/);
+  await shot(page, 'materials');
+  await page.getByLabel('Extra for cuts').selectOption('0');
+  expect((await buying(page))['Flooring Walnut']).toBe('252 sq ft');
+  for (const box of (await rooms.getByRole('checkbox').all()).slice(1)) await box.uncheck();
+  expect(Object.keys(await buying(page))).toEqual(['Flooring Walnut', 'Wall paint Sage', 'Ceiling paint', 'Baseboard', 'Door and window trim']);
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download spreadsheet' }).click();
+  const file = await download, csv = await readFile(await file.path(), 'utf8');
+  expect(file.suggestedFilename()).toBe('floor-plan-materials.csv');
+  expect(csv).toContain('Flooring,Walnut,252,sq ft,252,sq ft');
+  expect(csv).not.toContain('2nd floor');
+  await rooms.getByRole('checkbox').first().uncheck();
+  await expect(page.locator('#materials-modal')).toContainText('Tick a room');
+  await expect(page.getByRole('button', { name: 'Download spreadsheet' })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#materials-modal')).toHaveCount(0);
+  expect(JSON.stringify(await state(page))).toBe(before);
+  expect(seen.errors).toEqual([]);
+});
+
+test('the materials list needs a room, and speaks meters', async ({ page }) => {
+  await openEditor(page);
+  await page.locator('#layout-export-btn').click();
+  await page.locator('#materials-btn').click();
+  await expect(page.locator('#export-message')).toContainText('Draw an enclosed room first');
+  await load(page, HOME);
+  await page.locator('#unit-select').selectOption('m', { force: true });
+  await openMaterials(page);
+  await expect(page.locator('.materials-buy')).toContainText('liters');
+  await expect(page.locator('.materials-rooms td').first()).toHaveText('23.4');
+});
+
+test('on a phone the materials list fits, a room to a block', async ({ browser }) => {
+  const { context, page, seen } = await phone(browser);
+  await load(page, HOUSE);
+  await openMaterials(page, true);
+  const body = page.locator('#materials-modal .modal-body');
+  expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await shot(page, 'materials-phone');
+  await page.locator('.materials-rooms').scrollIntoViewIfNeeded();
+  await page.locator('.materials-rooms tbody tr').nth(2).scrollIntoViewIfNeeded();
+  await shot(page, 'materials-phone-rooms');
+  for (const label of await page.locator('.materials-rooms label').all()) expect((await label.boundingBox()).height).toBeGreaterThanOrEqual(44);
+  expect(seen.errors).toEqual([]);
+  await context.close();
+});

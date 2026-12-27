@@ -15341,3 +15341,34 @@ html.combined-composer #results-section.has-selection .results-live-hint { displ
 @media (prefers-reduced-motion: reduce) { .rearrange-status.is-busy::before { animation: none; } }
 @media (pointer: coarse) { .rearrange-tools .photo-tool { height: 44px; min-width: 44px; } }
 @media (max-width: 420px) { .rearrange-cost { display: none; } }
+
+/* ── Materials list (src/planMaterialsDialog.js) ─────────────────────────── */
+.modal .materials-content { width: min(100%, 720px); max-width: 720px; }
+.materials-content h3 { margin: var(--space-5, 1.25rem) 0 var(--space-2); font-size: var(--text-base); font-weight: 600; }
+.materials-picks { display: flex; flex-wrap: wrap; gap: var(--space-3) var(--space-4); margin-bottom: var(--space-3); }
+.materials-pick { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-sm); }
+.materials-pick select { min-height: 36px; padding: 0 var(--space-2); border: 1px solid var(--border-default); border-radius: var(--radius-sm); background: var(--color-bg-primary); color: inherit; font: inherit; }
+.materials-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.materials-table[hidden] { display: none; }
+.materials-table th, .materials-table td { padding: 8px 0 8px 12px; border-bottom: 1px solid var(--border-default); text-align: right; vertical-align: top; font-weight: 400; }
+.materials-table thead th { color: var(--color-text-secondary); font-weight: 500; }
+.materials-table th:first-child { padding-left: 0; text-align: left; }
+.materials-table small { display: block; font-size: 12px; font-weight: 400; color: var(--color-text-secondary); }
+.materials-table label { display: flex; align-items: flex-start; gap: 8px; cursor: pointer; }
+.materials-table input { flex: none; margin: 3px 0 0; }
+.materials-table .materials-floor th { padding-top: 14px; font-weight: 600; }
+.materials-note { margin: var(--space-3) 0 0; font-size: var(--text-sm); color: var(--color-text-secondary); }
+@media (pointer: coarse) {
+  .materials-pick select { min-height: 44px; font-size: 16px; }
+  .materials-table label { min-height: 44px; align-items: center; }
+  .materials-table input { width: 22px; height: 22px; margin: 0; }
+}
+/* On a phone each room is a block of its own, with the amounts under it */
+@media (max-width: 560px) {
+  .materials-rooms, .materials-rooms tbody { display: block; }
+  .materials-rooms thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .materials-rooms tr { display: grid; grid-template-columns: 1fr 1fr 1fr; padding: 6px 0; border-bottom: 1px solid var(--border-default); }
+  .materials-rooms tr > * { padding: 4px 0; border: 0; text-align: left; }
+  .materials-rooms th { grid-column: 1 / -1; font-weight: 600; }
+  .materials-rooms td::before { content: attr(data-head); display: block; font-size: 12px; color: var(--color-text-secondary); }
+}
