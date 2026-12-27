@@ -5405,6 +5405,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('share-plan-btn').addEventListener('click', openPlanShare);
     document.getElementById('plan-option-btn').addEventListener('click', copyPlanAsOption);
     document.getElementById('plan-compare-btn').addEventListener('click', () => comparePlans());
+    document.getElementById('plan-starters-btn').addEventListener('click', async () => { await loadFloorPlanEditor(); closeMyLayouts(); FloorPlanEditor.showStarters(); });
     // Settings arrive after the page does, so whether links are offered is looked up as the menu opens
     document.getElementById('layout-export-btn').addEventListener('click', () => {
         document.getElementById('share-plan-row').hidden = !appConfig?.planLinksEnabled;

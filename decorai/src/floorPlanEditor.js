@@ -395,6 +395,7 @@ const FloorPlanEditor = (() => {
         });
         document.getElementById('export-pdf-btn')?.addEventListener('click', () => exportAs('pdf'));
         document.getElementById('plan-check-btn')?.addEventListener('click', toggleCheck);
+        document.getElementById('empty-starters-btn')?.addEventListener('click', showStarters);
         document.getElementById('materials-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); showMaterials(); });
         document.getElementById('export-paper')?.addEventListener('change', (e) => { e.target.dataset.chosen = '1'; });
         document.getElementById('export-png-btn')?.addEventListener('click', () => exportAs('png'));
@@ -11230,6 +11231,8 @@ const FloorPlanEditor = (() => {
         document.querySelector('.rr-modal [data-action="close"]')?.click();
         materialsTurn++;
         closeMaterials?.();
+        startersTurn++;
+        closeStarters?.();
         closeCheck();
         const unsaved = hasUnsavedChanges && { state: getState(), name: document.getElementById('layout-name-display')?.textContent.trim() || '', saved: { ...plan } };
         openPlan(EMPTY_PLAN);
@@ -11255,6 +11258,31 @@ const FloorPlanEditor = (() => {
     function loadState(state, saved) {
         openPlan(state, saved);
         dropDraft();
+    }
+
+    /** Ready-made plans to start from (see starterPlansDialog.js). */
+    let startersTurn = 0, closeStarters = null;
+    async function showStarters() {
+        const turn = ++startersTurn;
+        closeStarters?.();
+        try {
+            const { openStarters } = await import('./starterPlansDialog.js');
+            if (turn !== startersTurn) return;
+            closeStarters = openStarters({
+                library: furnitureLibrary, unit,
+                open: async (state, name) => {
+                    if (!await confirmReplace() || turn !== startersTurn) return false;
+                    loadState(state);
+                    fitToContent();
+                    window.__decoraitOnLayoutEditorShown?.({ name });
+                    showToast('Change anything you like, then save it.', 'info');
+                    return true;
+                },
+            });
+        } catch (err) {
+            console.error('The ready-made plans did not open:', err);
+            showToast('The ready-made plans didn’t open. Please try again.', 'error');
+        }
     }
 
     /** Before opening another plan: true if nothing would be lost, or the user says to go ahead. */
@@ -11299,6 +11327,7 @@ const FloorPlanEditor = (() => {
         getState,
         loadState,
         confirmReplace,
+        showStarters,
         getPreviewDataURL,
         getPlan,
         isSaved: () => !!plan.id && !hasUnsavedChanges,

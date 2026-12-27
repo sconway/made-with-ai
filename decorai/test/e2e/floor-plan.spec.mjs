@@ -4678,3 +4678,115 @@ test('the plan check has room in the bar at any width, or stands over the plan',
     expect(others.at(-1).x + others.at(-1).width, `the hint button at ${width}`).toBeLessThanOrEqual(plan.x + plan.width);
   }
 });
+
+// ── Ready-made plans ───────────────────────────────────────────────────────
+const starters = (page) => page.locator('#starters-modal');
+const starter = (page, name) => starters(page).getByRole('button', { name });
+const inPlan = async (page) => { const s = await state(page); return [s.walls.length > 0, s.floors?.length || 1, Object.values(s.roomNames).sort()]; };
+
+test('an empty page offers ready-made plans, and one opens as a new plan to change and save', async ({ page }) => {
+  const seen = await openEditor(page);
+  const button = await page.locator('#empty-starters-btn').boundingBox(), hint = await page.locator('#layout-empty-hint').boundingBox();
+  expect(Math.abs(button.x + button.width / 2 - hint.x - hint.width / 2)).toBeLessThan(2);
+  await shot(page, 'starters-empty');
+  await page.locator('#empty-starters-btn').click();
+  await expect(starters(page).locator('.starter-card')).toHaveCount(5);
+  await expect(starter(page, /Two-bedroom apartment/)).toContainText(/2\sbedrooms · 1\sbathroom · 936\ssq\sft/);
+  await page.waitForTimeout(400);
+  await shot(page, 'starters');
+  await page.keyboard.press('Escape');
+  await expect(starters(page)).toHaveCount(0);
+  await page.locator('#empty-starters-btn').click();
+  await starter(page, /One-bedroom apartment/).click();
+  await expect(starters(page)).toHaveCount(0);
+  await expect(page.locator('#layout-empty-hint')).toBeHidden();
+  await expect(page.locator('#layout-name-display')).toHaveText('One-bedroom apartment');
+  expect(await inPlan(page)).toEqual([true, 1, ['Bathroom', 'Bedroom', 'Closet', 'Entry', 'Kitchen', 'Living room']]);
+  await expect(page.locator('.room-name-label')).toHaveCount(6);
+  await checkBtn(page).click();
+  await expect(page.locator('.plan-check-said')).toHaveText('No problems found.');
+  await page.getByRole('button', { name: 'Close the plan check' }).click();
+  await page.waitForTimeout(300);
+  await shot(page, 'starter-open');
+  // Undo has nothing of it to take apart, and a change to it can be undone
+  const opened = (await state(page)).furniture.length;
+  await undo(page);
+  expect((await state(page)).furniture).toHaveLength(opened);
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Delete');
+  expect((await state(page)).furniture).toHaveLength(0);
+  await undo(page);
+  expect((await state(page)).furniture).toHaveLength(opened);
+  await save(page);
+  expect(seen.saves.map((s) => [s.method, s.name])).toEqual([['POST', 'One-bedroom apartment']]);
+});
+
+test('every ready-made plan opens as it was drawn, with its floors, and stays the same when opened again', async ({ page }) => {
+  await openEditor(page);
+  for (const [name, floors] of [['Studio apartment', 1], ['One-bedroom', 1], ['Two-bedroom', 1], ['Three-bedroom', 1], ['Two-story', 2]]) {
+    await inLayouts(page, /^Start from/);
+    await starter(page, new RegExp(name)).click(); // nothing changed, so nothing to ask about
+    await expect(starters(page)).toHaveCount(0);
+    expect((await inPlan(page)).slice(0, 2)).toEqual([true, floors]);
+    const first = await state(page);
+    await load(page, first);
+    expect(await state(page)).toEqual(first);
+    await page.waitForTimeout(250);
+    await shot(page, `starter-${name.toLowerCase().split(' ')[0]}`);
+  }
+  await goTo(page, '2nd floor');
+  await page.waitForTimeout(250);
+  await shot(page, 'starter-two-story-up');
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  await page.waitForTimeout(1500);
+  await shot(page, 'starter-3d');
+});
+
+test('a ready-made plan asks before replacing unsaved work, and never saves over the plan that was open', async ({ page }) => {
+  const seen = await openEditor(page, { layouts: { one: { name: 'Home', state: HOME } } });
+  await load(page, HOME, { id: 'one', name: 'Home' });
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('ArrowRight');
+  const mine = JSON.stringify(await state(page));
+  await inLayouts(page, /^Start from/);
+  await starter(page, /Studio/).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).last().click();
+  expect(JSON.stringify(await state(page))).toBe(mine);
+  await expect(starters(page)).toBeVisible();
+  await starter(page, /Studio/).click();
+  await page.getByRole('button', { name: 'Open', exact: true }).last().click();
+  await expect(starters(page)).toHaveCount(0);
+  await expect(page.locator('#layout-name-display')).toHaveText('Studio apartment');
+  await save(page);
+  expect(seen.saves.map((s) => [s.method, s.name])).toEqual([['POST', 'Studio apartment']]);
+});
+
+for (const [width, height] of [[375, 740], [320, 568], [844, 390]]) test(`ready-made plans on a phone, ${width} wide`, async ({ browser }) => {
+  const { context, page } = await phone(browser, width, height);
+  const button = await page.locator('#empty-starters-btn').boundingBox(), wrapper = await page.locator('#layout-canvas-wrapper').boundingBox();
+  expect(button.height).toBeGreaterThanOrEqual(44);
+  expect(button.y).toBeGreaterThanOrEqual(wrapper.y);
+  expect(button.y + button.height).toBeLessThanOrEqual(wrapper.y + wrapper.height);
+  for (const id of ['#floors-btn', '#plan-check-btn']) {
+    const other = await page.locator(id).boundingBox(), hint = await page.locator('#layout-empty-hint').boundingBox();
+    expect(other.y >= hint.y + hint.height || other.x >= hint.x + hint.width || hint.x >= other.x + other.width, id).toBe(true);
+  }
+  await shot(page, `starters-empty-${width}`);
+  await page.locator('#empty-starters-btn').tap();
+  await page.waitForTimeout(400);
+  await shot(page, `starters-phone-${width}`);
+  await starter(page, /Two-story/).tap();
+  await expect(starters(page)).toHaveCount(0);
+  expect((await inPlan(page))[1]).toBe(2);
+  await context.close();
+});
+
+test('signing out closes the ready-made plans', async ({ page }) => {
+  await openEditor(page);
+  const { signedOutElsewhere } = await mockSignIn(page);
+  await page.locator('#empty-starters-btn').click();
+  await expect(starters(page)).toBeVisible();
+  await signedOutElsewhere();
+  await expect(starters(page)).toHaveCount(0);
+});
