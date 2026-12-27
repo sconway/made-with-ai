@@ -47,6 +47,12 @@ const FloorPlanEditor = (() => {
     let wallDragSnapshot = null;
     /** First wall click on empty space: store {x,y} until second click commits both corners + wall (so undo removes the whole segment). */
     let wallDrawPendingStart = null;
+    /** Which way the wall being drawn runs, as a unit vector, and where it ends now. */
+    let wallAim = null;
+    let wallEnd = null;
+    /** Where the pointer was when an arrow key set the direction: a nudge of the mouse doesn't undo that. */
+    let wallAimHeld = null;
+    let pointerAt = null;
     let previewLine = null;
     let selectedElement = null;
     let selectedElements = []; // For multi-selection
@@ -520,6 +526,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('prop-rotation')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('delete-selected-btn')?.addEventListener('click', deleteSelected);
         initRoomPanel();
+        initLengthField();
         document.getElementById('door-reverse-swing-btn')?.addEventListener('click', reverseSelectedDoorSwing);
         document.getElementById('door-invert-direction-btn')?.addEventListener('click', invertSelectedDoorDirection);
         document.getElementById('rotate-left-btn')?.addEventListener('click', () => rotateSelectedBy(-90));
@@ -724,6 +731,9 @@ const FloorPlanEditor = (() => {
     ];
 
     const EDIT_SHORTCUT_HINTS = [
+        { keys: '12\' 6" Enter', desc: 'Exact length, while drawing a wall' },
+        { keys: 'Click a room', desc: 'Pick its floor and wall color' },
+        { keys: '3D', desc: 'See the plan in 3D beside it; drag to turn it' },
         { keys: '⌘Z', desc: 'Undo' },
         { keys: '⌘⇧Z / ⌘Y', desc: 'Redo' },
         { keys: '⌘C / ⌘V', desc: 'Copy / paste' },
@@ -746,7 +756,7 @@ const FloorPlanEditor = (() => {
 
     const TOOL_HINTS = {
         select: 'Click to select · drag to move · Shift+click to multi-select · double-click a room to name it',
-        wall: 'Click two points to draw a wall · segments chain from the last corner',
+        wall: 'Click two points to draw a wall, or click one and type a length · segments chain from the last corner',
         room: 'Click and drag to draw a rectangular room',
         door: 'Click two points on the same wall to place a door',
         window: 'Click two points on the same wall to place a window',
@@ -761,7 +771,7 @@ const FloorPlanEditor = (() => {
         { keys: 'Two fingers, pinch', desc: 'Zoom' },
         { keys: 'Two fingers, drag', desc: 'Pan' },
         { keys: '− + Fit', desc: 'Zoom buttons under the plan' },
-        { keys: 'Click a room', desc: 'Pick its floor and wall color' },
+        { keys: 'Tap a room', desc: 'Pick its floor and wall color' },
         { keys: '3D', desc: 'See the plan in 3D beside it; drag to turn it' },
     ];
 
@@ -1342,21 +1352,24 @@ const FloorPlanEditor = (() => {
             
         } else if (currentTool === 'wall') {
             const { point, corner } = wallToolPoint(getMousePos(e, true));
-            const from = drawingStartCorner || wallDrawPendingStart;
+            const from = wallStart();
+            pointerAt = { x: e.clientX, y: e.clientY };
+            if (from && isTypingLength()) {
+                // The click says which way, the field says how far. Focus stays there if it doesn't make sense.
+                e.preventDefault?.();
+                aimWall(from, point, e);
+                placeTypedWall();
+                return;
+            }
             if (!from) {
                 // First click: a new corner waits until the wall is drawn, so undo removes both.
                 if (corner) drawingStartCorner = corner;
                 else wallDrawPendingStart = { x: point.x, y: point.y };
             } else if (Math.hypot(point.x - from.x, point.y - from.y) >= 1) {
-                addToHistory(); // corners and wall together
-                const startCorner = drawingStartCorner || createCorner(from, { skipHistory: true });
-                const endCorner = corner || createCorner(point, { skipHistory: true });
-                addWalls([createWall(startCorner, endCorner)]);
-                // The next wall starts here (at the corner already in this spot, if there was one).
-                drawingStartCorner = corners.find(c => Math.hypot(c.x - point.x, c.y - point.y) <= 1);
-                wallDrawPendingStart = null;
+                placeWall(from, point, corner);
             }
             isDrawing = true;
+            document.getElementById('selection-info').textContent = matchMedia('(pointer: fine)').matches ? 'Type an exact length' : '';
             currentSnapTarget = null;
             removeWallSnapIndicator();
             removeMagneticIndicator();
@@ -1622,10 +1635,16 @@ const FloorPlanEditor = (() => {
         if (isDrawing) {
             if (currentTool === 'wall' && (drawingStartCorner || wallDrawPendingStart)) {
                 const rawPos = getMousePos(e, true);
-                const wallPreviewStart = drawingStartCorner || wallDrawPendingStart;
+                const wallPreviewStart = wallStart();
                 const previewEnd = wallToolPoint(rawPos).point;
-                highlightSnapTarget(rawPos);
-                drawWallPreview(wallPreviewStart, previewEnd);
+                pointerAt = { x: e.clientX, y: e.clientY };
+                aimWall(wallPreviewStart, previewEnd, e);
+                if (isTypingLength()) {
+                    showTypedWall();
+                } else {
+                    highlightSnapTarget(rawPos);
+                    drawWallPreview(wallPreviewStart, previewEnd);
+                }
             } else if (currentTool === 'room' && drawingStartCorner) {
                 const rawPos = getMousePos(e, true);
                 const snappedEnd = snapRectPoint(rawPos, drawingStartCorner);
@@ -2990,6 +3009,11 @@ const FloorPlanEditor = (() => {
                 if (svg) svg.style.cursor = 'grab';
                 return;
             }
+            if (/^[\d.,]$/.test(e.key) && !e.altKey && currentTool === 'wall' && isDrawing && wallStart()) {
+                e.preventDefault();
+                openLengthField(e.key);
+                return;
+            }
             if (e.key.toLowerCase() === 'f' && selectedElement?.type === 'opening' && selectedElement.element.opening?.type === 'door') {
                 e.preventDefault();
                 reverseSelectedDoorSwing();
@@ -3925,6 +3949,124 @@ const FloorPlanEditor = (() => {
         return gridUnlessSnapped({ x, y }, start);
     }
     
+    // ── Typing a wall's length while drawing it ───────────────────────────
+    const wallStart = () => drawingStartCorner || wallDrawPendingStart;
+    const lengthField = () => document.getElementById('wall-length');
+    const isTypingLength = () => !lengthField().hidden;
+
+    /** Draw a wall from where the last one ended (or the first click) to `point`, and go on from there. */
+    function placeWall(from, point, corner) {
+        addToHistory(); // corners and wall together
+        const startCorner = drawingStartCorner || createCorner(from, { skipHistory: true });
+        const endCorner = corner || createCorner(point, { skipHistory: true });
+        addWalls([createWall(startCorner, endCorner)]);
+        // The next wall starts here (at the corner already in this spot, if there was one).
+        drawingStartCorner = corners.find(c => Math.hypot(c.x - point.x, c.y - point.y) <= 1);
+        wallDrawPendingStart = null;
+        wallAim = wallEnd = wallAimHeld = null;
+    }
+
+    function aimWall(from, end, { clientX, clientY }) {
+        if (wallAimHeld && Math.hypot(clientX - wallAimHeld.x, clientY - wallAimHeld.y) < 12) return;
+        wallAimHeld = null;
+        const length = Math.hypot(end.x - from.x, end.y - from.y);
+        if (length < 1) return;
+        wallAim = { x: (end.x - from.x) / length, y: (end.y - from.y) / length };
+        wallEnd = end;
+    }
+
+    /** The end of the wall as typed, or null if the length or the direction is missing. */
+    function typedWallEnd() {
+        const from = wallStart(), feet = parseLength(document.getElementById('wall-length-input').value, unit);
+        if (!from || !wallAim || !feet || feet * scale < 1) return null;
+        return { x: from.x + wallAim.x * feet * scale, y: from.y + wallAim.y * feet * scale };
+    }
+
+    function openLengthField(text) {
+        const input = document.getElementById('wall-length-input');
+        lengthField().hidden = false;
+        input.value = text;
+        input.setAttribute('aria-label', unit === 'm' ? 'Wall length in meters' : 'Wall length in feet');
+        input.focus({ preventScroll: true });
+        removeWallSnapIndicator();
+        removeMagneticIndicator();
+        cornersLayer.querySelectorAll('.snap-target').forEach(el => el.classList.remove('snap-target'));
+        showTypedWall();
+    }
+
+    function closeLengthField() {
+        const input = document.getElementById('wall-length-input');
+        if (!isTypingLength()) return;
+        lengthField().hidden = true;
+        input.value = '';
+        input.removeAttribute('aria-invalid');
+    }
+
+    /** Draw the wall as typed so far, with the field at its end. */
+    function showTypedWall() {
+        const input = document.getElementById('wall-length-input');
+        const from = wallStart(), end = typedWallEnd();
+        input.removeAttribute('aria-invalid');
+        document.getElementById('wall-length-hint').textContent = wallAim ? 'Enter to place. Arrow keys turn it.' : 'Move the mouse or press an arrow key to say which way.';
+        if (end || wallEnd) {
+            drawWallPreview(from, end || wallEnd);
+            document.getElementById('preview-dimension')?.remove(); // the field says it
+        } else removePreview();
+        moveLengthField();
+    }
+
+    function moveLengthField() {
+        if (!isTypingLength()) return;
+        const field = lengthField(), room = field.parentElement, at = typedWallEnd() || wallEnd || wallStart();
+        if (!at) return;
+        const within = (v, size, most) => Math.max(8, Math.min(v, most - size - 8));
+        const x = within(at.x * zoom + panOffset.x + 16, field.offsetWidth, room.clientWidth);
+        const y = within(at.y * zoom + panOffset.y + 16, field.offsetHeight, room.clientHeight);
+        field.style.transform = `translate(${x}px, ${y}px)`;
+    }
+
+    function placeTypedWall() {
+        const input = document.getElementById('wall-length-input'), end = typedWallEnd();
+        if (!end) {
+            if (parseLength(input.value, unit)) return; // only the direction is missing, and the hint says so
+            input.setAttribute('aria-invalid', 'true');
+            document.getElementById('wall-length-hint').textContent = `That isn’t a length. Try ${unit === 'm' ? '3.8 or 380cm' : '12.5 or 12\' 6"'}.`;
+            moveLengthField();
+            return;
+        }
+        placeWall(wallStart(), end, null);
+        closeLengthField();
+        removePreview();
+        input.blur();
+    }
+
+    function initLengthField() {
+        const input = document.getElementById('wall-length-input');
+        const ways = { ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 }, ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 } };
+        const giveUp = () => {
+            closeLengthField();
+            const from = wallStart();
+            if (from && wallEnd) drawWallPreview(from, wallEnd);
+            else removePreview();
+        };
+        input.addEventListener('input', () => { if (input.value) showTypedWall(); else giveUp(); });
+        input.addEventListener('keydown', (e) => {
+            // The plan's own shortcuts are for when nothing is being typed
+            e.stopPropagation();
+            if (e.key === 'Enter') { e.preventDefault(); placeTypedWall(); }
+            else if (e.key === 'Escape') { e.preventDefault(); giveUp(); input.blur(); }
+            else if (ways[e.key]) {
+                e.preventDefault();
+                const from = wallStart(), far = wallEnd ? Math.hypot(wallEnd.x - from.x, wallEnd.y - from.y) : scale;
+                wallAim = ways[e.key];
+                wallEnd = { x: from.x + wallAim.x * far, y: from.y + wallAim.y * far };
+                wallAimHeld = pointerAt;
+                showTypedWall();
+            }
+        });
+        input.addEventListener('blur', () => { if (isTypingLength()) giveUp(); });
+    }
+
     function drawWallPreview(start, end) {
         removePreview();
 
@@ -4055,6 +4197,9 @@ const FloorPlanEditor = (() => {
         isDrawing = false;
         drawingStartCorner = null;
         wallDrawPendingStart = null;
+        wallAim = wallEnd = wallAimHeld = null;
+        closeLengthField();
+        document.getElementById('selection-info').textContent = '';
         currentSnapTarget = null;
         removePreview();
         cornersLayer.querySelectorAll('.snap-target').forEach(el => el.classList.remove('snap-target'));
@@ -7861,6 +8006,7 @@ const FloorPlanEditor = (() => {
         if (group) {
             group.setAttribute('transform', `translate(${panOffset.x}, ${panOffset.y}) scale(${zoom})`);
         }
+        moveLengthField();
         // Keep grid sized to fill viewport regardless of pan/zoom
         const gridBg = document.getElementById('grid-background');
         const wrapper = document.getElementById('layout-canvas-wrapper');

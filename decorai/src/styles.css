@@ -5449,11 +5449,46 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   gap: 4px;
 }
 
+/* A length typed while drawing a wall */
+.wall-length {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 6;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 172px;
+  padding: 8px;
+  background: var(--color-bg-primary);
+  border: 1px solid var(--color-border-primary);
+  border-radius: 8px;
+  box-shadow: 0 4px 16px rgba(32, 30, 26, 0.16);
+  /* It rides along with the pointer: clicks are for the plan under it. */
+  pointer-events: none;
+}
+.wall-length[hidden] { display: none; }
+.wall-length input {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border-primary);
+  border-radius: 6px;
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  font: inherit;
+  font-weight: 600;
+}
+.wall-length input:focus { outline: 2px solid var(--color-border-focus); outline-offset: 0; }
+.wall-length input[aria-invalid="true"] { border-color: var(--color-status-error); outline-color: var(--color-status-error); }
+.wall-length-hint { font-size: 0.75rem; line-height: 1.35; color: var(--color-text-tertiary); }
+.canvas-status #selection-info { white-space: nowrap; }
+
 /* The plan in 3D, beside it */
 .layout-canvas-container { container: plan-area / inline-size; }
 @container plan-area (max-width: 680px) {
   .canvas-status { min-width: 0; gap: 8px; padding: 8px; }
   .canvas-status #mouse-coords,
+  .canvas-status #selection-info,
   .canvas-status .my-layouts-toggle span { display: none; }
 }
 @container plan-area (max-width: 400px) {

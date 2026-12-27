@@ -1074,3 +1074,112 @@ test('feng shui sees a sectional as a sofa with a free corner, and leaves rugs a
   const alone = await judged([bed]);
   expect(await judged([bed, piece('area-rug', 30, 13, 8, 5), piece('chandelier', 33, 14, 2.5, 2.5)])).toEqual(alone);
 });
+
+const lengthInput = (page) => page.locator('#wall-length-input');
+/** Each wall's length in feet, in the order drawn. */
+const wallLengths = async (page) => {
+  const { corners, walls } = await state(page);
+  const spot = Object.fromEntries(corners.map((c) => [c.id, c]));
+  return walls.map((w) => +(Math.hypot(spot[w.startId].x - spot[w.endId].x, spot[w.startId].y - spot[w.endId].y) / 50).toFixed(3));
+};
+
+test('a room is drawn to exact lengths from the keyboard, off the grid and closing on itself', async ({ page }) => {
+  const seen = await openEditor(page);
+  await page.keyboard.press('w');
+  const plan = await page.locator('#layout-canvas-wrapper').boundingBox();
+  await click(page, 4, 4);
+  await expect(page.locator('#selection-info')).toHaveText('Type an exact length');
+  expect(await page.locator('#layout-canvas-wrapper').boundingBox(), 'the tip takes no room from the plan').toEqual(plan);
+  for (const [length, way] of [["12' 7\"", 'ArrowRight'], ['9.1', 'ArrowDown'], ['151"', 'ArrowLeft'], ["9.1'", 'ArrowUp']]) {
+    await page.keyboard.type(length);
+    await expect(lengthInput(page)).toBeFocused();
+    await expect(lengthInput(page)).toHaveValue(length);
+    await page.keyboard.press(way);
+    if (process.env.SHOTS && way === 'ArrowDown') await page.screenshot({ path: `${process.env.SHOTS}/typed.png` });
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#wall-length')).toBeHidden();
+  }
+  expect(await wallLengths(page)).toEqual([12.583, 9.1, 12.583, 9.1]);
+  expect((await state(page)).corners).toHaveLength(4);
+  await expect(page.locator('.room-area-label')).toHaveText('115 sq ft');
+  await undo(page);
+  expect(await wallLengths(page)).toEqual([12.583, 9.1, 12.583]);
+  await expect(page.locator('#selection-info')).toHaveText('');
+  expect(seen.errors).toEqual([]);
+});
+
+test('a typed length runs toward the mouse, and a click places it as well as Enter', async ({ page }) => {
+  await openEditor(page);
+  await tool(page, 'wall');
+  await click(page, 4, 4);
+  await page.mouse.move(...await at(page, 9, 4.05));
+  await page.keyboard.type('7.3');
+  await expect(page.locator('#preview-dimension')).toHaveCount(0);
+  // The field moves with the wall's end, and the mouse still turns it.
+  const before = await page.locator('#wall-length').boundingBox();
+  await page.mouse.move(...await at(page, 4.05, 9));
+  const after = await page.locator('#wall-length').boundingBox();
+  expect(after.y).toBeGreaterThan(before.y + 100);
+  await page.mouse.move(...await at(page, 9, 4.05));
+  await page.mouse.click(...await at(page, 9, 4.05));
+  expect(await wallLengths(page)).toEqual([7.3]);
+  const { corners } = await state(page);
+  expect(corners.map((c) => [c.x / 50, c.y / 50])).toEqual([[4, 4], [11.3, 4]]);
+  // An arrow key holds against a nudge of the mouse, not against a real move.
+  const [x, y] = await at(page, 9, 4.05);
+  await page.keyboard.type('5');
+  await page.keyboard.press('ArrowDown');
+  await page.mouse.move(x + 3, y + 2);
+  await page.keyboard.press('Enter');
+  expect((await state(page)).corners.at(-1)).toMatchObject({ x: 11.3 * 50, y: 9 * 50 });
+  // Without a length typed, clicking works as it always did.
+  await click(page, 4, 9);
+  expect(await wallLengths(page)).toEqual([7.3, 5, 7.3]);
+});
+
+test('a length that makes no sense places nothing, Escape goes back to the mouse, and typing elsewhere is left alone', async ({ page }) => {
+  await openEditor(page);
+  await tool(page, 'wall');
+  await page.keyboard.type('5');
+  await expect(page.locator('#wall-length')).toBeHidden(); // no wall begun
+  await click(page, 4, 4);
+  await page.keyboard.type('5');
+  await expect(page.locator('#wall-length-hint')).toContainText('which way');
+  await page.keyboard.press('Enter');
+  expect(await wallLengths(page)).toEqual([]);
+  await page.mouse.move(...await at(page, 9, 4));
+  await page.keyboard.type(' bananas');
+  for (const go of [() => page.keyboard.press('Enter'), async () => page.mouse.click(...await at(page, 9, 4))]) {
+    await go();
+    await expect(lengthInput(page)).toHaveAttribute('aria-invalid', 'true');
+    await expect(lengthInput(page)).toBeFocused();
+    expect(await wallLengths(page)).toEqual([]);
+  }
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#wall-length')).toBeHidden();
+  await click(page, 9, 4);
+  expect(await wallLengths(page), 'still drawing from the first click').toEqual([5]);
+  // Another tool drops what was being typed; the wall tool's own letters still work after.
+  await page.keyboard.type('6');
+  await tool(page, 'select');
+  await expect(page.locator('#wall-length')).toBeHidden();
+  await page.locator('#layout-name-display').fill('Flat 12');
+  await expect(page.locator('#layout-name-display')).toHaveText('Flat 12');
+  expect(await wallLengths(page)).toEqual([5]);
+});
+
+test('lengths are typed in meters when the plan is in meters, and the field stays on screen', async ({ page }) => {
+  await openEditor(page);
+  await page.locator('.unit-control select').selectOption('m');
+  await tool(page, 'wall');
+  await click(page, 4, 4);
+  await page.keyboard.type('3,8');
+  await page.keyboard.press('ArrowRight');
+  await expect(lengthInput(page)).toHaveAttribute('aria-label', 'Wall length in meters');
+  await page.keyboard.press('Enter');
+  expect((await wallLengths(page))[0]).toBeCloseTo(3.8 / 0.3048, 2);
+  await page.keyboard.type('90');
+  await page.keyboard.press('ArrowRight');
+  const plan = await page.locator('#layout-canvas-wrapper').boundingBox(), field = await page.locator('#wall-length').boundingBox();
+  expect(field.x + field.width).toBeLessThanOrEqual(plan.x + plan.width);
+});
