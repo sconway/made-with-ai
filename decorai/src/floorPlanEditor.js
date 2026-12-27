@@ -7,7 +7,7 @@ import {
     furnitureFootprint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, clearSpot, scaleImageTo, splitWall, standardOpeningFeet, toFeet, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
-import { clearPlanDraft, loadPlanDraft, savePlanDraft } from './planDraft.js';
+import { planDrafts } from './drafts.js';
 
 // ==========================================
 // FLOOR PLAN EDITOR
@@ -7707,7 +7707,7 @@ const FloorPlanEditor = (() => {
         hasUnsavedChanges = false;
     }
 
-    // ── Unsaved work, kept on this device (planDraft.js) ──
+    // ── Unsaved work, kept on this device (drafts.js) ──
     const DRAFT_DELAY_MS = 250;
     const EMPTY_PLAN = { corners: [], walls: [] };
     let draftTimer = null;
@@ -7726,18 +7726,18 @@ const FloorPlanEditor = (() => {
         clearTimeout(draftTimer);
         draftTimer = null;
         const name = document.getElementById('layout-name-display')?.textContent.trim() || '';
-        savePlanDraft(draftOwner(), { state: saveState(), name, saved: { ...plan } });
+        planDrafts.save(draftOwner(), { state: saveState(), name, saved: { ...plan } });
     }
 
     function dropDraft() {
         clearTimeout(draftTimer);
         draftTimer = null;
-        clearPlanDraft(draftOwner());
+        planDrafts.clear(draftOwner());
     }
 
     async function restoreDraft(openedName) {
         const opened = saveState(), openedPlan = { ...plan }, owner = shownTo;
-        const draft = await loadPlanDraft(owner);
+        const draft = await planDrafts.load(owner);
         if (!draft || hasUnsavedChanges || shownTo !== owner) return; // none, already drawing, or signed out since
         openPlan(draft.state, draft.saved);
         hasUnsavedChanges = true;
@@ -9994,7 +9994,7 @@ const FloorPlanEditor = (() => {
         window.__decoraitOnLayoutEditorShown?.({ name: '' });
         if (!layoutEditorScreen.classList.contains('hidden')) hide();
         if (!unsaved) return;
-        savePlanDraft(owner, unsaved);
+        planDrafts.save(owner, unsaved);
         showToast('Your unsaved floor plan is kept on this device. Sign in again to carry on.', 'info');
     }
 

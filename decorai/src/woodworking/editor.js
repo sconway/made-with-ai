@@ -17,6 +17,7 @@
 
 import * as THREE from 'three';
 import { showToast } from '../toast.js';
+import { buildDrafts } from '../drafts.js';
 import { placeholderMarkup } from '../placeholders.js';
 import { cutListEmpty, emptyStateElement } from '../emptyStates.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
@@ -138,7 +139,11 @@ const WoodworkingEditor = (() => {
     let hasLoadedFromServer = false;
     let shownTo = null;               // the account it was opened for, until that one signs out
     let turn = 0;                     // goes up when it does, so what was still on its way is dropped
-    const setAside = new Map();       // account id -> what it hadn't saved when it was signed out
+    let opened = 0;                   // goes up with every project opened or started
+    let edits = 0;                    // goes up with every change
+    let draftTimer = null;
+    let draftChecked = null;          // set when the editor first opens; resolves once any draft is back
+    const DRAFT_DELAY_MS = 250;
     let supabaseClient = null; // resolved lazily from window.supabase (set by main app)
     let currentProjectId = null;          // server id of the loaded project, or null for an unsaved one
     let currentProjectName = 'Untitled project';
@@ -213,6 +218,8 @@ const WoodworkingEditor = (() => {
         if (!beforeUnloadListener) {
             beforeUnloadListener = handleBeforeUnload;
             window.addEventListener('beforeunload', beforeUnloadListener);
+            // A tab put away may never come back: don't wait for the timer
+            document.addEventListener('visibilitychange', () => { if (document.hidden) saveDraft(); });
         }
         screenEl.querySelectorAll('[data-gizmo-mode]').forEach(btn => {
             btn.addEventListener('click', () => {
@@ -245,7 +252,10 @@ const WoodworkingEditor = (() => {
         // First time the editor opens for a logged-in user, try loading their saved project.
         if (!hasLoadedFromServer) {
             hasLoadedFromServer = true;
-            if (!bringBack()) loadFromServer().catch(err => console.warn('[Woodworking] load failed:', err));
+            const mine = turn;
+            draftChecked = bringBack();
+            draftChecked.then((found) => found || turn !== mine ? null : loadFromServer())
+                .catch(err => console.warn('[Woodworking] load failed:', err));
         }
     }
 
@@ -276,12 +286,11 @@ const WoodworkingEditor = (() => {
     /**
      * The account that had the editor has signed out, here or in another tab, or
      * another has signed in: leave nothing of theirs for the next person. What
-     * they hadn't saved is set aside, on this page only, until they're back.
+     * they hadn't saved is kept as their draft, back when they sign in again.
      */
     function endSession() {
         if (!shownTo) return;
-        const unsaved = hasUnsavedChanges;
-        if (unsaved) setAside.set(shownTo, { state: getState(), id: currentProjectId, name: currentProjectName });
+        const owner = shownTo, unsaved = hasUnsavedChanges && currentDraft();
         shownTo = null;
         turn++;
         hasLoadedFromServer = false;
@@ -295,20 +304,40 @@ const WoodworkingEditor = (() => {
         for (const id of ['ww-cutopt-summary', 'ww-cutopt-results']) document.getElementById(id)?.replaceChildren();
         setSaveStatus('');
         if (!screenEl.classList.contains('hidden')) close();
-        if (unsaved) notify('Your unsaved project is kept until you close or refresh this page. Sign in again to carry on.', 'info');
+        if (!unsaved) return;
+        buildDrafts.save(owner, unsaved);
+        notify('Your unsaved project is kept on this device. Sign in again to carry on.', 'info');
     }
 
-    /** What this account hadn't saved when it was signed out. False if there's nothing. */
-    function bringBack() {
-        const kept = setAside.get(shownTo);
-        if (!kept) return false;
-        setAside.delete(shownTo);
-        loadState(kept.state);
-        currentProjectId = kept.id;
-        currentProjectName = kept.name;
+    // ── Unsaved work, kept on this device (drafts.js) ──
+    const currentDraft = () => ({ state: getState(), name: currentProjectName, saved: { id: currentProjectId } });
+
+    function saveDraft() {
+        if (!draftTimer) return;
+        clearTimeout(draftTimer);
+        draftTimer = null;
+        buildDrafts.save(shownTo, currentDraft());
+    }
+
+    /** Put this account's draft back, if it has one. False if there's nothing. */
+    async function bringBack() {
+        const mine = turn, before = opened;
+        const draft = await buildDrafts.load(shownTo);
+        if (!draft || turn !== mine || opened !== before || hasUnsavedChanges) return false; // none, signed out, or already building
+        loadState(draft.state);
+        currentProjectId = draft.saved?.id || null;
+        currentProjectName = draft.name || 'Untitled project';
         hasUnsavedChanges = true;
         updateProjectTitleUI();
-        notify('Your unsaved changes are back.', 'info');
+        const restored = opened;
+        showToast('Your unsaved changes are back.', 'info', {
+            actionLabel: 'Discard',
+            onAction: () => {
+                if (opened !== restored) return; // another one is open by now
+                startAfresh();
+                loadFromServer().catch(err => console.warn('[Woodworking] load failed:', err));
+            },
+        });
         return true;
     }
 
@@ -365,7 +394,8 @@ const WoodworkingEditor = (() => {
         let gizmoSnapshotPushed = false;
         transformControls.addEventListener('dragging-changed', (e) => {
             orbitControls.enabled = !e.value;
-            if (e.value) gizmoSnapshotPushed = false; // arm: push on first objectChange below
+            if (!e.value && gizmoSnapshotPushed) markDirty(); // it moved: where it ended up
+            gizmoSnapshotPushed = false; // arm: push on first objectChange below
             // Reset the pivot baseline whenever a drag starts/ends so multi-select deltas are
             // computed against the correct origin.
             if (gizmoPivot && transformControls.object === gizmoPivot) {
@@ -667,6 +697,7 @@ const WoodworkingEditor = (() => {
     function handlePointerUp(event) {
         if (!pointerDragState) return;
         renderer.domElement.releasePointerCapture?.(event.pointerId);
+        if (pointerDragState.snapshotPushed) markDirty(); // it moved: where it ended up
         pointerDragState = null;
         groupDragOffsets = null;
         isDraggingBoard = false;
@@ -1162,19 +1193,19 @@ const WoodworkingEditor = (() => {
             notify('Sign in to save your project.', 'info', { actionLabel: 'Sign in', onAction: () => window.__decoraitShowAuth?.('login') });
             return;
         }
-        const mine = turn, owner = shownTo;
+        // What's being saved: another project may be open, or another account in, by the time it is
+        const mine = turn, owner = shownTo, project = opened, upTo = edits, sent = currentDraft();
         setSaveStatus('Saving…');
         try {
-            // Create on first save, update thereafter — mirrors the layout editor.
-            const url = currentProjectId
-                ? `/api/woodworking-projects/${currentProjectId}`
-                : '/api/woodworking-projects';
-            const method = currentProjectId ? 'PUT' : 'POST';
-            const resp = await fetch(url, {
+            const send = (url, method) => fetch(url, {
                 method,
                 headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-                body: JSON.stringify({ name: currentProjectName, state: getState() })
+                body: JSON.stringify({ name: sent.name, state: sent.state })
             });
+            // Create on first save, update thereafter — mirrors the layout editor.
+            let resp = sent.saved.id ? await send(`/api/woodworking-projects/${sent.saved.id}`, 'PUT') : await send('/api/woodworking-projects', 'POST');
+            // Deleted since it was opened (on another device, say): save it as a new one
+            if (sent.saved.id && resp.status === 404) resp = await send('/api/woodworking-projects', 'POST');
             if (!resp.ok) {
                 const err = await resp.json().catch(() => ({}));
                 console.error('[Woodworking] save failed:', resp.status, err);
@@ -1182,14 +1213,14 @@ const WoodworkingEditor = (() => {
                 return;
             }
             const data = await resp.json().catch(() => ({}));
-            if (turn !== mine) { // signed out meanwhile: saving again must update this one
-                const kept = setAside.get(owner);
-                if (kept && data.id) kept.id = data.id;
-                return;
+            if (turn !== mine) { await savedLate(owner, sent, data.id); return; }
+            if (opened === project) {
+                if (data.id) currentProjectId = data.id;
+                if (edits === upTo) {
+                    if (data.name) currentProjectName = data.name;
+                    markClean();
+                } else markDirty(); // changed while it was being saved
             }
-            if (data.id) currentProjectId = data.id;
-            if (data.name) currentProjectName = data.name;
-            markClean();
             notify('Project saved.');
         } catch (err) {
             console.error('[Woodworking] save error:', err);
@@ -1198,8 +1229,17 @@ const WoodworkingEditor = (() => {
     }
 
     // On first open, resume the user's most-recently-updated project.
+    /** A save that finished after its account signed out: their draft is that project, and may be all of it. */
+    async function savedLate(owner, sent, id) {
+        const draft = await buildDrafts.load(owner);
+        if (!draft || draft.saved.id !== sent.saved.id) return;
+        const same = draft.name === sent.name && JSON.stringify(draft.state.boards) === JSON.stringify(sent.state.boards);
+        if (same) buildDrafts.clear(owner);
+        else if (id) buildDrafts.save(owner, { ...draft, saved: { id } });
+    }
+
     async function loadFromServer() {
-        const mine = turn;
+        const mine = turn, before = opened;
         const token = await getAccessToken();
         if (!token) return; // not logged in — nothing to load
         const resp = await fetch('/api/woodworking-project', {
@@ -1207,7 +1247,8 @@ const WoodworkingEditor = (() => {
         });
         if (!resp.ok) return;
         const data = await resp.json();
-        if (data && data.state && turn === mine) {
+        // Not over something started while it was on its way
+        if (data && data.state && turn === mine && opened === before && !hasUnsavedChanges) {
             loadState(data.state);
             currentProjectId = data.id || null;
             currentProjectName = data.name || 'Untitled project';
@@ -1219,12 +1260,18 @@ const WoodworkingEditor = (() => {
     // Dirty tracking ---------------------------------------------------------
 
     function markDirty() {
+        edits++;
+        clearTimeout(draftTimer);
+        draftTimer = setTimeout(saveDraft, DRAFT_DELAY_MS);
         if (!hasUnsavedChanges) {
             hasUnsavedChanges = true;
             updateProjectTitleUI();
         }
     }
     function markClean() {
+        clearTimeout(draftTimer);
+        draftTimer = null;
+        buildDrafts.clear(shownTo);
         hasUnsavedChanges = false;
         updateProjectTitleUI();
     }
@@ -1238,6 +1285,7 @@ const WoodworkingEditor = (() => {
     }
     // Native browser confirm on tab close / refresh while the editor is open + dirty.
     function handleBeforeUnload(e) {
+        saveDraft();
         if (screenEl && !screenEl.classList.contains('hidden') && hasUnsavedChanges) {
             e.preventDefault();
             e.returnValue = '';
@@ -1330,6 +1378,7 @@ const WoodworkingEditor = (() => {
     }
 
     async function confirmDiscardIfDirty() {
+        await draftChecked;
         if (!hasUnsavedChanges) return true;
         if (typeof window.showConfirmDialog !== 'function') return true;
         return window.showConfirmDialog(
@@ -1351,7 +1400,7 @@ const WoodworkingEditor = (() => {
             const data = await resp.json();
             if (turn !== mine) return; // signed out meanwhile
             if (data && data.state) loadState(data.state);
-            else applySnapshot({ boards: [], selectedIds: [] });
+            else startAfresh();
             currentProjectId = data.id || id;
             currentProjectName = data.name || 'Untitled project';
             updateProjectTitleUI();
@@ -1375,6 +1424,7 @@ const WoodworkingEditor = (() => {
         applySnapshot({ boards: [], selectedIds: [] });
         historyPast = [];
         historyFuture = [];
+        opened++;
         currentProjectId = null;
         currentProjectName = 'Untitled project';
         markClean();
@@ -1427,6 +1477,7 @@ const WoodworkingEditor = (() => {
     function loadState(state) {
         if (!state || !Array.isArray(state.boards)) return;
         applySnapshot(state);
+        opened++;
         // Loading from disk discards any in-memory undo history.
         historyPast = [];
         historyFuture = [];

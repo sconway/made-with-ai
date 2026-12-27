@@ -694,12 +694,12 @@ const woodBody = woodSource.replace(/^import .*$/gm, '').match(/^([\s\S]*?)const
 if (!woodBody) throw new Error('Could not read the editor out of woodworking/editor.js');
 const woodInputs = {};
 const woodFiles = [];
-const bench = new Function('THREE', 'showToast', 'placeholderMarkup', 'cutListEmpty', 'emptyStateElement', 'document', 'window', 'files', `${woodBody[1]}
+const bench = new Function('THREE', 'showToast', 'buildDrafts', 'placeholderMarkup', 'cutListEmpty', 'emptyStateElement', 'document', 'window', 'files', `${woodBody[1]}
   ${woodBody[2]}
   scene = { add() {}, remove() {} };
   transformControls = { attach() {}, detach() {}, getHelper: () => ({}) };
   downloadFile = (content) => files.push(content);
-  return (code, arg) => eval(code);`)(THREE, () => {}, nowhere, nowhere, nowhere, nowhere, nowhere, woodFiles);
+  return (code, arg) => eval(code);`)(THREE, () => {}, nowhere, nowhere, nowhere, nowhere, nowhere, nowhere, woodFiles);
 /** The editor's page: number fields that hold what's put in them. */
 bench('screenEl = arg', { querySelectorAll: () => [], querySelector: (q) => { const k = q.match(/data-(?:board|array)-input="(\w+)"/)?.[1]; return k ? (woodInputs[k] ??= { value: '' }) : null; } });
 const woodBoard = (id, length, width, thickness, x, y, z, more = {}) => ({ id, length, width, thickness, color: '#c69c6d', orientation: 'flat', x, y, z, rotationX: 0, rotationY: 0, rotationZ: 0, ...more });

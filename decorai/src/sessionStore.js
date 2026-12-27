@@ -37,7 +37,7 @@ function openDb() {
     });
 }
 
-/** Run one request against the app's on-device store (also used by planDraft.js). */
+/** Run one request against the app's on-device store (also used by drafts.js). */
 export async function withStore(mode, fn) {
     const db = await openDb();
     try {

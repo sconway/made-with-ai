@@ -535,14 +535,14 @@ test('signing out leaves nothing of a woodworking project for the next account',
   expect(seen.errors).toEqual([]);
 });
 
-test('unsaved woodworking is set aside through a sign-out, for the same account only', async ({ page }) => {
+test('unsaved woodworking is kept through a sign-out and a refresh, for the same account only', async ({ page }) => {
   const { seen, open, signOut, signedOutElsewhere, signIn, screen, boards, name, act } = await openWoodworking(page, { first: [{ id: 'p1', name: 'Bookcase', state: shelf(3) }], other: [] });
   await open();
   await screen.locator('[data-ww-project-name]').fill('Tall bookcase');
   await signedOutElsewhere();
   await expect(screen).toBeHidden(); // without asking
   await expect(page).toHaveURL('/');
-  await expect(page.locator('.toast')).toContainText('Your unsaved project is kept until you close or refresh this page');
+  await expect(page.locator('.toast')).toContainText('Your unsaved project is kept on this device');
   await signIn('other@example.com');
   await open();
   expect(await boards()).toBe(0);
@@ -551,6 +551,7 @@ test('unsaved woodworking is set aside through a sign-out, for the same account 
   await act('back').click();
   await signOut();
   await signIn(USER.email);
+  await page.reload();
   await open();
   await expect(name).toHaveText('Tall bookcase');
   expect(await boards()).toBe(3);
@@ -587,6 +588,89 @@ test('a woodworking project still loading or saving when its owner signs out sta
   await act('save').click();
   await expect.poll(() => seen.saves.length).toBe(2);
   expect(seen.saves[1].method, 'a new project, not the last account\'s').toBe('POST');
+  expect(seen.errors).toEqual([]);
+});
+
+test('unsaved woodworking survives a refresh, can be discarded, and is gone once saved', async ({ page }) => {
+  const { seen, screen, open, boards, name, act } = await openWoodworking(page, { first: [{ id: 'p1', name: 'Bookcase', state: shelf(2) }], other: [] });
+  page.on('dialog', (d) => d.accept()); // "Leave site?"
+  const x = () => page.evaluate(async () => (await import('/src/woodworking/editor.js')).default.getState().boards[0]?.x);
+  const reopen = async () => { await page.reload(); await expect(screen).toBeVisible(); await expect.poll(boards).toBeGreaterThan(0); await page.waitForTimeout(400); };
+  const back = page.locator('.toast').filter({ hasText: 'Your unsaved changes are back.' });
+  await open();
+  await reopen();
+  await expect(back).toHaveCount(0); // nothing was changed
+
+  // Straight away, before the draft's timer.
+  await screen.locator('[data-board-input="posX"]').fill('30');
+  await reopen();
+  await expect(back).toBeVisible();
+  expect(await x()).toBe(30);
+  await expect(name).toHaveText('Bookcase');
+  await back.getByRole('button', { name: 'Discard' }).click();
+  await expect.poll(x).toBe(0);
+  await reopen();
+  await expect(back).toHaveCount(0);
+  expect(await x()).toBe(0);
+
+  await name.fill('Low shelf');
+  await page.waitForTimeout(400);
+  await reopen();
+  await expect(name).toHaveText('Low shelf');
+  await act('save').click();
+  await expect(page.locator('.toast').last()).toContainText('Project saved.');
+  expect(seen.saves.at(-1)).toMatchObject({ method: 'PUT', name: 'Low shelf' });
+  await reopen();
+  await expect(back).toHaveCount(0);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a dragged board is kept where it was let go, however long it was held', async ({ page }) => {
+  const { screen, open } = await openWoodworking(page, { first: [{ id: 'p1', name: 'Plank', state: { boards: [{ id: 1, length: 60, width: 40, thickness: 4, x: 0, y: 2, z: 0 }], selectedIds: [] } }], other: [] });
+  page.on('dialog', (d) => d.accept());
+  const where = () => page.evaluate(async () => { const [b] = (await import('/src/woodworking/editor.js')).default.getState().boards; return [b.x, b.z]; });
+  await open();
+  const box = await screen.locator('.ww-canvas').boundingBox();
+  const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
+  await page.mouse.move(cx, cy);
+  await page.mouse.down();
+  await page.mouse.move(cx + 40, cy, { steps: 4 });
+  await page.waitForTimeout(500); // the draft is written with the board half way
+  await page.mouse.move(cx + 120, cy + 20, { steps: 4 });
+  await page.mouse.up();
+  const end = await where();
+  expect(Math.hypot(...end)).toBeGreaterThan(5);
+  await page.waitForTimeout(500);
+  await page.reload();
+  await expect(page.locator('.toast')).toContainText('Your unsaved changes are back.');
+  expect(await where()).toEqual(end);
+});
+
+test('boards changed or added while the account is being asked are never taken for saved, or replaced', async ({ page }) => {
+  const projects = { first: [{ id: 'p1', name: 'Bookcase', state: shelf(3) }], other: [] };
+  let release;
+  projects.loading = new Promise((resolve) => { release = resolve; });
+  const { seen, screen, open, boards, name, act } = await openWoodworking(page, projects);
+  const add = () => screen.locator('.ww-cutlist-body').getByRole('button', { name: 'Add a board' }).click();
+  await open();
+  await add();
+  release();
+  await page.waitForTimeout(300);
+  expect(await boards()).toBe(1); // not the bookcase
+  await expect(name).toHaveText('Untitled project');
+
+  projects.saving = new Promise((resolve) => { release = resolve; });
+  await act('save').click();
+  await expect.poll(() => seen.saves.length).toBe(1);
+  await name.fill('Stool');
+  release();
+  await expect(page.locator('.toast').last()).toContainText('Project saved.');
+  await expect(name).toHaveText('Stool');
+  await expect(name).toHaveClass(/--dirty/);
+  await act('save').click();
+  await expect.poll(() => seen.saves.length).toBe(2);
+  expect(seen.saves[1]).toMatchObject({ method: 'PUT', name: 'Stool' });
+  await expect(name).not.toHaveClass(/--dirty/);
   expect(seen.errors).toEqual([]);
 });
 
