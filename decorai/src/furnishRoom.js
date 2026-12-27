@@ -66,6 +66,46 @@ export function guessKind(name, squareFeet) {
 }
 
 /**
+ * What each room of a floor is for, with nobody asked: from its name, or else from its
+ * size, its doors and windows, and what the floor hasn't got yet. Rooms that aren't
+ * furnished, like halls and closets, and rooms with a name that says none of these, are left out.
+ * @param {object} in3D the floor, from planIn3D
+ * @param {boolean} [upstairs] then nobody is thought to cook or have a living room here
+ * @returns {Map<string, string>} the kinds, by the rooms' keys
+ */
+export function kindsOf({ rooms, walls }, upstairs = false) {
+    const kinds = new Map(), unnamed = [], openings = walls.flatMap((w) => (w.openings || []).map((o) => ({ type: o.type, near: w.thickness / 2 + 0.2, x: w.a.x + (w.b.x - w.a.x) * o.position, y: w.a.y + (w.b.y - w.a.y) * o.position })));
+    const besides = (points, o) => points.some((a, i) => {
+        const b = points[(i + 1) % points.length], dx = b.x - a.x, dy = b.y - a.y, t = Math.max(0, Math.min(1, ((o.x - a.x) * dx + (o.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
+        return Math.hypot(a.x + dx * t - o.x, a.y + dy * t - o.y) < o.near;
+    });
+    const anyWindows = openings.some((o) => o.type === 'window');
+    for (const { key, name, points } of rooms) {
+        const size = Math.abs(signedArea(points));
+        if (name?.trim()) {
+            const kind = /closet|pantry/i.test(name) && !/laundry|kitchen/i.test(name) ? null : ROOM_KINDS.find((k) => k.words.test(name));
+            if (kind) kinds.set(key, kind.id);
+            continue;
+        }
+        const [wide, high] = ['x', 'y'].map((v) => Math.max(...points.map((p) => p[v])) - Math.min(...points.map((p) => p[v]))), narrow = Math.min(wide, high), long = Math.max(wide, high);
+        const own = openings.filter((o) => besides(points, o)), doors = own.filter((o) => o.type === 'door').length;
+        const hall = (narrow < 7.5 && long > narrow * 2.2) || (narrow < 8 && doors > 3);
+        if (size >= 25 && !hall) unnamed.push({ key, size, dark: anyWindows && !own.some((o) => o.type === 'window') });
+    }
+    const missing = (kind) => ![...kinds.values()].includes(kind);
+    unnamed.sort((a, b) => b.size - a.size);
+    // Small ones are bathrooms if they've a window. Without one they're likely closets, but for the biggest if there's no bathroom yet
+    const small = unnamed.filter((r) => r.size < 60), others = unnamed.filter((r) => r.size >= 60 && !r.dark);
+    for (const { key } of small.filter((r) => !r.dark)) kinds.set(key, 'bathroom');
+    if (small.length && missing('bathroom')) kinds.set(small[0].key, 'bathroom');
+    // The biggest to live in, the smallest to cook in, and the rest to sleep in
+    if (!upstairs && others.length && missing('living')) kinds.set(others.shift().key, 'living');
+    if (!upstairs && others.length > (missing('bedroom') ? 1 : 0) && missing('kitchen')) kinds.set(others.pop().key, 'kitchen');
+    for (const { key } of others) kinds.set(key, 'bedroom');
+    return kinds;
+}
+
+/**
  * @param {string} kind one of ROOM_KINDS
  * @param {object} room one of `floor.in3D.rooms`
  * @param {object} floor as findPlace has it, without what a last go put there

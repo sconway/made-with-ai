@@ -14,7 +14,7 @@ import { mirroredPiece, turnPlan } from './planTurn.js';
 import { boxOf, gapsFor, lineUp, linesFor } from './lineUp.js';
 import { FURNITURE_SETS, layOut, setPicture, setWords } from './furnitureSets.js';
 import { findPlace } from './placeFurniture.js';
-import { ROOM_KINDS, furnishRoom, guessKind } from './furnishRoom.js';
+import { ROOM_KINDS, furnishRoom, guessKind, kindsOf } from './furnishRoom.js';
 import { findTilt, offLevel } from './straighten.js';
 import { canFlatten, flattenPixels, roomAround, trueRatio } from './flatten.js';
 import { findCorners } from './findCorners.js';
@@ -403,6 +403,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('plan-check-btn')?.addEventListener('click', toggleCheck);
         document.getElementById('plan-flip-btn')?.addEventListener('click', () => turnWholePlan('flip'));
         document.getElementById('plan-turn-btn')?.addEventListener('click', () => turnWholePlan('turn'));
+        document.getElementById('furnish-all-btn')?.addEventListener('click', furnishEveryRoom);
         document.getElementById('empty-starters-btn')?.addEventListener('click', showStarters);
         document.getElementById('materials-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); showMaterials(); });
         document.getElementById('export-paper')?.addEventListener('change', (e) => { e.target.dataset.chosen = '1'; });
@@ -6305,6 +6306,40 @@ const FloorPlanEditor = (() => {
         document.getElementById('furnish-btn').textContent = last ? 'Try another layout' : 'Furnish this room';
     }
 
+    /** Add what furnishRoom came up with, and remember it, to be done another way. The undo step is up to the caller. */
+    function putInRoom(key, kind, { pieces: made, go }, before) {
+        const at = newId('furniture'), pieces = made.map((p, i) => ({ id: `${at}-${i}`, ...p }));
+        furniture.push(...pieces);
+        pieces.forEach(renderFurniture);
+        furnished.set(key, { kind, go, pieces, was: JSON.stringify(pieces), before });
+        return pieces;
+    }
+
+    /** Fill every empty room on this floor, each for what it seems to be for, as one step to undo. */
+    function furnishEveryRoom() {
+        if (window.__decoraitHasSubscription !== true) {
+            if (typeof window.__decoraitShowSubscribeModal === 'function') window.__decoraitShowSubscribeModal();
+            return;
+        }
+        const floor = floorToFurnish(), { rooms } = floor.in3D;
+        const kinds = kindsOf(floor.in3D, floors.indexOf(currentFloor()) > floors.findIndex(f => f.id === mainFloorId));
+        if (!rooms.length) { showToast('Draw a room first. Then it can be furnished.', 'info'); return; }
+        const empty = rooms.filter(r => !furniture.some(f => f.typeId !== 'stairs' && pointInPolygon((f.x + f.width / 2) / scale, (f.y + f.height / 2) / scale, r.points)));
+        if (!empty.length) { showToast('Every room on this floor has furniture already. Click one to add more.', 'info'); return; }
+        const made = empty.filter(r => kinds.has(r.key)).map(r => ({ room: r, plan: furnishRoom(kinds.get(r.key), r, floor, furnitureLibrary) })).filter(m => m.plan);
+        const names = [...new Set(empty.filter(r => r.name && !made.some(m => m.room === r)).map(r => r.name))];
+        const left = names.length ? ` Left empty: ${names.join(', ')}.` : '';
+        if (!made.length) { showToast(`There was nothing to furnish.${left} Click a room to choose what it’s for.`, 'info'); return; }
+        deselectAll();
+        addToHistory();
+        // Doing one of them another way is a step of its own, or undoing it would empty them all
+        for (const { room, plan } of made) putInRoom(room.key, kinds.get(room.key), plan, null);
+        // On a phone the options are over the plan
+        const options = document.getElementById('layout-options-toggle');
+        if (options?.getAttribute('aria-expanded') === 'true') options.click();
+        showToast(`Furnished ${made.length} ${made.length === 1 ? 'room' : 'rooms'}.${left} Click a room to try another layout.`, 'success');
+    }
+
     /** Fill the chosen room with what its kind usually has, or do it another way. However many ways are tried, it's one step to undo. */
     function furnishChosenRoom(key = chosenRoom) {
         if (window.__decoraitHasSubscription !== true) {
@@ -6329,11 +6364,9 @@ const FloorPlanEditor = (() => {
         }
         // Another go takes the place of the last one, if nothing's been done since
         if (last && undoStack.at(-1) === last.before) { redoStack = []; markChanged(); } else addToHistory();
-        const at = Date.now(), pieces = made.pieces.map((p, i) => ({ id: `furniture-${at}-${i}`, ...p }));
-        furniture = [...others, ...pieces];
-        furnished.set(key, { kind, go: made.go, pieces, was: JSON.stringify(pieces), before: undoStack.at(-1) });
         last?.pieces.forEach(p => furnitureLayer.querySelector(`[data-furniture-id="${p.id}"]`)?.remove());
-        pieces.forEach(renderFurniture);
+        furniture = others;
+        const pieces = putInRoom(key, kind, made, undoStack.at(-1));
         bringIntoView(pieces);
         if (chosenRoom === key) showFurnish();
         say(`Added ${pieces.length} pieces. Move or delete any of them, or undo to clear them all.`);

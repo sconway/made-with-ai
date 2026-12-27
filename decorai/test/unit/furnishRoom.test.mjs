@@ -2,10 +2,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ROOM_KINDS, furnishRoom, guessKind } from '../../src/furnishRoom.js';
+import { ROOM_KINDS, furnishRoom, guessKind, kindsOf } from '../../src/furnishRoom.js';
 import { FURNITURE_SETS } from '../../src/furnitureSets.js';
 import { checkPlan } from '../../src/planCheck.js';
 import { readPlan } from '../../src/planDrawing.js';
+import { STARTERS, starterPlan } from '../../src/starterPlans.js';
 
 const source = readFileSync(new URL('../../src/floorPlanEditor.js', import.meta.url), 'utf8');
 const library = new Function(`return [${source.match(/const furnitureLibrary = \[([\s\S]*?)\n {4}\];/)[1]}]`)();
@@ -60,4 +61,42 @@ test('a room too small for any of it gets nothing', () => {
 test('what a room is for comes from its name, or else its size', () => {
   assert.deepEqual(['Master Bedroom', 'Guest bath', 'KITCHEN', 'Family room', 'Home office', 'Utility', 'Breakfast nook'].map((n) => guessKind(n, 100)), ['bedroom', 'bathroom', 'kitchen', 'living', 'office', 'laundry', 'dining']);
   assert.deepEqual([40, 120, 300].map((size) => guessKind('', size)), ['bathroom', 'bedroom', 'living']);
+});
+
+/** What each room of a ready-made plan is taken for, by the name it really has. */
+function guesses(id, { named, floor: at = 0 }) {
+  const state = starterPlan(STARTERS.find((s) => s.id === id), library), floors = readPlan(state).floors, { in3D } = floors[at];
+  const real = new Map(in3D.rooms.map((r) => [r.key, r.name]));
+  const kinds = kindsOf(named ? in3D : { ...in3D, rooms: in3D.rooms.map((r) => ({ ...r, name: '' })) }, at > 0);
+  return Object.fromEntries([...real].map(([key, name]) => [name, kinds.get(key) || null]));
+}
+
+test('rooms are furnished for what they’re called, and halls and closets are left', () => {
+  assert.deepEqual(guesses('one-bedroom', { named: true }), { 'Living room': 'living', Kitchen: 'kitchen', Entry: null, Bedroom: 'bedroom', Bathroom: 'bathroom', Closet: null });
+  assert.deepEqual(guesses('two-bedroom', { named: true }), { 'Living room': 'living', Kitchen: 'kitchen', Hall: null, Bathroom: 'bathroom', Bedroom: 'bedroom', Laundry: 'laundry', Closet: null, 'Bedroom 2': 'bedroom' });
+  const square = { points: [{ x: 0, y: 0 }, { x: 12, y: 0 }, { x: 12, y: 12 }, { x: 0, y: 12 }] };
+  const of = (name) => kindsOf({ rooms: [{ key: 'a', name, ...square }], walls: [] }).get('a');
+  assert.deepEqual(['Bedroom closet', 'Laundry closet', 'Hall bath', 'Gym', 'Pantry', ''].map(of), [undefined, 'laundry', 'bathroom', undefined, undefined, 'living']);
+});
+
+test('rooms with no names are told by their size, doors, windows and floor', () => {
+  assert.deepEqual(guesses('one-bedroom', { named: false }), guesses('one-bedroom', { named: true }));
+  const up = guesses('two-story', { named: false, floor: 1 });
+  assert.equal(up.Hall, null);
+  assert.ok(!Object.values(up).some((k) => k === 'kitchen' || k === 'living'));
+});
+
+test('every ready-made home, emptied and furnished again, has nothing wrong with it', () => {
+  for (const starter of STARTERS) {
+    const state = starterPlan(starter, library), empty = (p) => { p.furniture = p.furniture.filter((f) => f.typeId === 'stairs'); };
+    empty(state);
+    state.floors?.forEach((f) => f.plan && empty(f.plan));
+    const floor = readPlan(state).floors.find((f) => f.main), kinds = kindsOf(floor.in3D);
+    for (const room of floor.in3D.rooms.filter((r) => kinds.has(r.key))) {
+      const made = furnishRoom(kinds.get(room.key), room, floor, library);
+      assert.ok(made, `${starter.id}, ${room.name}`);
+      state.furniture.push(...made.pieces.map((p, i) => ({ id: `${room.key}-${i}`, ...p })));
+    }
+    assert.deepEqual(checkPlan(readPlan(state)).map((i) => i.title), [], starter.id);
+  }
 });

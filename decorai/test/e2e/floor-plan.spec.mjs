@@ -5367,3 +5367,66 @@ test('on a phone, furnishing puts the panel away and the next layout is a tap aw
   await expect.poll(async () => JSON.stringify(await layoutNow(page))).not.toBe(first);
   await context.close();
 });
+
+const furnishAllBtn = (page) => page.locator('#furnish-all-btn');
+/** PAIR, called a bedroom and a living room, with a hall off to the side. */
+const NAMED_PAIR = { ...PAIR,
+  corners: [...PAIR.corners, { id: 'h0', x: 500, y: 1400, wallIds: [] }, { id: 'h1', x: 900, y: 1400, wallIds: [] }, { id: 'h2', x: 900, y: 1700, wallIds: [] }, { id: 'h3', x: 500, y: 1700, wallIds: [] }],
+  walls: [...PAIR.walls, ...[0, 1, 2, 3].map((i) => ({ id: `hw${i}`, startId: `h${i}`, endId: `h${(i + 1) % 4}`, openings: [] }))],
+  labels: [['Bedroom', 850, 1000], ['Living room', 1600, 1000], ['Hall', 700, 1550]].map(([text, x, y], i) => ({ id: `l${i}`, text, x, y })) };
+const within = (list, left, right, top = 500, bottom = 1200) => list.filter((f) => { const x = f.x + f.width / 2, y = f.y + f.height / 2; return x > left && x < right && y > top && y < bottom; });
+
+test('every empty room is furnished in a click and one undo empties them, but trying another layout is its own step', async ({ page }) => {
+  await openEditor(page);
+  await load(page, NAMED_PAIR);
+  const before = await state(page);
+  await furnishAllBtn(page).click();
+  await expect(page.locator('.toast')).toContainText('Furnished 2 rooms. Left empty: Hall. Click a room');
+  const all = await state(page);
+  expect(within(all.furniture, 500, 1200).some((f) => /-bed$/.test(f.typeId))).toBe(true);
+  expect(within(all.furniture, 1200, 2000).some((f) => /^(sofa|loveseat|sectional)$/.test(f.typeId))).toBe(true);
+  expect(within(all.furniture, 500, 900, 1400, 1700)).toHaveLength(0);
+  expect(new Set(all.furniture.map((f) => f.id)).size).toBe(all.furniture.length);
+  await shot(page, 'furnish-all');
+  // Again: there's nothing left to do
+  await furnishAllBtn(page).click();
+  expect((await state(page)).furniture).toEqual(all.furniture);
+  // One room another way
+  const pieces = all.furniture, bare = [560, 700, 850, 1000, 1140].flatMap((x) => [560, 700, 900, 1040, 1140].map((y) => [x, y])).find(([a, b]) => Math.hypot(a - 850, b - 1000) > 120 && !pieces.some((f) => Math.hypot(a - f.x - f.width / 2, b - f.y - f.height / 2) < Math.max(f.width, f.height) / 2 + 40));
+  await page.mouse.click(...await at(page, bare[0] / 50, bare[1] / 50));
+  await expect(furnishBtn(page)).toHaveText('Try another layout');
+  await expect(furnishKind(page)).toHaveValue('bedroom');
+  await furnishBtn(page).click();
+  await expect.poll(async () => JSON.stringify(within((await state(page)).furniture, 500, 1200))).not.toBe(JSON.stringify(within(all.furniture, 500, 1200)));
+  expect(within((await state(page)).furniture, 1200, 2000)).toEqual(within(all.furniture, 1200, 2000));
+  await undo(page);
+  expect(await state(page)).toEqual(all);
+  await undo(page);
+  expect(await state(page)).toEqual(before);
+});
+
+test('rooms with furniture are left alone, and with no rooms it says to draw one', async ({ page }) => {
+  await openEditor(page);
+  await furnishAllBtn(page).click();
+  await expect(page.locator('.toast')).toContainText('Draw a room first');
+  const mine = { id: 'mine', typeId: 'floor-plant', name: 'Floor Plant', x: 700, y: 700, width: 75, height: 75, rotation: 0 };
+  await load(page, { ...NAMED_PAIR, furniture: [mine] });
+  await furnishAllBtn(page).click();
+  await expect(page.locator('.toast')).toContainText('Furnished 1 room.');
+  const now = (await state(page)).furniture;
+  expect(within(now, 500, 1200)).toEqual([mine]);
+  expect(within(now, 1200, 2000).length).toBeGreaterThan(3);
+});
+
+test('on a phone, every room is furnished from the options', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  await load(page, NAMED_PAIR);
+  await page.locator('#layout-options-toggle').tap();
+  await expect(furnishAllBtn(page)).toBeVisible();
+  await shot(page, 'furnish-all-options');
+  await furnishAllBtn(page).tap();
+  await expect(page.locator('.toast')).toContainText('Furnished 2 rooms.');
+  await expect(furnishAllBtn(page)).toBeHidden(); // out of the way, to see them
+  await shot(page, 'furnish-all-phone');
+  await context.close();
+});
