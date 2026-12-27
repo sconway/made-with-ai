@@ -202,6 +202,25 @@ test('a door swings from its open leaf to the other jamb, a quarter turn about t
   }
 });
 
+test('a double door has a leaf at each jamb, and their tips meet in the middle', () => {
+  for (const right of [false, true]) {
+    const { leaves, leafEnd, arc } = doorSwing(200, right, true);
+    assert.deepEqual(leaves, [-100, 100]);
+    assert.equal(leafEnd, -100);
+    const n = arc.split(' ').map(Number);
+    assert.deepEqual([n[1], n[2], n[9], n[10]], [-100, -100, 0, 0]); // the left one shuts
+    assert.deepEqual([n[17], n[18]], [100, -100]); // the right one opens
+  }
+  assert.deepEqual(doorSwing(150, true).leaves, [75]);
+});
+
+test('a free-standing double door drawn on a wall keeps its leaves, opening the side it was drawn to', () => {
+  const walls = [wall3d(0, 0, 20, 0)], door = (x0, x1, out) => ({ type: 'door', double: true, out, start: { x: x0, y: 0 }, end: { x: x1, y: 0 } });
+  const placed = (...d) => placeFreeOpenings(walls, [door(...d)], 0.375)[0].openings[0];
+  assert.deepEqual([placed(5, 10, false).double, placed(5, 10, false).out, placed(5, 10, true).out], [true, false, true]);
+  assert.deepEqual([placed(10, 5, false).out, placed(10, 5, true).out], [true, false]); // the wall runs the other way
+});
+
 const wall3d = (ax, ay, bx, by, openings = []) => ({ a: { x: ax, y: ay }, b: { x: bx, y: by }, thickness: 0.375, openings });
 const free = (type, ax, ay, bx, by) => ({ type, start: { x: ax, y: ay }, end: { x: bx, y: by } });
 

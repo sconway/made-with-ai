@@ -309,7 +309,7 @@ function drawLengths(ink, { walls, rooms }, { spot, k, perFoot, unit }) {
         if (roomOn(1, rooms)) { nx = -nx; ny = -ny; }
         // Clear of any door that opens outward
         const swings = (wall.openings || []).filter((o) => o.type === 'door').map((o) => {
-            const out = doorSwing(o.width, !!o.swingRight).leafEnd * (o.swingInvert ? -1 : 1);
+            const out = doorSwing(o.width, !!o.swingRight, !!o.double).leafEnd * (o.swingInvert ? -1 : 1);
             return out * (-(b.y - a.y) / long * nx + (b.x - a.x) / long * ny);
         });
         const off = Math.max(18, Math.max(0, ...swings) * k + 8);

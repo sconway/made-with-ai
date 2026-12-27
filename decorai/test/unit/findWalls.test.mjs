@@ -134,3 +134,13 @@ test('a wall whose end is covered by a mark still meets the next one', () => {
   const [middle, bottom] = [walls.find((w) => w.x1 === w.x2 && w.x1 > 400 && w.x1 < 600), walls.find((w) => w.y1 === w.y2 && w.y1 > 500)];
   assert.equal(middle.y2, bottom.y1);
 });
+
+test('two leaves that meet in the middle are one double door, opening the way they’re drawn', () => {
+  const pair = (y, side) => [...door([200, y], [260, y], [0, side]), ...door([320, y], [260, y], [0, side])];
+  const walls = findWalls(paint([...house(12), [200, 92, 320, 108, 245], ...pair(100, 1), [650, 592, 720, 608, 245], ...door([650, 600], [720, 600], [0, -1])]));
+  assert.deepEqual(said(walls), HOUSE);
+  const [two, one] = walls.flatMap((w) => w.openings).sort((p, q) => p.a - q.a);
+  assert.deepEqual([two.type, two.double, two.side, two.leaf], ['door', true, 1, null]);
+  assert.ok(Math.abs(two.a - 200) < 4 && Math.abs(two.b - 320) < 4);
+  assert.deepEqual([one.type, one.double, one.side], ['door', false, -1]);
+});

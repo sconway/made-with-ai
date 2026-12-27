@@ -6030,6 +6030,8 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   gap: 8px;
 }
 
+.property-row .door-swing-btn[hidden] { display: none; }
+.property-row .door-swing-btn[aria-pressed="true"] { border-color: var(--primary-color); color: var(--primary-color); }
 .property-row.door-swing-actions .door-swing-btn {
   width: 100%;
   justify-content: center;

@@ -85,7 +85,7 @@ export function scaleByDoors(leaves) {
 
 /** How wide a door, window or garage door is when it's placed with one click, in feet. */
 export function standardOpeningFeet(type, unit) {
-    const [feet, meters] = { door: [3, 0.9], window: [4, 1.2], garage: [9, 2.4] }[type];
+    const [feet, meters] = { door: [3, 0.9], double: [5, 1.5], window: [4, 1.2], garage: [9, 2.4] }[type];
     return unit === 'm' ? toFeet(meters, 'm') : feet;
 }
 
@@ -562,11 +562,17 @@ export function resizeWall(wall, length) {
 /**
  * An open door drawn on its wall, along the x axis and centered on 0: the leaf
  * standing open from the hinge, and the arc its tip sweeps to the other jamb.
+ * A double door has two, each half as wide, that meet in the middle. `leaves` is where each one is hinged.
  */
-export function doorSwing(width, hingeRight) {
+export function doorSwing(width, hingeRight, double = false) {
+    if (double) {
+        const half = width / 2;
+        return { hinge: -half, leaves: [-half, half], leafEnd: -half, arc: `M ${-half} ${-half} A ${half} ${half} 0 0 1 0 0 A ${half} ${half} 0 0 1 ${half} ${-half}` };
+    }
     const hinge = hingeRight ? width / 2 : -width / 2;
     return {
         hinge,
+        leaves: [hinge],
         leafEnd: -width,
         arc: `M ${hinge} ${-width} A ${width} ${width} 0 0 ${hingeRight ? 0 : 1} ${-hinge} 0`,
     };
@@ -579,12 +585,12 @@ const SLIVER = 0.1;
  * Add free-standing doors and windows to the walls of a 3D plan (in feet:
  * { a, b, thickness, openings }). One drawn on a wall becomes a hole in it;
  * whatever isn't on a wall gets a piece of wall just its own size.
- * @param {Array<{ type: string, start: {x,y}, end: {x,y} }>} free
+ * @param {Array<{ type: string, start: {x,y}, end: {x,y}, double?: boolean, out?: boolean }>} free
  */
 export function placeFreeOpenings(walls, free, thickness) {
     const out = walls.map((w) => ({ ...w, openings: [...w.openings] }));
     const pieces = [];
-    for (const { type, start, end } of free) {
+    for (const { type, start, end, double, out: opensOut = false } of free) {
         const length = Math.hypot(end.x - start.x, end.y - start.y);
         if (!(length > SLIVER)) continue;
         const d = { x: (end.x - start.x) / length, y: (end.y - start.y) / length };
@@ -598,14 +604,16 @@ export function placeFreeOpenings(walls, free, thickness) {
             const along = [start, end].map((p) => (p.x - w.a.x) * u.x + (p.y - w.a.y) * u.y);
             const from = Math.max(0, Math.min(...along)), to = Math.min(l, Math.max(...along));
             if (to - from < SLIVER) continue;
-            w.openings.push({ type, position: (from + to) / 2 / l, width: to - from });
+            // Drawn the other way along the wall, it opens to the wall's other side
+            const leaves = double ? { double, out: opensOut !== (along[0] > along[1]) } : {};
+            w.openings.push({ type, position: (from + to) / 2 / l, width: to - from, ...leaves });
             covered.push([from, to].map((t) => (w.a.x + u.x * t - start.x) * d.x + (w.a.y + u.y * t - start.y) * d.y).sort((p, q) => p - q));
         }
         let at = 0;
         for (const [from, to] of [...covered.sort((p, q) => p[0] - q[0]), [length, length]]) {
             if (from - at > SLIVER) {
                 const point = (t) => ({ x: start.x + d.x * t, y: start.y + d.y * t });
-                pieces.push({ a: point(at), b: point(from), thickness, openings: [{ type, position: 0.5, width: from - at }] });
+                pieces.push({ a: point(at), b: point(from), thickness, openings: [{ type, position: 0.5, width: from - at, ...(double ? { double, out: opensOut } : {}) }] });
             }
             at = Math.max(at, to);
         }

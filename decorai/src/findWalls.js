@@ -366,7 +366,7 @@ function connected(level, upright, slack) {
  * The walls in a picture of a floor plan, along their middles, in the picture's pixels.
  * `thickness` is null for walls drawn as single lines.
  * @param {{ data: Uint8ClampedArray, width: number, height: number }} picture as getImageData gives it, its plan level; about 1200 pixels across is plenty
- * Doors and windows are { type, a, b }, from `a` to `b` along the wall in the picture; a door has `hinge`, `side` and `leaf` as well (see doorIn).
+ * Doors and windows are { type, a, b }, from `a` to `b` along the wall in the picture; a door has `hinge`, `side`, `double` and `leaf` as well (see doorIn).
  * @returns {Array<{ x1: number, y1: number, x2: number, y2: number, thickness: number | null, openings: Array<object> }>}
  */
 export function findWalls(picture) {
@@ -432,7 +432,7 @@ export function findWalls(picture) {
         }
     }
     const wide = (w) => (single ? null : w.thickness);
-    const openings = (w, view) => w.openings.map(({ score, two, ...o }) => (o.type === 'door' ? { ...o, leaf: two ? null : leafOf(view, w, o) } : o));
+    const openings = (w, view) => w.openings.map(({ score, two, ...o }) => (o.type === 'door' ? { ...o, double: !!two, leaf: two ? null : leafOf(view, w, o) } : o));
     return [
         ...level.map(w => ({ x1: w.a, y1: w.at, x2: w.b, y2: w.at, thickness: wide(w), openings: openings(w, views[0]) })),
         ...upright.map(w => ({ x1: w.at, y1: w.a, x2: w.at, y2: w.b, thickness: wide(w), openings: openings(w, views[1]) })),

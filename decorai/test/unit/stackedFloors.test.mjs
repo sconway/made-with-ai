@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { buildFloor, stairwells, STOREY_FT } from '../../src/room3d/scene.js';
+import { buildFloor, roomBrief, stairwells, STOREY_FT } from '../../src/room3d/scene.js';
 
 const box = [[0, 0], [20, 0], [20, 15], [0, 15]].map(([x, y]) => ({ x, y }));
 const plan = (furniture = []) => ({
@@ -39,4 +39,21 @@ test('stairs that miss the floor above leave it whole, and those under a floor r
   };
   assert.ok(Math.abs(height(true) - STOREY_FT) < 1e-9);
   assert.ok(height(false) < STOREY_FT - 1);
+});
+
+test('a double door’s leaves stand open on the side it opens to, and stay out of a picture taken from it', () => {
+  const withDoor = (more) => { const p = plan(); p.walls[0].openings = [{ type: 'door', position: 0.5, width: 6, ...more }]; return p; };
+  // Knee height, just inside or outside the top wall's left jamb
+  const leafAt = (p, y, options) => {
+    const { root } = buildFloor(p, { open: true, ...options });
+    root.updateMatrixWorld(true);
+    return new THREE.Raycaster(new THREE.Vector3(5, 3, -y), new THREE.Vector3(1, 0, 0), 0, 4).intersectObject(root, true).length > 0;
+  };
+  assert.deepEqual([leafAt(withDoor({ double: true, out: true }), 2), leafAt(withDoor({ double: true, out: true }), -2)], [true, false]);
+  assert.deepEqual([leafAt(withDoor({ double: true, out: false }), 2), leafAt(withDoor({ double: true, out: false }), -2)], [false, true]);
+  assert.equal(leafAt(withDoor({}), 2), false);
+  assert.equal(leafAt(withDoor({ double: true, out: true }), 2, { from: { x: 10, y: 0.1 } }), false);
+  const said = (p) => roomBrief(p, p.rooms[0], { label: 'From the entrance' });
+  assert.match(said(withDoor({ double: true })), /1 doorway \(with double doors\)/);
+  assert.match(said(withDoor({})), /1 doorway[;.]/);
 });

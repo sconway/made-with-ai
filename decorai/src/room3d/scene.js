@@ -107,7 +107,7 @@ function openingsOf(wall) {
     const dx = wall.b.x - wall.a.x, dy = wall.b.y - wall.a.y, L = Math.hypot(dx, dy) || 1;
     const u = { x: dx / L, y: dy / L };
     return (wall.openings || []).map(o => ({
-        type: o.type, width: o.width, u, wall,
+        type: o.type, width: o.width, double: !!o.double, u, wall,
         center: { x: wall.a.x + dx * o.position, y: wall.a.y + dy * o.position }
     }));
 }
@@ -309,17 +309,19 @@ const LOW_WALL_FT = 0.4;
  * @param {object} [options]
  * @param {object} [options.room] gets the warmer floor
  * @param {boolean} [options.open] for looking in from above: no ceilings, detailed furniture, and walls that can be cut away
+ * @param {{ x: number, y: number }} [options.from] where it's seen from: a double door's leaves right there would be in the way
  * @param {boolean} [options.under] another floor stands on this one: its stairs go all the way up
  * @param {Array<Array<{ x: number, y: number }>>} [options.wells] set when this floor stands on another: a solid floor, with these openings (see stairwells)
  * @returns {{ root: THREE.Group, walls: Array<{ wall: object, full: THREE.Group, low: THREE.Group }>, dispose: () => void }}
  */
-export function buildFloor(plan, { room = null, open = false, under = false, wells = null } = {}) {
+export function buildFloor(plan, { room = null, open = false, from = null, under = false, wells = null } = {}) {
     const root = new THREE.Group();
     const disposables = [];
     const mat = (color, extra = {}) => { const m = new THREE.MeshStandardMaterial({ color, roughness: 0.92, ...extra }); disposables.push(m); return m; };
     const wallMat = mat(0xece7dd, { side: THREE.DoubleSide });
     const glassMat = mat(0xf4f8fb, { emissive: 0xe9f1f7, emissiveIntensity: 0.9, roughness: 0.2 });
     const frameMat = mat(0xffffff);
+    let leafMat = null;
 
     const capMat = open && mat(0x5d564c);
     let into = root;
@@ -384,6 +386,13 @@ export function buildFloor(plan, { room = null, open = false, under = false, wel
                 slab(at(o.s), at(o.e), SILL_FT - 0.08, SILL_FT, t + 0.15, frameMat);
             } else {
                 wallSlab(at(o.s), at(o.e), DOOR_HEAD_FT, CEILING_FT, t);
+                // A double door shows its leaves, standing open; a single one is an open doorway
+                const leaf = (o.e - o.s) / 2, middle = at((o.s + o.e) / 2);
+                if (o.double && !(from && Math.hypot(from.x - middle.x, from.y - middle.y) < leaf * 1.5 + 1)) {
+                    leafMat ||= mat(0xc8b08a, { roughness: 0.7 });
+                    const side = o.out ? -1 : 1, way = { x: (dy / L) * side * leaf, y: (-dx / L) * side * leaf };
+                    for (const jamb of [at(o.s + 0.08), at(o.e - 0.08)]) slab(jamb, { x: jamb.x + way.x, y: jamb.y + way.y }, 0.03, DOOR_HEAD_FT - 0.05, 0.14, leafMat);
+                }
             }
             cursor = Math.max(cursor, o.e);
         }
@@ -476,7 +485,7 @@ export function buildFloor(plan, { room = null, open = false, under = false, wel
 export function renderGuide(plan, room, view) {
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xdde6ee); // daylight outside the windows
-    const floor = buildFloor(plan, { room });
+    const floor = buildFloor(plan, { room, from: view.pos });
     scene.add(floor.root);
 
     // Light: soft sky fill, daylight through the windows, a ceiling light in the chosen room
@@ -526,7 +535,8 @@ export function roomBrief(plan, room, view) {
     const parts = [`${room.name ? `${room.name}, ` : ''}about ${Math.round(f.areaFt)} sq ft (${ft(f.widthFt)} by ${ft(f.depthFt)}) with an 8.5 ft ceiling`];
     if (f.windows.length) parts.push(`${f.windows.length} window${f.windows.length === 1 ? '' : 's'}`);
     const named = f.doors.map(d => d.beyond?.name).filter(Boolean);
-    if (f.doors.length) parts.push(`${f.doors.length} doorway${f.doors.length === 1 ? '' : 's'}${named.length ? ` leading to the ${[...new Set(named)].join(', the ')}` : ''}`);
+    const double = f.doors.filter(d => d.double).length;
+    if (f.doors.length) parts.push(`${f.doors.length} doorway${f.doors.length === 1 ? '' : 's'}${double ? ` (${double === f.doors.length ? '' : `${double} `}with double doors)` : ''}${named.length ? ` leading to the ${[...new Set(named)].join(', the ')}` : ''}`);
     const items = Object.entries(f.furniture).map(([k, n]) => (n > 1 ? `${n} ${k}s` : `a ${k}`));
     if (items.length) parts.push(`furnished with ${items.join(', ')}`);
     return `${parts.join('; ')}. The photo is taken ${view.label.replace(/^From/, 'from').toLowerCase()}.`;

@@ -1027,6 +1027,65 @@ test('a door drawn on a wall and one drawn free-standing show the same swing, be
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/door.png` });
 });
 
+test('a door becomes a double door and back, wider and narrower, and it’s saved, undone and seen in 3D', async ({ page }) => {
+  const seen = await openEditor(page);
+  await room(page, 5, 5, 25, 25);
+  await tool(page, 'door');
+  await page.mouse.click(...await at(page, 15, 5));
+  await tool(page, 'select');
+  await page.mouse.click(...await at(page, 15, 5));
+  const toggle = page.locator('#door-double-btn'), leaves = page.locator('.door-element line'), door = async () => (await openingsOf(page))[0];
+  await expect(leaves).toHaveCount(1);
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await toggle.click();
+  await expect(leaves).toHaveCount(2);
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('#property-item-name')).toHaveText('Double door');
+  await expect(page.locator('#prop-width')).toHaveValue('5');
+  await expect(page.locator('#door-reverse-swing-btn')).toBeHidden(); // hinged on both sides
+  expect(await door()).toMatchObject({ double: true, width: 250 });
+  // It swings half its width into one side, then the other
+  const box = async () => { const b = await page.locator('.door-swing').boundingBox(), [, y] = await at(page, 15, 5); return [b.width / b.height, b.y + b.height / 2 - y]; };
+  const [shape, up] = await box();
+  expect(shape).toBeCloseTo(2, 0);
+  await shot(page, 'double-door');
+  await page.locator('#door-invert-direction-btn').click();
+  expect((await box())[1]).toBeCloseTo(-up, 0);
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  const two = await livePicture(page);
+  await shot(page, 'double-door-3d');
+  // Still selected, so the button turns it back
+  await toggle.click();
+  await expect(leaves).toHaveCount(1);
+  expect(await door()).toMatchObject({ width: 150 });
+  expect((await door()).double).toBeUndefined();
+  expect(await livePicture(page)).not.toBe(two);
+  await undo(page);
+  expect(await door()).toMatchObject({ double: true, width: 250, swingInvert: true });
+  await expect(leaves).toHaveCount(2);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a double door takes the room there is, and one standing free gets wider about its middle', async ({ page }) => {
+  const seen = await openEditor(page);
+  const wall = (id, startId, endId, openings = []) => ({ id, startId, endId, openings });
+  await load(page, {
+    corners: [{ id: 'a', x: 500, y: 500 }, { id: 'b', x: 700, y: 500 }],
+    walls: [wall('w', 'a', 'b', [{ id: 'd', type: 'door', position: 0.5, width: 150 }])],
+    freeformOpenings: [{ id: 'f', type: 'door', start: { x: 500, y: 800 }, end: { x: 650, y: 800 } }],
+  });
+  await tool(page, 'select');
+  await page.mouse.click(...await at(page, 12, 10));
+  await page.locator('#door-double-btn').click();
+  expect((await openingsOf(page))[0]).toMatchObject({ double: true, width: 200, position: 0.5 });
+  await page.mouse.click(...await at(page, 11.5, 16));
+  await page.locator('#door-double-btn').click();
+  expect((await state(page)).freeformOpenings[0]).toMatchObject({ double: true, start: { x: 450, y: 800 }, end: { x: 700, y: 800 } });
+  await expect(page.locator('.freeform-opening line[stroke-width="3"]')).toHaveCount(2);
+  expect(seen.errors).toEqual([]);
+});
+
 test('walls start at 4.5 inches, thickness can go below 4, and both it and the unit are saved with the plan', async ({ page }) => {
   const layouts = { old: { name: 'Old', state: square() } };
   const seen = await openEditor(page, { layouts });
@@ -3160,6 +3219,32 @@ test('doors and windows are all added from an image that isn’t to scale yet', 
   const added = await openingsOf(page);
   expect(added).toHaveLength(5);
   expect(Math.min(...added.map((o) => o.width))).toBeLessThan(50);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a double door in the image goes on the plan as one, with both leaves', async ({ page }) => {
+  const seen = await openEditor(page);
+  // In the bottom wall of the right room, opening in
+  const pair = '<path d="M500 400H620" stroke="#fff" stroke-width="12"/><path d="M500 400V340A60 60 0 0 1 560 400A60 60 0 0 1 620 340V400" fill="none" stroke="#333" stroke-width="2"/></svg>';
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(WITH_DOORS.replace(/<\/svg>$/, pair)) });
+  await expect(page.locator('.reference-image')).toBeVisible();
+  await page.locator('#ref-walls-btn').click();
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 5 doors, 1 window');
+  await expect(page.locator('#wall-suggestions [aria-label^="Double door"]')).toHaveCount(1);
+  await shot(page, 'double-found');
+  // Clicked in its swing, and above it where a single door's would be
+  await page.mouse.click(...await inPicture(page, 520, 370));
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 4 doors, 1 window');
+  await page.mouse.click(...await inPicture(page, 520, 370));
+  await page.mouse.click(...await inPicture(page, 520, 310));
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 5 doors, 1 window');
+  await page.locator('#walls-bar-add').click();
+  const doubles = (await openingsOf(page)).filter((o) => o.double);
+  expect(doubles).toHaveLength(1);
+  expect(doubles[0].type).toBe('door');
+  await shot(page, 'double-added');
+  const swing = await page.locator('.door-element:has(line:nth-of-type(2)) .door-swing').boundingBox(), top = await inPicture(page, 500, 340), low = await inPicture(page, 620, 400);
+  for (const [got, want] of [[swing.x, top[0]], [swing.y, top[1]], [swing.x + swing.width, low[0]], [swing.y + swing.height, low[1]]]) expect(Math.abs(got - want)).toBeLessThan(5);
   expect(seen.errors).toEqual([]);
 });
 
