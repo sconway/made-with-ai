@@ -9516,6 +9516,7 @@ const FloorPlanEditor = (() => {
                 title: document.getElementById('layout-name-display')?.textContent.trim() || 'Floor plan',
                 floors: pages, perFoot: scale, unit,
                 paper: document.getElementById('export-paper').value,
+                sizes: document.getElementById('export-opening-sizes').checked,
                 date: new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' }),
             });
             if (!made) { showExportMessage('Draw a wall first, then export it as a PDF.'); return; }
@@ -9544,6 +9545,7 @@ const FloorPlanEditor = (() => {
         return {
             name: currentFloor().name, shapes, labels: labels.map(l => ({ ...l })),
             walls: walls.map(w => ({ ...w, thickness: thicknessOf(w) })),
+            freeOpenings: freeformOpenings.map(o => ({ ...o, thickness: wallThickness })),
             rooms: findEnclosedRoomFaces().map(r => ({ name: named.get(r.key) || '', points: r.points, areaPx: r.areaPx })),
         };
     }

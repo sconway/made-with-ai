@@ -4399,6 +4399,10 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   display: block;
 }
 
+/* A phone held sideways: it's taller than what's under the header */
+@media (max-height: 480px) { .export-menu { max-height: calc(100dvh - 72px); overflow-y: auto; overscroll-behavior: contain; } }
+@media (max-height: 480px) and (max-width: 768px) { .export-menu { max-height: calc(100dvh - 118px); } }  /* the header has two rows */
+
 /* Export Message Toast */
 .export-message {
   position: absolute;

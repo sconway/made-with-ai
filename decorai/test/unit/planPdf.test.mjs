@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pathSegments, pickScale, planPdf, roomSides, textWidth } from '../../src/planPdf.js';
+import { numbered, pathSegments, pickScale, planPdf, roomSides, textWidth } from '../../src/planPdf.js';
 import { findRooms } from '../../src/planGeometry.js';
 
 const near = (got, want, by = 0.01) => got.forEach((v, i) => assert.ok(Math.abs(v - want[i]) < by, `${got} is not ${want}`));
@@ -85,4 +85,35 @@ test('the clear patch behind a room\'s name goes over furniture but under walls 
 test('text is measured as Helvetica prints it', () => {
   near([textWidth('Hello', 10)], [22.78]);
   near([textWidth('é', 10)], [5.56]);
+});
+
+test('doors and windows are numbered through the building as they are read, each kind on its own', () => {
+  const wall = (x1, y1, x2, y2, ...openings) => ({ start: { x: x1, y: y1 }, end: { x: x2, y: y2 }, thickness: 20, openings });
+  const door = (position, more) => ({ type: 'door', position, width: 150, ...more }), window = (position) => ({ type: 'window', position, width: 200 });
+  const [first, second] = numbered([
+    // Drawn from the right, so its first door is the one on the right
+    { name: '1st floor', walls: [wall(0, 900, 1000, 900, door(0.5, { kind: 'open' })), wall(1000, 0, 0, 0, door(0.2), door(0.8, { double: true }), window(0.5))], freeOpenings: [{ type: 'garage', start: { x: 0, y: 1200 }, end: { x: 300, y: 1600 } }] },
+    { name: '2nd floor', walls: [wall(0, 0, 1000, 0, door(0.5, { swingInvert: true }), window(0.1))] },
+  ], 50);
+  assert.deepEqual(first.map((o) => [o.mark, o.what, Math.round(o.width)]), [['D1', 'Double door', 150], ['W1', 'Window', 200], ['D2', 'Door', 150], ['O1', 'Opening', 150], ['G1', 'Garage door', 500]]);
+  assert.deepEqual(second.map((o) => [o.mark, o.floor, o.out]), [['W2', '2nd floor', 0], ['D3', '2nd floor', 1]]);
+});
+
+test('sizes are numbered on the plan and listed on pages of their own, as many as it takes, or left out', () => {
+  const floor = lShape(), make = (more) => { const made = planPdf({ title: 'T', floors: [floor], perFoot: 50, unit: 'ft', paper: 'letter', date: '', sizes: true, ...more }); return { ...made, said: words(Buffer.from(made.pdf).toString('latin1')) }; };
+  assert.equal(make().pages, 1); // nothing to list
+  floor.walls[0].openings = [{ type: 'door', position: 0.3, width: 125 }, { type: 'window', position: 0.7, width: 200 }];
+  const { pages, said } = make();
+  assert.equal(pages, 2);
+  for (const word of ['D1', 'W1']) assert.equal(said.filter((w) => w === word).length, 2, word);
+  for (const word of ['Doors and windows', 'Door', "2' 6\"", 'Window', "4'", 'Page 2 of 2']) assert.ok(said.includes(word), `${word} in ${said}`);
+  assert.ok(!said.includes('Floor')); // there's only one
+  assert.equal(said.filter((w) => w.startsWith('Scale')).length, 1); // the table isn't to scale
+  assert.ok(make({ unit: 'm' }).said.some((w) => /^0\.76/.test(w)));
+  const plain = make({ sizes: false });
+  assert.deepEqual([plain.pages, plain.said.includes('D1')], [1, false]);
+  floor.walls[0].openings = Array.from({ length: 95 }, (_, i) => ({ type: 'window', position: (i + 0.5) / 95, width: 10 }));
+  const many = make();
+  assert.ok(many.pages > 2);
+  for (let i = 1; i <= 95; i++) assert.equal(many.said.filter((w) => w === `W${i}`).length, 2, `W${i}`);
 });

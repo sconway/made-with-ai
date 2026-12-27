@@ -2,13 +2,14 @@
  * The floor plan as a PDF drawn to scale: a page for each floor, in lines that
  * stay sharp at any size, with wall lengths, room sizes and a scale bar. Every
  * floor has the same scale and the same place on its page, so they line up.
+ * Doors and windows can be numbered, with a table of their sizes at the end.
  *
  * Coordinates come in as the editor's canvas pixels (y down). Only shapesOf()
  * and rasterText() need a browser; the rest is tested in
  * test/unit/planPdf.test.mjs.
  */
 import { pdfFile } from './designSheet.js';
-import { doorShape, formatArea, formatLength, interiorPoint, outerWalls, pointInPolygon } from './planGeometry.js';
+import { DOOR_KINDS, doorKind, doorShape, formatArea, formatLength, interiorPoint, outerWalls, pointInPolygon } from './planGeometry.js';
 
 /** Portrait sizes in points (1/72 inch). */
 export const PAPERS = { letter: [612, 792], tabloid: [792, 1224], a4: [595.28, 841.89], a3: [841.89, 1190.55] };
@@ -229,6 +230,7 @@ function pageInk(height, stencils, stencil) {
     let into = ops;
     const ink = {
         ops, patches,
+        taken: [], // [left, top, right, bottom] of what a door's number has to keep off
         patch(corners) {
             into = patches;
             ink.path([...corners.map(([x, y], i) => [i ? 'L' : 'M', x, y]), ['Z']], { fill: [1, 1, 1] });
@@ -252,6 +254,8 @@ function pageInk(height, stencils, stencil) {
             const wide = ink.width(text, size, bold), cos = Math.cos(angle), sin = Math.sin(angle);
             const left = anchor === 'middle' ? -wide / 2 : anchor === 'end' ? -wide : 0;
             const at = (u, v) => [x + cos * u - sin * v, y + sin * u + cos * v];
+            const corners = [[left, -size / 2], [left + wide, -size / 2], [left + wide, size / 2], [left, size / 2]].map(([u, v]) => at(u, v));
+            ink.taken.push([0, 1].map((i) => Math.min(...corners.map((c) => c[i]))).concat([0, 1].map((i) => Math.max(...corners.map((c) => c[i])))));
             if (paper) ink.patch([[left - 1.5, -size * 0.55], [left + wide + 1.5, -size * 0.55], [left + wide + 1.5, size * 0.55], [left - 1.5, size * 0.55]].map(([u, v]) => at(u, v)));
             if (plain(text)) {
                 ops.push(`BT ${color(fill, 'rg')} /${bold ? 'F2' : 'F1'} ${num(size)} Tf ${num(cos)} ${num(-sin)} ${num(sin)} ${num(cos)} ${xy(...at(left, size * 0.36))} Tm ${pdfText(text)} Tj ET`);
@@ -284,7 +288,7 @@ export function roomSides(points) {
 }
 
 /** Wall lengths: every outside wall on a line beside it, and inside walls no room's size already gives. */
-function drawLengths(ink, { walls, rooms }, { spot, k, perFoot, unit }) {
+function drawLengths(ink, { walls, rooms }, { spot, k, perFoot, unit, sizes }) {
     const outer = new Set(outerWalls(walls, rooms));
     const squares = rooms.filter((r) => roomSides(r.points));
     for (const wall of walls) {
@@ -312,9 +316,13 @@ function drawLengths(ink, { walls, rooms }, { spot, k, perFoot, unit }) {
             const out = -doorShape(o, o.width, 0, perFoot).out * (o.swingInvert ? -1 : 1);
             return out * (-(b.y - a.y) / long * nx + (b.x - a.x) / long * ny);
         });
-        const off = Math.max(18, Math.max(0, ...swings) * k + 8);
+        const off = Math.max(sizes ? 22 : 18, Math.max(0, ...swings) * k + 8);
         const [x1, y1] = spot(a.x, a.y), [x2, y2] = spot(b.x, b.y);
         ink.line(x1 + nx * off, y1 + ny * off, x2 + nx * off, y2 + ny * off);
+        for (let t = 0, n = Math.ceil(long * k / 4); t <= n; t++) {
+            const [px, py] = [x1 + (x2 - x1) * t / n + nx * off, y1 + (y2 - y1) * t / n + ny * off];
+            ink.taken.push([px - 0.5, py - 0.5, px + 0.5, py + 0.5]);
+        }
         for (const [ex, ey] of [[x1, y1], [x2, y2]]) {
             ink.line(ex + nx * 6, ey + ny * 6, ex + nx * (off + 3), ey + ny * (off + 3), SOFT, 0.35);
             const tx = (b.x - a.x) / long * 2.2 + nx * 2.2, ty = (b.y - a.y) / long * 2.2 + ny * 2.2;
@@ -366,22 +374,92 @@ function drawRooms(ink, { rooms, labels }, { spot, k, perFoot, unit }) {
     }
 }
 
+// ── Doors and windows ─────────────────────────────────────────────────────
+
+const LETTERS = { door: 'D', opening: 'O', window: 'W', garage: 'G' };
+
+/**
+ * Every door and window of the floors, numbered through the building as they're read: across, then down.
+ * `u` is the way along it, and `out` is the side [-1, 1] its leaf is on, where the other side is `u` turned a
+ * quarter clockwise on the page; 0 if it has none.
+ */
+export function numbered(floors, perFoot) {
+    const next = {};
+    return floors.map(({ name, walls, freeOpenings = [] }) => {
+        const found = [
+            ...walls.flatMap((w) => (w.openings || []).map((o) => ({ o, start: w.start, end: w.end, at: o.position, width: o.width, deep: (w.thickness || 0) / 2 }))),
+            ...freeOpenings.map((o) => ({ o, start: o.start, end: o.end, at: 0.5, width: Math.hypot(o.end.x - o.start.x, o.end.y - o.start.y), deep: (o.thickness || 0) / 2 })),
+        ].map(({ o, start, end, at, width, deep }) => {
+            const long = Math.hypot(end.x - start.x, end.y - start.y) || 1, door = o.type === 'door', kind = door && doorKind(o), reach = door ? doorShape(o, width, 0, perFoot).out : 0;
+            return {
+                letter: LETTERS[kind === 'open' ? 'opening' : o.type] || LETTERS.window, what: door ? DOOR_KINDS[kind].name : o.type === 'garage' ? 'Garage door' : 'Window', floor: name,
+                x: start.x + (end.x - start.x) * at, y: start.y + (end.y - start.y) * at, u: { x: (end.x - start.x) / long, y: (end.y - start.y) / long },
+                width, deep, reach, out: reach ? (o.swingInvert ? 1 : -1) : 0,
+            };
+        });
+        const row = (o) => Math.round(o.y / (perFoot * 2)); // ones about level with each other are in a row
+        return found.sort((p, q) => row(p) - row(q) || p.x - q.x).map((o) => ({ ...o, mark: `${o.letter}${next[o.letter] = (next[o.letter] || 0) + 1}` }));
+    });
+}
+
+/** Each door's and window's number beside it: off its swing, and outside the building if it can be. */
+function drawMarks(ink, marks, { rooms }, { spot, k }) {
+    const size = 6, tall = 8.5;
+    for (const { mark, x, y, u, width, deep, reach, out } of marks) {
+        const wide = Math.max(tall, ink.width(mark, size, true) + 6), n = { x: -u.y, y: u.x }, [px, py] = spot(x, y);
+        const indoors = (side) => { const d = side * (deep + 8 / k); return rooms.some((r) => pointInPolygon(x + n.x * d, y + n.y * d, r.points)); };
+        const better = -out || (indoors(1) && !indoors(-1) ? -1 : 1);
+        const half = Math.abs(n.x) * wide / 2 + Math.abs(n.y) * tall / 2; // how deep it is, going away from the wall
+        const near = deep * k + 1.5 + half, slide = Math.min(width * k / 2, 14);
+        const places = [[better, near, 0], [better, near, -slide], [better, near, slide], [-better, near, 0], [-better, near, -slide], [-better, near, slide], [-better, reach * k + 1.5 + half, 0], [better, near + 11, 0]]
+            .map(([side, off, along]) => [px + n.x * side * off + u.x * along, py + n.y * side * off + u.y * along]);
+        const clear = ([cx, cy]) => !ink.taken.some(([l, t, r, b]) => cx + wide / 2 > l && cx - wide / 2 < r && cy + tall / 2 > t && cy - tall / 2 < b);
+        const [cx, cy] = places.find(clear) || places[0], l = cx - wide / 2, r = tall / 2;
+        ink.path(pathSegments(`M${l + r} ${cy - r}H${l + wide - r}A${r} ${r} 0 0 1 ${l + wide - r} ${cy + r}H${l + r}A${r} ${r} 0 0 1 ${l + r} ${cy - r}Z`), { fill: [1, 1, 1], stroke: INK, width: 0.5 });
+        ink.text(mark, cx, cy, { size, bold: true, anchor: 'middle' });
+        ink.taken.push([l, cy - r, l + wide, cy + r]);
+    }
+}
+
+const ROW = 15;
+/** How the table goes on pages this size: this many rows in each of two columns. */
+const rowsOn = (height) => Math.floor((height - MARGIN * 2 - TITLE_BLOCK - 46) / ROW);
+
+/** One page of the table of doors and windows. */
+function drawSizes(ink, marks, { width, height, perFoot, unit, floors }) {
+    ink.text('Doors and windows', MARGIN, MARGIN + 8, { size: 13, bold: true });
+    const rows = rowsOn(height), gap = 28, wide = (width - MARGIN * 2 - gap) / 2, top = MARGIN + 34;
+    for (let c = 0; c * rows < marks.length; c++) {
+        const left = MARGIN + c * (wide + gap), at = [0, 34, 118, 178].map((x) => left + x);
+        ['No.', 'Type', 'Width', ...(floors > 1 ? ['Floor'] : [])].forEach((head, i) => ink.text(head, at[i], top, { size: 8, bold: true }));
+        ink.line(left, top + 7, left + wide, top + 7, INK, 0.8);
+        marks.slice(c * rows, (c + 1) * rows).forEach((o, i) => {
+            const y = top + 16 + i * ROW;
+            [o.mark, o.what, formatLength(o.width / perFoot, unit), ...(floors > 1 ? [shortened(ink, o.floor, 8.5, false, left + wide - at[3])] : [])].forEach((text, j) => ink.text(text, at[j], y, { size: 8.5, bold: !j }));
+            ink.line(left, y + ROW / 2, left + wide, y + ROW / 2, SOFT, 0.25);
+        });
+    }
+}
+
+/** Text cut to fit. */
+function shortened(ink, text, size, bold, room) {
+    if (ink.width(text, size, bold) <= room) return text;
+    let letters = [...text];
+    while (letters.length && ink.width(`${letters.join('')}…`, size, bold) > room) letters = letters.slice(0, -1);
+    return `${letters.join('').trimEnd()}…`;
+}
+
 /** The strip along the bottom: whose plan, which floor, the scale and how to print it. */
 function drawTitle(ink, { title, floor, date, page, pages, width, height, ratio, note, unit }) {
     const top = height - MARGIN - TITLE_BLOCK + 12, right = width - MARGIN, middle = MARGIN + (width - MARGIN * 2) * 0.42;
     ink.line(MARGIN, top, right, top, INK, 1);
-    const short = (text, size, bold, room) => {
-        if (ink.width(text, size, bold) <= room) return text;
-        let letters = [...text];
-        while (letters.length && ink.width(`${letters.join('')}…`, size, bold) > room) letters = letters.slice(0, -1);
-        return `${letters.join('').trimEnd()}…`;
-    };
-    ink.text(short(title, 13, true, middle - MARGIN - 14), MARGIN, top + 15, { size: 13, bold: true });
-    ink.text(short(floor, 9, false, middle - MARGIN - 14), MARGIN, top + 31, { size: 9 });
-    ink.text(`Scale ${note}`, middle, top + 15, { size: 10, bold: true });
+    ink.text(shortened(ink, title, 13, true, middle - MARGIN - 14), MARGIN, top + 15, { size: 13, bold: true });
+    if (floor) ink.text(shortened(ink, floor, 9, false, middle - MARGIN - 14), MARGIN, top + 31, { size: 9 });
     ink.text(date, right, top + 15, { size: 8, anchor: 'end', fill: SOFT });
     if (pages > 1) ink.text(`Page ${page} of ${pages}`, right, top + 31, { size: 8, anchor: 'end', fill: SOFT });
+    if (!ratio) { ink.text(note, MARGIN, top + 50, { size: 6.5, fill: SOFT }); return; }
 
+    ink.text(`Scale ${note}`, middle, top + 15, { size: 10, bold: true });
     const perUnit = FOOT_PT / ratio / (unit === 'm' ? 0.3048 : 1);
     const long = [1, 2, 4, 10, 20, 40, 100, 200, 400, 1000, 2000].filter((n) => n * perUnit <= 130).pop() || 1, step = long * perUnit / 4;
     for (let i = 0; i < 4; i++) ink.path([['M', middle + i * step, top + 26], ['L', middle + (i + 1) * step, top + 26], ['L', middle + (i + 1) * step, top + 30], ['L', middle + i * step, top + 30], ['Z']], { fill: i % 2 ? [1, 1, 1] : INK, stroke: INK, width: 0.5 });
@@ -410,16 +488,17 @@ function reachOf(floors) {
 /**
  * @param {object} plan
  * @param {string} plan.title
- * @param {Array<{ name: string, shapes: Array, walls: Array, rooms: Array<{ name: string, points: Array, areaPx: number }>, labels: Array }>} plan.floors
+ * @param {Array<{ name: string, shapes: Array, walls: Array, rooms: Array<{ name: string, points: Array, areaPx: number }>, labels: Array, freeOpenings?: Array }>} plan.floors
  *   lowest first; a floor with nothing drawn on it gets no page. A shape marked `fine` never prints heavier than a thin line
  * @param {number} plan.perFoot canvas pixels in a foot
  * @param {'ft'|'m'} plan.unit
  * @param {keyof typeof PAPERS} plan.paper
  * @param {string} plan.date
+ * @param {boolean} [plan.sizes] number the doors and windows, and list their sizes on pages of their own
  * @param {typeof rasterText} [plan.stencil]
  * @returns {{ pdf: Uint8Array, note: string, ratio: number, pages: number } | null} null if there's nothing to draw
  */
-export function planPdf({ title, floors, perFoot, unit, paper, date, stencil = rasterText }) {
+export function planPdf({ title, floors, perFoot, unit, paper, date, sizes = false, stencil = rasterText }) {
     const drawn = floors.filter((f) => f.shapes.length || f.labels.length);
     if (!drawn.length) return null;
     const reach = reachOf(drawn);
@@ -433,8 +512,19 @@ export function planPdf({ title, floors, perFoot, unit, paper, date, stencil = r
     add(''); add(''); // the catalog and the list of pages, once they're known
     add(`<< /Title ${pdfTitle(title)} /Producer (DecorAIt) >>`);
     for (const font of ['Helvetica', 'Helvetica-Bold']) add(`<< /Type /Font /Subtype /Type1 /BaseFont /${font} /Encoding /WinAnsiEncoding >>`);
-    const kids = drawn.map((floor, i) => {
-        const stencils = [], ink = pageInk(height, stencils, stencil), on = { spot, k, perFoot, unit };
+    const marks = sizes ? numbered(drawn, perFoot) : [], order = Object.values(LETTERS), each = rowsOn(height) * 2;
+    const listed = marks.flat().sort((p, q) => order.indexOf(p.letter) - order.indexOf(q.letter)); // and by number, as they come
+    const lists = Array.from({ length: Math.ceil(listed.length / each) }, (_, i) => listed.slice(i * each, (i + 1) * each));
+    const pages = drawn.length + lists.length;
+    const addPage = (fill) => {
+        const stencils = [], ink = pageInk(height, stencils, stencil), under = fill(ink) || [];
+        const masks = stencils.map((s) => add({ head: `<< /Type /XObject /Subtype /Image /ImageMask true /BitsPerComponent 1 /Width ${s.width} /Height ${s.height} /Length ${s.bits.length} >>`, bytes: s.bits }));
+        const content = [...under, ...ink.patches, ...ink.ops].join('\n');
+        const at = add(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
+        return add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] /Contents ${at} 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >>${masks.length ? ` /XObject << ${masks.map((n, j) => `/T${j + 1} ${n} 0 R`).join(' ')} >>` : ''} >> >>`);
+    };
+    const kids = drawn.map((floor, i) => addPage((ink) => {
+        const on = { spot, k, perFoot, unit, sizes: marks[i]?.length > 0 };
         ink.reach = reach;
         const draw = (s) => {
             if (s.path) {
@@ -454,13 +544,15 @@ export function planPdf({ title, floors, perFoot, unit, paper, date, stencil = r
         floor.shapes.filter((s) => !s.fine).forEach(draw);
         drawLengths(ink, floor, on);
         drawRooms(ink, floor, on);
-        drawTitle(ink, { title, floor: floor.name, date, page: i + 1, pages: drawn.length, width, height, ratio, note, unit });
+        if (sizes) drawMarks(ink, marks[i], floor, on);
+        drawTitle(ink, { title, floor: floor.name, date, page: i + 1, pages, width, height, ratio, note, unit });
+        return furniture;
+    }));
+    lists.forEach((list, i) => kids.push(addPage((ink) => {
+        drawSizes(ink, list, { width, height, perFoot, unit, floors: drawn.length });
+        drawTitle(ink, { title, date, page: drawn.length + i + 1, pages, width, height, note: 'Widths are of the whole opening, as drawn. Measure on site before ordering.' });
+    })));
 
-        const masks = stencils.map((s) => add({ head: `<< /Type /XObject /Subtype /Image /ImageMask true /BitsPerComponent 1 /Width ${s.width} /Height ${s.height} /Length ${s.bits.length} >>`, bytes: s.bits }));
-        const content = [...furniture, ...ink.patches, ...ink.ops].join('\n');
-        const at = add(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
-        return add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] /Contents ${at} 0 R /Resources << /Font << /F1 4 0 R /F2 5 0 R >>${masks.length ? ` /XObject << ${masks.map((n, j) => `/T${j + 1} ${n} 0 R`).join(' ')} >>` : ''} >> >>`);
-    });
     // Asks the print window for actual size, not "fit to page"
     objects[0] = '<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /PrintScaling /None >> >>';
     objects[1] = `<< /Type /Pages /Kids [${kids.map((n) => `${n} 0 R`).join(' ')}] /Count ${kids.length} >>`;

@@ -2570,7 +2570,7 @@ async function exportPdf(page, paper) {
       expect(w.x, w.text).toBeGreaterThan(0); expect(w.x, w.text).toBeLessThan(width);
       expect(w.y, w.text).toBeGreaterThan(0); expect(w.y, w.text).toBeLessThan(height);
     }
-    pages.push({ width, height, words: words.map((w) => w.text) });
+    pages.push({ width, height, words: words.map((w) => w.text), spots: words });
   }
   return { bytes, text: bytes.toString('latin1'), pages };
 }
@@ -2584,16 +2584,16 @@ test('the PDF has a page for each floor, drawn to a scale you can measure', asyn
   await goTo(page, '2nd floor');
   const before = await state(page);
   const { pages, text } = await exportPdf(page);
-  expect(pages.map((p) => [p.width, p.height])).toEqual([[792, 612], [792, 612]]);
+  expect(pages.map((p) => [p.width, p.height])).toEqual([[792, 612], [792, 612], [792, 612]]); // and the doors and windows
   const [first, second] = pages;
   // 30 ft and its lengths fit Letter at 1/4 inch to a foot: 18 points
   expect(first.words).toContain('Scale 1/4" = 1\'-0"');
   expect(second.words).toContain('Scale 1/4" = 1\'-0"');
   const long = thickLines(text, 18 * 4.5 / 12);
   expect(long.slice(0, 2).map(Math.round)).toEqual([18 * 18, 18 * 18]);
-  expect(first.words).toEqual(expect.arrayContaining(['1st floor', 'Page 1 of 2', 'Lounge', "18' × 14'", '252 sq ft', "12' × 14'", "30'", 'UP']));
+  expect(first.words).toEqual(expect.arrayContaining(['1st floor', 'Page 1 of 3', 'Lounge', "18' × 14'", '252 sq ft', "12' × 14'", "30'", 'UP']));
   expect(first.words.filter((w) => w === 'Lounge')).toHaveLength(1);
-  expect(second.words).toEqual(expect.arrayContaining(['2nd floor', 'Page 2 of 2']));
+  expect(second.words).toEqual(expect.arrayContaining(['2nd floor', 'Page 2 of 3']));
   expect(text).toContain('/PrintScaling /None');
   // Looking at every floor leaves the plan, and the floor on screen, as they were.
   await expect(page.locator('#floors-current')).toHaveText('2nd floor');
@@ -2610,6 +2610,7 @@ test('the PDF follows the units and the paper chosen, and spells names in any la
   await page.keyboard.press('Escape');
   await load(page, { ...HOME, unit: 'm', labels: [{ id: 'l1', x: 900, y: 1000, text: '居間 🛋' }] });
   await page.locator('#layout-canvas-wrapper').click({ position: { x: 60, y: 60 } });
+  await page.locator('#export-opening-sizes').evaluate((el) => { el.checked = false; });
   const a4 = await exportPdf(page);
   await expect(page.locator('#export-paper')).toHaveValue('a4');
   expect(a4.pages.map((p) => [Math.round(p.width), Math.round(p.height)])).toEqual([[842, 595]]);
@@ -2649,6 +2650,64 @@ test('every kind of door is in the PDF, in a wall and standing free, with the le
   // The length over the top wall is beyond the widest swing, 4 ft
   const over = [...text.matchAll(/ ([\d.]+) ([\d.]+) Tm <343827>/g)].map((m) => +m[2]);
   expect(Math.max(...over) - Math.min(...over)).toBeGreaterThan((20 + 4) * 9 + 8);
+});
+
+test('the PDF numbers every door and window and lists their sizes, unless it’s turned off', async ({ page }) => {
+  const seen = await openEditor(page);
+  // Four rooms, with doors and windows in outside and inside walls, some opening out
+  const corners = [[500, 500], [1200, 500], [1900, 500], [500, 1100], [1200, 1100], [1900, 1100], [500, 1700], [1200, 1700], [1900, 1700]].map(([x, y], i) => ({ id: `c${i}`, x, y }));
+  const wall = (a, b, ...openings) => ({ id: `w${a}${b}`, startId: `c${a}`, endId: `c${b}`, openings: openings.map((o, i) => ({ id: `o${a}${b}${i}`, position: 0.5, ...o })) });
+  const door = (width, more) => ({ type: 'door', width, ...more }), window = (width, more) => ({ type: 'window', width, ...more });
+  await load(page, {
+    corners,
+    walls: [
+      wall(0, 1, window(200)), wall(1, 2, door(300, { kind: 'sliding' })), wall(3, 4, door(125, { position: 0.3 }), door(125, { position: 0.7, swingInvert: true })), wall(4, 5, door(250, { kind: 'open' })), wall(6, 7, door(150, { swingInvert: true, position: 0.3 }), window(150, { position: 0.7 })), wall(7, 8, { type: 'garage', width: 450 }),
+      wall(0, 3, window(150)), wall(3, 6, window(150)), wall(1, 4, door(125, { kind: 'pocket' })), wall(4, 7, door(200, { kind: 'bifold' })), wall(2, 5, window(200)), wall(5, 8, door(150)),
+    ],
+    freeformOpenings: [{ id: 'f', type: 'window', start: { x: 700, y: 1400 }, end: { x: 900, y: 1400 } }],
+    labels: [{ id: 'l', x: 850, y: 800, text: 'Kitchen' }],
+  });
+  const marks = (p) => p.words.filter((w) => /^[DOWG]\d+$/.test(w));
+  await page.locator('#layout-export-btn').click();
+  await page.locator('#export-opening-sizes').uncheck();
+  await page.locator('#layout-export-btn').click();
+  const without = (await exportPdf(page)).pages;
+  expect(without).toHaveLength(1);
+  expect(marks(without[0])).toEqual([]);
+  await page.locator('#layout-export-btn').click();
+  await page.locator('#export-opening-sizes').check();
+  await page.locator('#layout-export-btn').click();
+  const { pages } = await exportPdf(page);
+  expect(pages).toHaveLength(2);
+  const [plan, table] = pages;
+  expect(marks(plan)).toHaveLength(15);
+  expect(marks(table)).toEqual(['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'O1', 'W1', 'W2', 'W3', 'W4', 'W5', 'W6', 'G1']);
+  expect([...marks(plan)].sort()).toEqual([...marks(table)].sort());
+  expect(table.words).toEqual(expect.arrayContaining(['Doors and windows', 'Sliding door', "6'", 'Pocket door', "2' 6\"", 'Bifold door', 'Opening', "5'", 'Garage door', "9'"]));
+  // No number is on another word
+  for (const [i, a] of plan.spots.entries()) if (/^[DOWG]\d+$/.test(a.text)) for (const [j, b] of plan.spots.entries()) if (i !== j) expect(Math.abs(a.x - b.x) > 8 || Math.abs(a.y - b.y) > 6, `${a.text} and ${b.text}`).toBe(true);
+  expect(seen.errors).toEqual([]);
+});
+
+for (const [width, height] of [[667, 320], [844, 390]]) test(`everything in the export menu can be reached on a phone held sideways, ${width} wide`, async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true });
+  const page = await context.newPage();
+  await openEditor(page);
+  await page.setViewportSize({ width, height });
+  await page.reload();
+  await ready(page);
+  await load(page, square());
+  await page.locator('#layout-export-btn').tap();
+  const box = await page.locator('#export-menu').boundingBox();
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(height);
+  await shot(page, `export-menu-sideways-${width}`);
+  await page.locator('#export-opening-sizes').tap();
+  await expect(page.locator('#export-opening-sizes')).not.toBeChecked();
+  await expect(page.locator('#export-menu')).toBeVisible();
+  await page.locator('#generate-3d-room-btn').scrollIntoViewIfNeeded();
+  await expect(page.locator('#generate-3d-room-btn')).toBeInViewport({ ratio: 1 });
+  await context.close();
 });
 
 test('an empty plan says what to do instead of making a PDF', async ({ page }) => {
