@@ -3586,7 +3586,7 @@ async function loadLayoutById(id) {
 async function deleteLayoutById(id) {
     if (!currentSession?.access_token) return;
     const proceed = await showConfirmDialog(
-        'Delete this saved layout? This cannot be undone.',
+        'Delete this saved layout, and any renders of it kept on this device? This cannot be undone.',
         'Delete layout',
         'Delete',
         'Cancel'
@@ -3598,7 +3598,8 @@ async function deleteLayoutById(id) {
             headers: { Authorization: `Bearer ${currentSession.access_token}` }
         });
         if (!res.ok) throw new Error('Failed to delete');
-        FloorPlanEditor?.forgetSaved(id);
+        if (FloorPlanEditor) FloorPlanEditor.forgetSaved(id);
+        else import('./room3d/renders.js').then(({ planKeyOf, removeRenders }) => removeRenders(planKeyOf(currentUser?.id, id))).catch(() => {});
         refreshLayoutsList();
         showLayoutSaveToast('Layout deleted.');
         return true;

@@ -2,7 +2,7 @@
 // in. What it will cost is said before it starts, and it can be stopped.
 import { renderGuide, viewpointsFor, roomBrief } from './scene.js';
 import { finishBrief } from './finishes.js';
-import { memory, rendersFor, addRender, whileMaking, saveRender, windowKeys } from './renders.js';
+import { memory, rendersFor, rendersOfPlan, addRender, whileMaking, saveRender, windowKeys } from './renders.js';
 import { ROOM_STYLES } from '../homeStyles.js';
 import { kindsOf } from '../furnishRoom.js';
 import { pointInPolygon } from '../planGeometry.js';
@@ -34,14 +34,19 @@ export function roomsToRender(floors) {
 /**
  * @param {Array} floors as for roomsToRender
  * @param opts.styleId    the home's own style, if it has one
- * @param opts.generate, opts.onQuota, opts.onRedesign  as for openRoomRenderDialog
+ * @param opts.planKey    what the plan's renders go under (renders.js)
+ * @param opts.generate, opts.onMade, opts.onQuota, opts.onRedesign  as for openRoomRenderDialog
  * @param opts.left       async () => how many premium generations there are to use, or null if it can't be told
  */
-export function openRenderGallery(floors, { styleId, generate, left, onQuota, onRedesign }) {
+export function openRenderGallery(floors, { styleId, planKey, generate, left, onMade, onQuota, onRedesign }) {
     const prevFocus = document.activeElement;
     const items = roomsToRender(floors).map((item) => ({ ...item, ticked: false, state: memory.making.has(item.room.renderKey) ? 'making' : '', guide: null }));
+    // Renders of rooms that have been changed since, or taken out
+    const kept = rendersOfPlan(planKey), there = new Set(items.map((i) => i.room.renderKey));
+    for (const [renderKey, renders] of kept) if (!there.has(renderKey)) items.push({ gone: true, room: { renderKey }, name: renders.at(-1).roomName || 'Unnamed room', floor: '', ticked: false, wanted: false, state: '' });
+    const newest = kept.flatMap(([, renders]) => renders).sort((a, b) => parseInt(b.id, 10) - parseInt(a.id, 10))[0];
     const state = {
-        style: ROOM_STYLES.find((s) => s.id === styleId) || ROOM_STYLES.find((s) => s.id === memory.styleId) || ROOM_STYLES[0],
+        style: ROOM_STYLES.find((s) => s.id === styleId) || ROOM_STYLES.find((s) => s.label === newest?.styleLabel) || ROOM_STYLES.find((s) => s.id === memory.styleId) || ROOM_STYLES[0],
         left: null, running: false, stopping: false, big: null, opening: null, closed: false, more: false,
     };
 
@@ -83,7 +88,12 @@ export function openRenderGallery(floors, { styleId, generate, left, onQuota, on
 
     function draw() {
         const chosen = ticked(), done = made(), short = state.left !== null && chosen.length > state.left;
+        const unkept = items.some((i) => rendersFor(i.room).some((r) => r.kept === false));
         select.disabled = state.running;
+        for (const [i, { label }] of ROOM_STYLES.entries()) {
+            const n = items.filter((item) => rendersFor(item.room).some((r) => r.styleLabel === label)).length;
+            select.options[i].textContent = n ? `${label} (${n} rendered)` : label;
+        }
         for (const item of items) {
             const render = renderOf(item), making = item.state === 'making';
             const src = render?.url || item.guide || '';
@@ -91,9 +101,11 @@ export function openRenderGallery(floors, { styleId, generate, left, onQuota, on
             item.card.dataset.state = making ? 'making' : item.state === 'failed' ? 'failed' : render ? 'done' : '';
             item.open.disabled = !render;
             item.open.setAttribute('aria-label', render ? `See the render of ${item.name}` : `3D guide of ${item.name}`);
+            item.card.hidden = !!item.gone && !render;
+            item.box.hidden = !!item.gone;
             item.box.checked = item.ticked;
-            item.box.disabled = state.running || making || !!item.broken;
-            const said = item.broken ? 'Couldn’t be drawn in 3D' : making ? 'Rendering…' : item.state === 'failed' ? item.why : state.running && item.ticked ? 'Waiting' : render ? 'Rendered' : '';
+            item.box.disabled = state.running || making || !!item.broken || !!item.gone;
+            const said = item.gone ? 'Not in the plan now' : item.broken ? 'Couldn’t be drawn in 3D' : making ? 'Rendering…' : item.state === 'failed' ? item.why : state.running && item.ticked ? 'Waiting' : render ? 'Rendered' : '';
             item.said.textContent = [floors.length > 1 ? item.floor : '', said].filter(Boolean).join(' · ');
         }
         const shown = state.big && renderOf(state.big);
@@ -113,8 +125,8 @@ export function openRenderGallery(floors, { styleId, generate, left, onQuota, on
             note.textContent = short
                 ? `You have ${count(state.left, 'premium generation')} left. ${state.left ? `Untick ${count(chosen.length - state.left, 'room')}, or get more.` : 'Get more to render these.'}`
                 : `This uses ${cost} and takes about ${count(Math.ceil(chosen.length / AT_ONCE), 'minute')}.`;
-            if (done.length) note.textContent += ' Download the renders you have before you close or reload this tab.';
-        } else note.textContent = done.length ? 'Renders are kept only until you close or reload this tab. Download the ones you want.' : 'Tick a room to render it.';
+            if (unkept) note.textContent += ' Download the renders you have before you close or reload this tab.';
+        } else note.textContent = unkept ? 'Some renders couldn’t be kept on this device. Download them before you close or reload this tab.' : done.length ? 'Renders are kept with this plan, on this device only. Download the ones you want elsewhere.' : 'Tick a room to render it.';
         more.hidden = state.running || !!shown || !(short || state.more);
         downloadAll.hidden = !!shown || !done.length || state.running;
         download.hidden = redesign.hidden = !shown;
@@ -156,7 +168,9 @@ export function openRenderGallery(floors, { styleId, generate, left, onQuota, on
             await whileMaking(room, async () => {
                 const url = await generate(guide, { stylePrompt: style.prompt, roomBrief: roomBrief(plan, room, view), finishes: finishBrief(room.finish), roomName: room.name || '' });
                 if (!url) throw new Error('The render came back empty.');
-                addRender(room, { url, viewLabel: view.label, styleLabel: style.label }); // even if the window has closed
+                const entry = addRender(room, { url, viewLabel: view.label, styleLabel: style.label }); // even if the window has closed
+                entry.keeping.then(() => { if (!state.closed) draw(); });
+                onMade?.();
             });
             item.state = '';
             item.ticked = false;
@@ -252,7 +266,7 @@ export function openRenderGallery(floors, { styleId, generate, left, onQuota, on
     for (const item of items) memory.making.get(item.room.renderKey)?.then(() => { if (state.closed || item.state !== 'making') return; item.state = ''; draw(); });
     // One at a time, so the window is there to see at once
     (async () => {
-        for (const item of items) {
+        for (const item of items.filter((i) => !i.gone)) {
             await new Promise((resolve) => setTimeout(resolve));
             if (state.closed) return;
             try { item.guide = renderGuide(item.plan, item.room, item.view); } catch (err) {

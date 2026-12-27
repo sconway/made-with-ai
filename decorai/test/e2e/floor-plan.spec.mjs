@@ -5579,7 +5579,7 @@ test('every room is rendered in the home’s style, two at a time, once the cost
   await expect(gallery(page).locator('[data-state="done"]')).toHaveCount(3);
   for (const { prompt } of asked) expect(prompt).toContain('modern farmhouse interior');
   expect(asked.filter(({ prompt }) => prompt.includes('Bedroom, about'))).toHaveLength(1);
-  await expect(galleryNote(page)).toContainText('kept only until you close or reload this tab');
+  await expect(galleryNote(page)).toContainText('Renders are kept with this plan, on this device only.');
   await expect(galleryGo(page)).toBeDisabled();
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/gallery-done.png` });
 
@@ -5730,4 +5730,115 @@ test('on a phone the gallery says what it costs and its buttons fit', async ({ b
   for (const b of await gallery(page).locator('button:visible').all()) { const box = await b.boundingBox(); expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x + box.width).toBeLessThanOrEqual(width); }
   await page.screenshot({ path: `${process.env.SHOTS || test.info().outputDir}/gallery-phone-big.png` });
   await context.close();
+});
+
+// ── Renders kept with their plan ───────────────────────────────────────────
+const doneCards = (page) => gallery(page).locator('[data-state="done"]:visible');
+const reload = async (page) => { await page.reload(); await ready(page); };
+const closeGallery = async (page) => { await gallery(page).locator('.rr-close').click(); await expect(gallery(page)).toHaveCount(0); };
+/** Everything kept on this device for renders: its keys. */
+const keptKeys = (page) => page.evaluate(async () => { const { withStore } = await import('/src/sessionStore.js'); return (await withStore('readonly', (s) => s.getAllKeys())).filter((k) => String(k).startsWith('render:')); });
+
+test('renders are there after a reload, before and after the plan is first saved, and go when it is deleted', async ({ page }) => {
+  const seen = await openEditor(page);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR); // as a ready-made plan is opened: nothing changed in it yet
+  await openGallery(page);
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(2);
+  await asked[0].done(); await asked[1].done();
+  await expect(doneCards(page)).toHaveCount(2);
+  await expect.poll(async () => (await keptKeys(page)).length).toBe(2);
+  await closeGallery(page);
+  await page.waitForTimeout(500); // the draft
+
+  await reload(page);
+  await expect(page.locator('.toast')).toContainText('Your unsaved changes are back');
+  await openGallery(page);
+  await expect(doneCards(page)).toHaveCount(2);
+  await expect(gallery(page).locator('#rg-style option:checked')).toHaveText('Modern (2 rendered)');
+  await expect(galleryNote(page)).toHaveText('Renders are kept with this plan, on this device only. Download the ones you want elsewhere.');
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/kept.png` });
+
+  // One on its way while the plan is saved for the first time ends up with it
+  await galleryCard(page, 'Hall').locator('input').check();
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(3);
+  await closeGallery(page);
+  await page.locator('#layout-name-display').fill('My house');
+  await page.locator('#layout-save-btn').click();
+  await expect(page.locator('.toast').filter({ hasText: 'Layout saved.' })).toBeVisible();
+  await asked[2].done();
+  await expect.poll(async () => (await keptKeys(page)).filter((k) => k.includes(' new ')).length).toBe(3);
+  expect(await keptKeys(page)).toHaveLength(3);
+  const saved = await state(page);
+  await reload(page);
+  await load(page, saved, { id: 'new', name: 'My house' });
+  await openGallery(page);
+  await expect(doneCards(page)).toHaveCount(3);
+  await closeGallery(page);
+  await page.locator('#generate-3d-room-btn').evaluate((el) => el.click());
+  await expect(page.locator('.rr-history button')).toHaveCount(1); // Render a room has them too
+  await page.keyboard.press('Escape');
+
+  // Nobody else's account sees them, and another plan has none
+  expect(await page.evaluate(async () => {
+    const r = await import('/src/room3d/renders.js'), key = r.planKeyOf('someone-else', 'new');
+    await r.loadRenders(key);
+    return r.rendersOfPlan(key).length;
+  })).toBe(0);
+
+  await page.getByRole('button', { name: /^Open My layouts/ }).click();
+  await page.locator('.my-layouts-delete-btn').click();
+  await expect(page.locator('#confirm-modal')).toContainText('any renders of it kept on this device');
+  await page.locator('#confirm-modal').getByRole('button', { name: 'Delete' }).click();
+  await expect.poll(async () => (await keptKeys(page)).length).toBe(0);
+  expect(asked).toHaveLength(3);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a render of a room that has since gone is still in the gallery, and can’t be paid for again', async ({ page }) => {
+  await openEditor(page);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR, { id: 'l1', name: 'Home' });
+  await openGallery(page);
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(2);
+  await asked[0].done(); await asked[1].done();
+  await expect.poll(async () => (await keptKeys(page)).length).toBe(2);
+  await reload(page);
+  await load(page, { ...NAMED_PAIR, corners: NAMED_PAIR.corners.filter((c) => c.id[0] === 'h'), walls: NAMED_PAIR.walls.filter((w) => w.id.startsWith('hw')) }, { id: 'l1', name: 'Home' });
+  await openGallery(page);
+  await expect(gallery(page).locator('.rg-room-said', { hasText: 'Not in the plan now' })).toHaveCount(2);
+  await expect(galleryCard(page, 'Bedroom').locator('input')).toBeHidden();
+  await galleryCard(page, 'Bedroom').locator('.rg-picture').click();
+  await expect(page.locator('.rg-big-name')).toHaveText('Bedroom, Modern');
+  await page.keyboard.press('Escape');
+  await gallery(page).locator('#rg-style').selectOption('coastal');
+  await expect(galleryCard(page, 'Bedroom')).toBeHidden(); // not in this style
+});
+
+test('when a render can’t be kept, the gallery says to download it, and the oldest go once there are too many', async ({ page }) => {
+  await openEditor(page);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR);
+  await page.evaluate(() => { const put = IDBObjectStore.prototype.put; window.full = true; IDBObjectStore.prototype.put = function (value, key) { if (window.full && String(key).startsWith('render:')) throw new DOMException('Full', 'QuotaExceededError'); return put.call(this, value, key); }; });
+  await openGallery(page);
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(2);
+  await asked[0].done(); await asked[1].done();
+  await expect(galleryNote(page)).toHaveText('Some renders couldn’t be kept on this device. Download them before you close or reload this tab.');
+  await expect(doneCards(page)).toHaveCount(2);
+
+  const kept = await page.evaluate(async () => {
+    window.full = false;
+    const r = await import('/src/room3d/renders.js'), { withStore } = await import('/src/sessionStore.js');
+    const at = (who, n) => r.addRender({ renderKey: r.renderKeyOf(who, 'p', 'f', 'room'), name: 'Room' }, { url: `data:,${n}`, viewLabel: '', styleLabel: 'Modern' });
+    await at('neighbor', 0).keeping;
+    for (let n = 0; n < 153; n++) { await at('many', n).keeping; await new Promise((resolve) => setTimeout(resolve, 2)); }
+    const keys = (await withStore('readonly', (s) => s.getAllKeys())).filter((k) => String(k).startsWith('render:'));
+    const mine = keys.filter((k) => k.startsWith('render:many ')), first = await withStore('readonly', (s) => s.get(mine[0]));
+    return [mine.length, first.url, keys.filter((k) => k.startsWith('render:neighbor ')).length];
+  });
+  expect(kept).toEqual([150, 'data:,3', 1]);
 });

@@ -1,24 +1,114 @@
 // What "Render a room" (dialog.js) and "Render every room" (gallery.js) share: the renders
-// made so far, which are kept nowhere else, and the ways of their windows.
+// made so far, and the ways of their windows. Renders are paid for, so they're kept on this
+// device, with the plan they're of. They never leave it, and nothing here may break the app
+// if they can't be kept.
+import { withStore, toDurableImage } from '../sessionStore.js';
+
+/** The most kept for an account. The oldest go first: they're a couple of megabytes each. */
+const MOST = 150;
+
+/** What a plan's renders go under, and one room's. Accounts sharing a browser never see each other's. */
+export const planKeyOf = (owner, plan) => `${owner} ${plan} `;
+export const renderKeyOf = (owner, plan, floor, room) => `${planKeyOf(owner, plan)}${floor} ${room}`;
 
 /**
- * Remembered between openings, while the page is open.
- * `renders`: a room's `renderKey` → [{ url, viewLabel, styleLabel }], oldest first.
+ * Those of the plans opened since the page was.
+ * `renders`: a room's `renderKey` → [{ id, url, viewLabel, styleLabel, roomName, kept }], oldest
+ *   first. `kept` is false if it's only in this tab.
  * `making`: a room's `renderKey` → a promise that settles once the render on its way is in, or has failed.
  */
 export const memory = { styleId: 'modern', renders: new Map(), making: new Map() };
 
-export const rendersFor = (room) => memory.renders.get(room.renderKey || room.key) || [];
-export const addRender = (room, entry) => memory.renders.set(room.renderKey || room.key, [...rendersFor(room), entry]);
+/** Plans' keys that have changed, as when one is first saved, for renders that were on their way. */
+const moved = new Map();
+function keyNow(key) {
+    for (let from = [...moved.keys()].find((k) => key.startsWith(k)); from; from = [...moved.keys()].find((k) => key.startsWith(k))) key = moved.get(from) + key.slice(from.length);
+    return key;
+}
+
+const within = (prefix) => IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+const timeOf = (key) => parseInt(key.slice(key.lastIndexOf(' ') + 1), 10);
+
+/** One at a time, so a plan's renders aren't moved before the last one is in. Resolves to null if it fails. */
+let queue = Promise.resolve();
+function inTurn(what, fn) {
+    queue = queue.then(fn).catch((err) => { console.warn(`[renders] Could not ${what}:`, err); return null; });
+    return queue;
+}
+
+export const rendersFor = (room) => memory.renders.get(keyNow(room.renderKey)) || [];
+
+/** Remember a render at once, and keep it on the device. Resolves once `entry.kept` says whether it could be. */
+export function addRender(room, { url, viewLabel, styleLabel }) {
+    const entry = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, url, viewLabel, styleLabel, roomName: room.name || '' };
+    const key = keyNow(room.renderKey);
+    memory.renders.set(key, [...rendersFor(room), entry]);
+    entry.keeping = inTurn('keep a render', async () => {
+        const lasting = await toDurableImage(url), { keeping: _keeping, kept: _kept, ...record } = entry;
+        if (!lasting.startsWith('data:')) return; // a link, which would stop working
+        const now = keyNow(key), account = `render:${now.slice(0, now.indexOf(' ') + 1)}`;
+        await withStore('readwrite', (store) => store.put({ ...record, url: lasting }, `render:${now} ${entry.id}`));
+        entry.kept = true;
+        const all = await withStore('readonly', (store) => store.getAllKeys(within(account)));
+        if (all.length > MOST) await withStore('readwrite', (store) => { for (const old of all.sort((a, b) => timeOf(a) - timeOf(b)).slice(0, all.length - MOST)) store.delete(old); });
+    }).then(() => { entry.kept ||= false; });
+    return entry;
+}
+
+/** Bring back a plan's renders from before the page was last opened. */
+export function loadRenders(planKey) {
+    return inTurn('read the renders', async () => {
+        const keys = await withStore('readonly', (store) => store.getAllKeys(within(`render:${planKey}`)));
+        for (const key of keys.sort((a, b) => timeOf(a) - timeOf(b))) {
+            const cut = key.lastIndexOf(' '), room = key.slice('render:'.length, cut), id = key.slice(cut + 1), there = memory.renders.get(room) || [];
+            if (there.some((entry) => entry.id === id)) continue;
+            const record = await withStore('readonly', (store) => store.get(key));
+            if (typeof record?.url === 'string') memory.renders.set(room, [...there, { ...record, id, kept: true }].sort((a, b) => parseInt(a.id, 10) - parseInt(b.id, 10)));
+        }
+    });
+}
+
+/** A plan's renders by room, whether or not it still has the room: [renderKey, renders]. */
+export const rendersOfPlan = (planKey) => [...memory.renders].filter(([key]) => key.startsWith(planKey));
+
+/** A plan goes by another key now, and its renders with it. `copy`: the one with the old key is still there too. */
+export function moveRenders(from, to, { copy = false } = {}) {
+    if (from === to) return null;
+    for (const [key, entries] of rendersOfPlan(from)) {
+        const there = to + key.slice(from.length);
+        memory.renders.set(there, [...(memory.renders.get(there) || []), ...entries]);
+        if (!copy) memory.renders.delete(key);
+    }
+    if (!copy) {
+        for (const [key, making] of [...memory.making]) if (key.startsWith(from)) { memory.making.delete(key); memory.making.set(to + key.slice(from.length), making); }
+        moved.set(from, to);
+    }
+    return inTurn('move the renders', () => withStore('readwrite', (store) => {
+        const reading = store.openCursor(within(`render:${from}`));
+        reading.onsuccess = () => {
+            const at = reading.result;
+            if (!at) return;
+            store.put(at.value, `render:${to}${at.key.slice(`render:${from}`.length)}`);
+            if (!copy) at.delete();
+            at.continue();
+        };
+    }));
+}
+
+/** A plan was deleted: its renders go too. */
+export function removeRenders(planKey) {
+    for (const [key] of rendersOfPlan(planKey)) memory.renders.delete(key);
+    return inTurn('remove the renders', () => withStore('readwrite', (store) => store.delete(within(`render:${planKey}`))));
+}
 
 // Leaving the page would lose what's being made, and it has been paid for
 if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('beforeunload', (e) => { if (memory.making.size) e.preventDefault(); });
 
 /** `make()`, remembered as on its way for this room until it settles. */
 export function whileMaking(room, make) {
-    const key = room.renderKey || room.key, made = make();
-    const settled = made.then(() => {}, () => {}).finally(() => { if (memory.making.get(key) === settled) memory.making.delete(key); });
-    memory.making.set(key, settled);
+    const made = make();
+    const settled = made.then(() => {}, () => {}).finally(() => { for (const [key, making] of memory.making) if (making === settled) memory.making.delete(key); });
+    memory.making.set(keyNow(room.renderKey), settled);
     return made;
 }
 

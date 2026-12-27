@@ -10,6 +10,7 @@ import {
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
+import { loadRenders, moveRenders, planKeyOf, removeRenders, renderKeyOf } from './room3d/renders.js';
 import { mirroredPiece, turnPlan } from './planTurn.js';
 import { boxOf, gapsFor, lineUp, linesFor } from './lineUp.js';
 import { FURNITURE_SETS, layOut, setPicture, setWords } from './furnitureSets.js';
@@ -2321,7 +2322,7 @@ const FloorPlanEditor = (() => {
             importedElementsHTML: [],
             roomNames: {}
         });
-        if (floors.length < 2) plan = { ...UNSAVED };
+        if (floors.length < 2) plan = unsaved();
 
         // Room names: a name that sits inside an enclosed room names that room; the rest stay as labels
         const faces = findEnclosedRoomFaces();
@@ -8698,7 +8699,7 @@ const FloorPlanEditor = (() => {
                     if (data.state.unit) setUnit(data.state.unit);
                     restoreState(data.state);
                     materials = materialsIn(data.state);
-                    plan = { ...UNSAVED };
+                    plan = unsaved();
                     showLayoutFileMessage('Layout loaded from file.');
                 } else {
                     showLayoutFileMessage('Not a valid DecorAIt layout file.');
@@ -8948,18 +8949,15 @@ const FloorPlanEditor = (() => {
         keepImagePanel(imageId);
     }
 
-    const UNSAVED = { id: null, name: '' };
-    /** The plan in the account that this one is: saving updates it. UNSAVED until it's saved. */
-    let plan = { ...UNSAVED };
+    /** `rendersOf`: what its renders go under (room3d/renders.js): its id, once it has one. */
+    const unsaved = () => ({ id: null, name: '', rendersOf: newId('plan') });
+    /** The plan in the account that this one is: saving updates it. unsaved() until it's saved. */
+    let plan = unsaved();
 
     /** Whose plan is in the editor: the account it was last opened for, until that one signs out. */
     let shownTo = null;
     /** Nothing drawn, and not a plan from the account. */
     const isBlank = () => !plan.id && floors.length < 2 && [corners, walls, furniture, labels, freeformOpenings, referenceImages, importedElements].every((items) => !items.length);
-
-    /** Which plan the renders made here are of. Two from the same ready-made plan have the same rooms' keys. */
-    let rendersOf = 'first';
-    const renderKeyOf = (floor, room) => `${rendersOf} ${floor.id} ${room.key}`;
 
     /** Show a plan as just opened: nothing to undo, nothing unsaved. `saved`: its { id, name } in the account. */
     function openPlan(state, saved) {
@@ -8969,8 +8967,8 @@ const FloorPlanEditor = (() => {
         if (state.unit) setUnit(state.unit);
         restoreState({ wallThickness: DEFAULT_WALL_THICKNESS, ...state });
         materials = materialsIn(state);
-        plan = { ...UNSAVED, ...saved };
-        rendersOf = saved?.id || newId('plan');
+        plan = { ...unsaved(), ...saved };
+        if (plan.id) plan.rendersOf = plan.id;
         undoStack = [];
         redoStack = [];
         hasUnsavedChanges = false;
@@ -9036,7 +9034,7 @@ const FloorPlanEditor = (() => {
         addToHistory();
         restoreFloor({ ...EMPTY_PLAN, ceiling }); // like the walls' thickness, it stays
         // What's drawn next is a new plan, not a new version of this one
-        if (floors.length < 2) plan = { ...UNSAVED };
+        if (floors.length < 2) plan = unsaved();
     }
     
     // ── Floors ──
@@ -9233,6 +9231,19 @@ const FloorPlanEditor = (() => {
         return planIn3D(floor, { perFoot: scale, unit, thickness: wallThickness, nameRoom: inferRoomName });
     }
 
+    /** Bring back the renders of the plan that's open. Resolves to whose it is and which. */
+    async function rendersReady() {
+        const owner = shownTo, of = plan;
+        // Without them, if the browser's store doesn't answer
+        await Promise.race([loadRenders(planKeyOf(owner, of.rendersOf)), new Promise(resolve => setTimeout(resolve, 4000))]);
+        return { owner, of };
+    }
+
+    /** A plan with a render is worth keeping, even a ready-made one that nothing was changed in: the render is found by it. */
+    function renderMade(of) {
+        if (of === plan && !of.id) markChanged();
+    }
+
     /** `own`: what someone walking through the 3D view sees, to start with (see live.js). */
     async function openRoom3DModal(own) {
         const faces = findEnclosedRoomFaces();
@@ -9244,15 +9255,18 @@ const FloorPlanEditor = (() => {
             import('./room3d/dialog.js'),
             import('./room3d/scene.js')
         ]);
-        const plan = buildRenderPlan(inferRoomName);
+        const { owner, of } = await rendersReady();
+        if (shownTo !== owner || plan !== of || document.querySelector('.rr-modal')) return;
+        const built = buildRenderPlan(inferRoomName);
         // start with the biggest room
-        plan.rooms.sort((a, b) => {
+        built.rooms.sort((a, b) => {
             const area = (r) => Math.abs(r.points.reduce((s, p, i) => { const q = r.points[(i + 1) % r.points.length]; return s + p.x * q.y - q.x * p.y; }, 0));
             return area(b) - area(a);
         });
-        for (const r of plan.rooms) r.renderKey = renderKeyOf(currentFloor(), r);
-        const seen = own && plan.rooms.find(r => r.key === own.roomKey);
-        openRoomRenderDialog(plan, {
+        for (const r of built.rooms) r.renderKey = renderKeyOf(owner, of.rendersOf, floorId, r.key);
+        const seen = own && built.rooms.find(r => r.key === own.roomKey);
+        openRoomRenderDialog(built, {
+            onMade: () => renderMade(of),
             ...(seen ? { initialRoomId: seen.id, initialView: own.view } : {}),
             styleId: homeStyle,
             generate: async (guide, opts) => {
@@ -9266,13 +9280,13 @@ const FloorPlanEditor = (() => {
 
     /** Renders of the whole home, every floor of it (see room3d/gallery.js). */
     async function openRenderAll() {
-        const owner = shownTo;
+        const { owner, of } = await rendersReady();
         const [{ openRenderGallery, roomsToRender }, { inferRoomName }] = await Promise.all([import('./room3d/gallery.js'), import('./room3d/scene.js')]);
-        if (shownTo !== owner || document.querySelector('.rr-modal')) return;
+        if (shownTo !== owner || plan !== of || document.querySelector('.rr-modal')) return;
         const all = floors.map(f => {
             const built = f.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(f);
             // Copies: a floor put away is built once, and kept
-            const rooms = built.rooms.map(r => ({ ...r, name: r.name || inferRoomName(built, r), renderKey: renderKeyOf(f, r) }));
+            const rooms = built.rooms.map(r => ({ ...r, name: r.name || inferRoomName(built, r), renderKey: renderKeyOf(owner, of.rendersOf, f.id, r.key) }));
             return { name: f.name, plan: { ...built, rooms }, upstairs: isUpstairs(f) };
         });
         if (!roomsToRender(all).length) {
@@ -9280,6 +9294,8 @@ const FloorPlanEditor = (() => {
             return;
         }
         openRenderGallery(all, {
+            planKey: planKeyOf(owner, of.rendersOf),
+            onMade: () => renderMade(of),
             styleId: homeStyle,
             generate: async (guide, opts) => {
                 if (typeof window.__decoraitGenerateRoomRender !== 'function') throw new Error('Image generation is unavailable right now.');
@@ -11736,7 +11752,10 @@ const FloorPlanEditor = (() => {
      * may be open by now, and anything drawn since is still unsaved.
      */
     function markSaved(state, savedPlan, { id, name }) {
-        Object.assign(savedPlan, { id, name });
+        const { rendersOf, id: was } = savedPlan;
+        Object.assign(savedPlan, { id, name, rendersOf: id });
+        // Saved over another plan, the one it was opened from still has its renders
+        moveRenders(planKeyOf(draftOwner(), rendersOf), planKeyOf(draftOwner(), id), { copy: !!was });
         if (savedPlan !== plan) return;
         if (!sameState(state, saveState())) { markChanged(); return; }
         hasUnsavedChanges = false;
@@ -11745,7 +11764,8 @@ const FloorPlanEditor = (() => {
 
     /** A plan was deleted from the account: if it's this one, saving makes a new one. */
     function forgetSaved(id) {
-        if (plan.id === id) plan.id = null;
+        if (plan.id === id) Object.assign(plan, { id: null, rendersOf: newId('plan') });
+        removeRenders(planKeyOf(draftOwner(), id));
     }
 
     // Public API
