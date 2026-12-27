@@ -8054,13 +8054,12 @@ const FloorPlanEditor = (() => {
         }
 
         for (const fo of freeformOpenings) {
-            const cx = fo.x + fo.width / 2;
-            const cy = fo.y + fo.height / 2;
+            const { cx, cy, widthPx } = freeOpeningSpot(fo);
             const entry = {
                 type: fo.type,
                 centerX: cx,
                 centerY: cy,
-                widthFeet: Math.max(fo.width, fo.height) / scale
+                widthFeet: widthPx / scale
             };
             if (fo.type === 'door') allDoors.push(entry);
             else allWindows.push(entry);
@@ -8241,6 +8240,11 @@ const FloorPlanEditor = (() => {
         });
     }
     
+    /** The middle and width of a free-standing door or window. */
+    function freeOpeningSpot({ start, end }) {
+        return { cx: (start.x + end.x) / 2, cy: (start.y + end.y) / 2, widthPx: Math.hypot(end.x - start.x, end.y - start.y) };
+    }
+
     function getAllDoorPositions() {
         const doors = [];
         for (const w of walls) {
@@ -8262,12 +8266,15 @@ const FloorPlanEditor = (() => {
         }
         for (const fo of freeformOpenings) {
             if (fo.type !== 'door') continue;
-            doors.push({
-                cx: fo.x + fo.width / 2,
-                cy: fo.y + fo.height / 2,
-                widthPx: Math.max(fo.width, fo.height),
-                normalX: 0, normalY: -1, wallAngle: 0
-            });
+            const spot = freeOpeningSpot(fo);
+            const angle = Math.atan2(fo.end.y - fo.start.y, fo.end.x - fo.start.x);
+            // It opens into the room, whichever way it was drawn
+            const room = getRoomBounds();
+            const inward = room
+                ? ((room.minX + room.maxX) / 2 - spot.cx) * -Math.sin(angle) + ((room.minY + room.maxY) / 2 - spot.cy) * Math.cos(angle)
+                : 1;
+            const side = inward < 0 ? -1 : 1;
+            doors.push({ ...spot, normalX: -Math.sin(angle) * side, normalY: Math.cos(angle) * side, wallAngle: angle });
         }
         return doors;
     }
@@ -8284,7 +8291,7 @@ const FloorPlanEditor = (() => {
         }
         for (const fo of freeformOpenings) {
             if (fo.type !== 'window') continue;
-            wins.push({ cx: fo.x + fo.width / 2, cy: fo.y + fo.height / 2, widthPx: Math.max(fo.width, fo.height) });
+            wins.push(freeOpeningSpot(fo));
         }
         return wins;
     }

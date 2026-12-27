@@ -593,3 +593,70 @@ test('saving again just saves; renaming renames; only another plan\'s name asks 
   await expect.poll(() => seen.saves.at(-1).method).toBe('POST');
   expect(seen.errors).toEqual([]);
 });
+
+test('angled furniture turns the same way in the 3D view as on the plan', async ({ page }) => {
+  await openEditor(page);
+  // Seen from the south, a sofa turned clockwise has its right end nearest: it shows lower on that side.
+  const shares = await page.evaluate(async () => {
+    const { renderGuide } = await import('/src/room3d/scene.js');
+    const points = [[0, 0], [20, 0], [20, 20], [0, 20]].map(([x, y]) => ({ x, y }));
+    const room = { id: 'r', key: 'r', name: '', points };
+    const walls = points.map((a, i) => ({ a, b: points[(i + 1) % 4], thickness: 0.375, openings: [] }));
+    const view = { pos: { x: 10, y: 19 }, look: { x: 10, y: 1 }, fov: 84, label: 'From the south' };
+    const pixels = async (rotation) => {
+      const furniture = rotation === null ? [] : [{ typeId: 'sofa', cx: 10, cy: 9, w: 8, h: 1.5, rotation }];
+      const img = new Image();
+      img.src = renderGuide({ rooms: [room], walls, furniture, unit: 'ft' }, room, view);
+      await img.decode();
+      const c = document.createElement('canvas');
+      c.width = img.width; c.height = img.height;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      return ctx.getImageData(0, 0, c.width, c.height);
+    };
+    const empty = await pixels(null);
+    /** How low the furniture reaches in each half of the picture, 0 to 1. */
+    const lowest = async (rotation) => {
+      const { data, width, height } = await pixels(rotation);
+      const low = [0, 0];
+      for (let i = 0; i < data.length; i += 4) {
+        if (Math.abs(data[i] - empty.data[i]) + Math.abs(data[i + 1] - empty.data[i + 1]) + Math.abs(data[i + 2] - empty.data[i + 2]) < 40) continue;
+        const x = (i / 4) % width, y = Math.floor(i / 4 / width);
+        low[x < width / 2 ? 0 : 1] = Math.max(low[x < width / 2 ? 0 : 1], y / height);
+      }
+      return low;
+    };
+    return { straight: await lowest(0), clockwise: await lowest(35), counter: await lowest(-35) };
+  });
+  expect(Math.abs(shares.straight[0] - shares.straight[1])).toBeLessThan(0.02);
+  expect(shares.clockwise[1]).toBeGreaterThan(shares.clockwise[0] + 0.05);
+  expect(shares.counter[0]).toBeGreaterThan(shares.counter[1] + 0.05);
+});
+
+test('feng shui gives the same advice for a free-standing door as for one in the wall', async ({ page }) => {
+  const seen = await openEditor(page);
+  // A chair right inside a door in the bottom wall, and a bed whose advice goes by where the door and window are.
+  const furniture = [
+    { id: 'chair', typeId: 'armchair', name: 'Armchair', x: 700, y: 820, width: 120, height: 120, rotation: 0 },
+    { id: 'bed', typeId: 'queen-bed', name: 'Queen Bed', x: 520, y: 520, width: 250, height: 300, rotation: 0 },
+  ];
+  const inWall = (type, position) => ({ id: type, type, position, width: 150 });
+  const loose = (type, x1, y1, x2, y2) => ({ id: type, type, start: { x: x1, y: y1 }, end: { x: x2, y: y2 } });
+  // The panel shows one suggestion per item; the console has every rule it broke, and the score.
+  const judged = async (walls, freeformOpenings = []) => {
+    await load(page, square(walls, { furniture, freeformOpenings }));
+    const logged = page.waitForEvent('console', (m) => m.text().startsWith('[Feng Shui]'));
+    await page.locator('#feng-shui-btn').click();
+    const { score, issueBreakdown } = await (await logged).args()[1].jsonValue();
+    await page.locator('#feng-shui-close-btn').click();
+    return { score, issueBreakdown };
+  };
+  const inTheWall = await judged([{}, {}, { openings: [inWall('door', 0.5)] }, { openings: [inWall('window', 0.5)] }]);
+  expect(inTheWall.issueBreakdown.find((i) => i.item === 'Armchair').rules).toEqual(expect.arrayContaining(['Door clearance', 'Pathway blocked']));
+  // Drawn either way, a door opens into the room.
+  for (const door of [loose('door', 675, 1000, 825, 1000), loose('door', 825, 1000, 675, 1000)]) {
+    expect(await judged([], [door, loose('window', 500, 675, 500, 825)])).toEqual(inTheWall);
+  }
+  expect(await judged([])).not.toEqual(inTheWall);
+  expect(seen.errors).toEqual([]);
+});

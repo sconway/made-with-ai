@@ -316,7 +316,7 @@ export function renderGuide(plan, room, view) {
 
     // Furniture in every room (stairs as real steps)
     for (const f of plan.furniture) {
-        const rot = -(f.rotation || 0) * Math.PI / 180;
+        const rot = (f.rotation || 0) * Math.PI / 180; // clockwise on the plan, once the picture is flipped below
         if (f.typeId === 'stairs') {
             const run = Math.max(f.w, f.h), width = Math.min(f.w, f.h), alongX = f.w >= f.h;
             const steps = Math.max(4, Math.round(run / (11 / 12)));
