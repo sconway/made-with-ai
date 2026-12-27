@@ -6714,6 +6714,16 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   pointer-events: none;
 }
 
+/* Dragged furniture in line with the rest, and how far it is from it (src/lineUp.js) */
+#furniture-guides { pointer-events: none; }
+#furniture-guides line { stroke: #c2410c; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+#furniture-guides .line-up { stroke-dasharray: 6 4; }
+#furniture-guides line.gap { stroke: #57534e; stroke-width: 1; }
+#furniture-guides rect.gap { fill: #57534e; }
+#furniture-guides line.is-equal { stroke: #c2410c; }
+#furniture-guides rect.is-equal { fill: #c2410c; }
+#furniture-guides text { fill: #fff; font-family: 'Inter', sans-serif; font-weight: 600; text-anchor: middle; dominant-baseline: central; }
+
 .wall-snap-indicator {
   fill: var(--success-500);
   stroke: var(--color-text-inverse);

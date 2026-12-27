@@ -4916,3 +4916,92 @@ for (const width of [375, 320]) test(`a plan is flipped from a phone’s options
   expect(cornersIn(await state(page))[0]).toEqual([2000, 500]);
   await context.close();
 });
+
+// ── Lining furniture up ────────────────────────────────────────────────────
+const guides = (page, kind = '') => page.locator(`#furniture-guides ${kind}`);
+const pieceOf = async (page, id) => (await state(page)).furniture.find((f) => f.id === id);
+/** One 30 by 20 ft room with a sofa in the middle and what's to be dragged. */
+const LOUNGE = { corners: [[0, 0], [1500, 0], [1500, 1000], [0, 1000]].map(([x, y], i) => ({ id: `c${i}`, x: x + 500, y: y + 500, wallIds: [] })), walls: [0, 1, 2, 3].map((i) => ({ id: `w${i}`, startId: `c${i}`, endId: `c${(i + 1) % 4}`, openings: [] })), labels: [], furniture: [['sofa', 1005, 900, 350, 150], ['coffee-table', 650, 1250, 200, 100]].map(([typeId, x, y, width, height], i) => ({ id: `f${i}`, typeId, name: typeId, x, y, width, height, rotation: 0 })) };
+/** Press on a piece and move by so many plan units, still holding it. */
+async function hold(page, id, dx, dy) {
+  const f = await pieceOf(page, id), from = await at(page, (f.x + f.width / 2) / 50, (f.y + f.height / 2) / 50), to = await at(page, (f.x + f.width / 2 + dx) / 50, (f.y + f.height / 2 + dy) / 50);
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  await page.mouse.move((from[0] + to[0]) / 2, (from[1] + to[1]) / 2);
+  await page.mouse.move(...to, { steps: 3 });
+}
+
+test('dragged furniture lines up with other furniture, shows how far it is, and is one step to undo', async ({ page }) => {
+  await openEditor(page);
+  await load(page, LOUNGE);
+  const before = await state(page);
+  // The table's middle to near the sofa's, below it
+  await hold(page, 'f1', 1180 - 750 + 6, -110);
+  expect((await pieceOf(page, 'f1')).x).toBe(1080); // 1005 + 175 - 100, which isn't on the grid
+  await expect(guides(page, '.line-up')).toHaveCount(1);
+  const labels = await guides(page, 'text').allTextContents();
+  expect(labels).toHaveLength(4);
+  const f = await pieceOf(page, 'f1');
+  expect(labels[2]).toBe(await page.evaluate(async (d) => (await import('/src/planGeometry.js')).formatLength(d / 50, 'ft'), f.y - 1050));
+  await shot(page, 'line-up');
+  await page.mouse.up();
+  await expect(guides(page, 'line')).toHaveCount(0);
+  expect((await pieceOf(page, 'f1')).x).toBe(1080);
+  await undo(page);
+  expect(await state(page)).toEqual(before);
+
+  // With Alt, it only goes by the grid
+  await page.keyboard.down('Alt');
+  await hold(page, 'f1', 1180 - 750 + 6, -110);
+  expect((await pieceOf(page, 'f1')).x % 12.5).toBe(0);
+  await expect(guides(page, '.line-up')).toHaveCount(0);
+  await page.mouse.up();
+  await page.keyboard.up('Alt');
+});
+
+test('against a wall, a nightstand evens up its gap with the one across the bed', async ({ page }) => {
+  await openEditor(page);
+  const pieces = [['queen-bed', 1003, 510, 250, 325], ['nightstand', 868, 510, 100, 100], ['nightstand', 1500, 800, 100, 100]];
+  await load(page, { ...LOUNGE, furniture: pieces.map(([typeId, x, y, width, height], i) => ({ id: `f${i}`, typeId, name: typeId, x, y, width, height, rotation: 0 })) });
+  // 35 on the left, so 35 on the right: at 1288, against the wall
+  await hold(page, 'f2', 1288 - 1500 + 5, 510 - 800 + 4);
+  const f = await pieceOf(page, 'f2');
+  expect(f.x).toBeCloseTo(1288, 5);
+  expect(f.y).toBeCloseTo((await state(page)).wallThickness / 2 + 500, 5);
+  await expect(guides(page, 'text.is-equal')).toHaveCount(2);
+  const [a, b] = await guides(page, 'text.is-equal').allTextContents();
+  expect(a).toBe('0\' 8"');
+  expect(b).toBe(a);
+  await shot(page, 'line-up-gap');
+  await page.mouse.up();
+});
+
+test('furniture in the next room is left out of it, and a drag that is cut short leaves nothing behind', async ({ page }) => {
+  await openEditor(page);
+  await load(page, HOME);
+  // The wardrobe, level with the armchair on the other side of the wall
+  const chair = await pieceOf(page, 'f3'), robe = await pieceOf(page, 'f8');
+  await hold(page, 'f8', -60, chair.y - robe.y + 4);
+  await expect(guides(page, 'text').first()).toBeVisible();
+  expect((await pieceOf(page, 'f8')).y).not.toBe(chair.y + 0.001);
+  const lines = await guides(page, '.line-up').evaluateAll((els) => els.map((e) => +e.getAttribute('x1')));
+  for (const x of lines) expect(x).toBeGreaterThan(1400);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(guides(page, 'line')).toHaveCount(0);
+  await page.mouse.up();
+});
+
+test('furniture lines up under a finger', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  await load(page, LOUNGE);
+  await page.waitForTimeout(300);
+  const from = await at(page, 15, 26), to = await at(page, 1184 / 50, 23.6);
+  await fingers(page, 'touchstart', [from]);
+  for (const t of [0.3, 0.7, 1]) await fingers(page, 'touchmove', [[from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t]]);
+  expect((await pieceOf(page, 'f1')).x).toBe(1080);
+  await expect(guides(page, '.line-up')).toHaveCount(1);
+  await shot(page, 'line-up-phone');
+  await fingers(page, 'touchend', [to]);
+  await expect(guides(page, 'line')).toHaveCount(0);
+  await context.close();
+});

@@ -11,6 +11,7 @@ import {
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
 import { mirroredPiece, turnPlan } from './planTurn.js';
+import { boxOf, gapsFor, lineUp, linesFor } from './lineUp.js';
 import { findTilt, offLevel } from './straighten.js';
 import { canFlatten, flattenPixels, roomAround, trueRatio } from './flatten.js';
 import { findCorners } from './findCorners.js';
@@ -794,6 +795,7 @@ const FloorPlanEditor = (() => {
         { keys: '⌘Z', desc: 'Undo' },
         { keys: '⌘⇧Z / ⌘Y', desc: 'Redo' },
         { keys: 'Arrow keys', desc: 'Move selection; with Shift, further' },
+        { keys: '⌥/Alt + drag', desc: 'Move furniture without lining it up' },
         { keys: '⌘C / ⌘V', desc: 'Copy / paste, walls and doors too' },
         { keys: '⌘A', desc: 'Select all' },
         { keys: '⌘D', desc: 'Duplicate selection, or the room you clicked' },
@@ -1642,7 +1644,7 @@ const FloorPlanEditor = (() => {
                     moveSelectedElements(dx, dy);
                     dragOffset = { x: pos.x, y: pos.y };
                 } else {
-                    moveFurniture(dragTarget.element, pos.x - dragOffset.x, pos.y - dragOffset.y);
+                    dragFurniture(dragTarget.element, pos.x - dragOffset.x, pos.y - dragOffset.y, e.altKey);
                 }
             } else if (dragTarget.type === 'label') {
                 if (selectedElements.length > 1) {
@@ -1901,6 +1903,7 @@ const FloorPlanEditor = (() => {
 
         isDragging = false;
         dragTarget = null;
+        endFurnitureDrag();
 
         // Clean up snap and angle indicators
         removeWallSnapIndicator();
@@ -6202,7 +6205,7 @@ const FloorPlanEditor = (() => {
         return snapToGrid ? gridPoint({ x, y }) : { x, y };
     }
 
-    /** Snap furniture position to align with a nearby wall. Returns adjusted {x, y} or null if not near any wall. */
+    /** Snap furniture position to align with a nearby wall. Returns adjusted {x, y}, with `holds` for the directions the wall settles, or null if not near any wall. */
     function snapFurnitureToWall(shape, x, y) {
         if (walls.length === 0) return null;
         const s = { x, y, width: shape.width, height: shape.height, rotation: shape.rotation || 0 };
@@ -6229,9 +6232,9 @@ const FloorPlanEditor = (() => {
         if (!bestWall || bestDist - halfThick >= snapDistance()) return null; // measured from the wall's face
         const vx = bestCorner.x - bestProj.x, vy = bestCorner.y - bestProj.y;
         const vlen = Math.sqrt(vx * vx + vy * vy);
-        if (vlen < 1e-9) return { x, y };
+        if (vlen < 1e-9) return { x, y, holds: { x: true, y: true } };
         const shift = (halfThick - bestDist) / vlen;
-        return { x: x + vx * shift, y: y + vy * shift };
+        return { x: x + vx * shift, y: y + vy * shift, holds: { x: Math.abs(vx) > vlen * 0.01, y: Math.abs(vy) > vlen * 0.01 } };
     }
 
     /** True if furniture is placed against a wall (min distance to any wall < 1 foot). Uses scale so threshold is meaningful. */
@@ -6426,6 +6429,66 @@ const FloorPlanEditor = (() => {
         let pos = snapFurniturePosition(x, y);
         const wallSnap = snapFurnitureToWall(item, pos.x, pos.y);
         if (wallSnap) pos = wallSnap;
+        placeFurniture(item, pos);
+        return { x: pos.x, y: pos.y, holds: wallSnap?.holds };
+    }
+
+    /** What the piece being dragged can line up with: nothing else moves meanwhile. */
+    let furnitureDrag = null;
+    /** Gaps wider than this (feet) aren't worth a number. */
+    const WIDEST_GAP = 15;
+
+    /** Move a piece with the pointer: against a wall, in line with the furniture round it, or on the grid. `loose` leaves the furniture out of it. */
+    function dragFurniture(item, x, y, loose = false) {
+        const at = moveFurniture(item, x, y);
+        if (furnitureDrag?.item !== item) {
+            furnitureDrag = {
+                item, rooms: findEnclosedRoomFaces(),
+                others: furniture.filter(f => f !== item).map(f => ({ box: boxOf(f), solid: !isRug(f.typeId) && !isOutOfTheWay(f.typeId), middle: { x: f.x + f.width / 2, y: f.y + f.height / 2 } })),
+            };
+        }
+        const roomAt = (p) => furnitureDrag.rooms.find(r => pointInPolygon(p.x, p.y, r.points));
+        const room = roomAt({ x: x + item.width / 2, y: y + item.height / 2 });
+        const near = furnitureDrag.others.filter(o => roomAt(o.middle) === room && (room || Math.hypot(o.middle.x - x, o.middle.y - y) < WIDEST_GAP * scale));
+        if (!loose) {
+            // Against a wall it can still line up along it
+            const free = { x: !at.holds?.x, y: !at.holds?.y };
+            const by = lineUp({ ...item, x: free.x ? x : at.x, y: free.y ? y : at.y }, near, snapDistance(), free);
+            if (by.x !== null || by.y !== null) placeFurniture(item, { x: by.x === null ? at.x : x + by.x, y: by.y === null ? at.y : y + by.y });
+        }
+        drawFurnitureGuides(loose ? [] : linesFor(item, near), gapsFor(item, near, walls, thicknessOf, WIDEST_GAP * scale));
+    }
+
+    function endFurnitureDrag() {
+        furnitureDrag = null;
+        document.getElementById('furniture-guides')?.remove();
+    }
+
+    function drawFurnitureGuides(lines, gaps) {
+        document.getElementById('furniture-guides')?.remove();
+        const layer = document.createElementNS('http://www.w3.org/2000/svg', 'g'), px = 1 / zoom;
+        layer.id = 'furniture-guides';
+        const add = (tag, attributes, text) => {
+            const el = layer.appendChild(document.createElementNS('http://www.w3.org/2000/svg', tag));
+            for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
+            if (text) el.textContent = text;
+        };
+        const line = (axis, along, a, b, more) => add('line', axis === 'x' ? { x1: along, x2: along, y1: a, y2: b, ...more } : { x1: a, x2: b, y1: along, y2: along, ...more });
+        for (const { axis, at, from, to } of lines) line(axis, at, from - 8 * px, to + 8 * px, { class: 'line-up' });
+        for (const { axis, from, to, at, equal } of gaps) {
+            const across = axis === 'x' ? 'y' : 'x', kind = equal ? 'gap is-equal' : 'gap';
+            line(across, at, from, to, { class: kind });
+            for (const end of [from, to]) line(axis, end, at - 4 * px, at + 4 * px, { class: kind });
+            const middle = (from + to) / 2, text = formatDimension((to - from) / scale), wide = text.length * 6.6 * px, long = (to - from) > (axis === 'x' ? wide + 10 * px : 22 * px);
+            // On its line if there's room, or else beside it
+            const spot = axis === 'x' ? { x: middle, y: long ? at : at - 14 * px } : { x: long ? at : at + wide / 2 + 9 * px, y: middle };
+            add('rect', { class: kind, x: spot.x - wide / 2 - 4 * px, y: spot.y - 8 * px, width: wide + 8 * px, height: 16 * px, rx: 4 * px });
+            add('text', { class: kind, x: spot.x, y: spot.y, 'font-size': 11 * px }, text);
+        }
+        document.getElementById('floor-plan-group').appendChild(layer);
+    }
+
+    function placeFurniture(item, pos) {
         item.x = pos.x;
         item.y = pos.y;
         
@@ -8576,6 +8639,7 @@ const FloorPlanEditor = (() => {
         cancelDrawing();
         isDragging = isRotating = isRotatingSelection = isScaling = isMarqueeSelecting = false;
         dragTarget = rotationTarget = wallDragSnapshot = marqueeStart = null;
+        endFurnitureDrag();
         removeMarqueeBox();
         document.querySelector('.ref-image-controls')?.remove();
         deselectAll();
