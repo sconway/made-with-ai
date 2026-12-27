@@ -1402,10 +1402,66 @@ test('the 3D view turns by mouse and keyboard without touching the plan, and Res
   expect(seen.errors).toEqual([]);
 });
 
+/** HOME with stairs, and a floor above it: two bedrooms, the stairs coming up in one. */
+const HOUSE = (() => {
+  const stairs = { id: 'st', typeId: 'stairs', name: 'Stairs', x: 1050, y: 1010, width: 300, height: 150, rotation: 0 };
+  const first = { ...HOME, furniture: [...HOME.furniture, stairs] };
+  const upstairs = {
+    ...HOME, furniture: [{ id: 'bed2', typeId: 'bed-queen', name: 'Queen Bed', x: 560, y: 560, width: 250, height: 333, rotation: 0 }],
+  };
+  return { ...first, floors: [{ id: 'floor-1', name: '1st floor' }, { id: 'floor-2', name: '2nd floor', plan: upstairs }] };
+})();
+
+test('the 3D view stacks every floor, follows changes on any of them, and can show just one', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, HOME);
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  const all = page.locator('#plan-3d-all');
+  await expect(all).toBeHidden(); // one floor
+  const single = await livePicture(page);
+
+  await load(page, HOUSE);
+  await expect(all).toHaveAttribute('aria-pressed', 'true');
+  const house = await livePicture(page);
+  expect(house).not.toBe(single);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/house.png` });
+  // Going upstairs on the plan doesn't change the house.
+  await goTo(page, '2nd floor');
+  await page.mouse.move(5, 5);
+  expect(await livePicture(page)).toBe(house);
+
+  await room(page, 32, 10, 40, 24);
+  expect(await livePicture(page), 'a room added upstairs').not.toBe(house);
+  await undo(page);
+  expect(await livePicture(page)).toBe(house);
+
+  await all.click();
+  await expect(all).toHaveAttribute('aria-pressed', 'false');
+  await page.mouse.move(5, 5);
+  const upstairs = await livePicture(page);
+  expect(upstairs).not.toBe(house);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/house-upstairs.png` });
+  await goTo(page, '1st floor');
+  await page.mouse.move(5, 5);
+  expect(await livePicture(page), 'the floor on the plan').not.toBe(upstairs);
+  await all.click();
+  await page.mouse.move(5, 5);
+  expect(await livePicture(page)).toBe(house);
+
+  // A floor that goes while another is on screen goes from the house too.
+  await (await floorsMenu(page)).getByRole('button', { name: 'Delete 2nd floor' }).click();
+  await expect(all).toBeHidden();
+  await page.keyboard.press('Escape');
+  await page.mouse.move(5, 5);
+  expect(await livePicture(page)).not.toBe(house);
+  expect(seen.errors).toEqual([]);
+});
+
 test('on a phone the 3D view shares the screen with the plan', async ({ page }) => {
   await openEditor(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await load(page, HOME);
+  await load(page, HOUSE);
   await page.locator('#plan-3d-btn').click();
   await expect(live(page)).toBeVisible();
   await page.waitForTimeout(400);
@@ -1415,7 +1471,7 @@ test('on a phone the 3D view shares the screen with the plan', async ({ page }) 
   expect(view.height).toBeGreaterThan(200);
   expect(view.width).toBeGreaterThan(380);
   expect(view.y).toBeGreaterThan(plan.y + plan.height);
-  for (const id of ['#plan-3d-close', '#plan-3d-render', '#plan-3d-btn']) await expect(page.locator(id)).toBeInViewport({ ratio: 1 });
+  for (const id of ['#plan-3d-close', '#plan-3d-render', '#plan-3d-btn', '#plan-3d-all']) await expect(page.locator(id)).toBeInViewport({ ratio: 1 });
 });
 
 test('without a subscription the 3D view is free, and Render a room in it asks to subscribe as Export does', async ({ page }) => {
@@ -1450,7 +1506,7 @@ test('on a phone held sideways the 3D view opens beside the plan, with finger-si
   await page.setViewportSize({ width: 844, height: 390 });
   await page.reload();
   await ready(page);
-  await load(page, HOME);
+  await load(page, HOUSE);
   await page.locator('#plan-3d-btn').tap();
   await expect(live(page)).toBeVisible();
   await page.waitForTimeout(400);

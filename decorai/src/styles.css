@@ -5599,8 +5599,12 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   background: var(--color-bg-primary);
   border-bottom: 1px solid var(--color-border-subtle);
 }
+.plan-3d-bar [hidden] { display: none; }
 .plan-3d-bar h3 {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   margin: 0;
   font-size: 0.875rem;
   font-weight: 600;
@@ -13218,6 +13222,7 @@ img.img-pending {
     border-top: 1px solid var(--color-border-subtle);
   }
   .plan-3d-bar { padding: 4px 8px; }
+  .plan-3d-bar:has(#plan-3d-all:not([hidden])) h3 { visibility: hidden; }  /* no room for it as well */
 
   /* Furniture: a sheet, closed to a bar, opened to most of the plan. */
   .furniture-panel,

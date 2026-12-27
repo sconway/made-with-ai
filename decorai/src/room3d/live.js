@@ -1,20 +1,21 @@
-// The live 3D view beside the floor plan: the whole floor from above, turned with
-// the mouse, a finger or the arrow keys. Walls between the camera and the rooms
+// The live 3D view beside the floor plan: one floor from above, or all of them
+// stacked, turned with the mouse, a finger or the arrow keys. Walls between the camera and the rooms
 // are cut down, so the inside always shows. Draws only when something changes.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { buildFloor, pointInPolygon, releaseFloors } from './scene.js';
+import { buildFloor, pointInPolygon, releaseFloors, stairwells, STOREY_FT } from './scene.js';
 
 const START = new THREE.Vector3(0.45, 1.05, 0.9).normalize(); // from the front, a little to the right
+const START_STACKED = new THREE.Vector3(0.5, 0.5, 0.9).normalize(); // lower, to see in under each floor
 const TURN = Math.PI / 18, ZOOM = 1.15;
 
 /**
  * @param {HTMLElement} host filled by the view
- * @param {() => object} getPlan the plan now (see scene.js)
+ * @param {() => object[]} getPlans the floors to show now, lowest first (see scene.js)
  * @param {{ onContent?: (hasAny: boolean) => void }} [options]
  * @returns {{ refresh: () => void, reset: () => void, destroy: () => void }} throws if the browser can't draw 3D
  */
-export function openLiveView(host, getPlan, { onContent } = {}) {
+export function openLiveView(host, getPlans, { onContent } = {}) {
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = true;
@@ -39,12 +40,13 @@ export function openLiveView(host, getPlan, { onContent } = {}) {
     controls.maxPolarAngle = Math.PI / 2 - 0.06; // never under the floor
     controls.minDistance = 4;
 
-    let floor = null, key = '', moved = false, frame = 0;
+    let levels = [], moved = false, frame = 0; // the floors, as built
+    const box = new THREE.Box3(); // around all of them
 
     function draw() {
         frame ||= requestAnimationFrame(() => {
             frame = 0;
-            for (const w of floor?.cut || []) {
+            for (const w of levels.flatMap((l) => l.cut)) {
                 const hidden = (camera.position.x - w.x) * w.out.x + (camera.position.z - w.z) * w.out.z > 0;
                 w.full.visible = !hidden;
                 w.low.visible = hidden;
@@ -67,16 +69,17 @@ export function openLiveView(host, getPlan, { onContent } = {}) {
         return cut;
     }
 
-    /** Bring the whole floor into view, keeping the direction it's seen from unless `turn`. */
+    /** Bring it all into view, keeping the direction it's seen from unless `turn`. */
     function fit(turn) {
-        if (!floor || floor.box.isEmpty()) return;
-        const ball = floor.box.getBoundingSphere(new THREE.Sphere());
-        const from = turn ? START.clone() : camera.position.clone().sub(controls.target).normalize();
-        controls.target.copy(ball.center).setY(Math.min(2, ball.center.y));
+        if (box.isEmpty()) return;
+        const stacked = levels.length > 1, ball = box.getBoundingSphere(new THREE.Sphere());
+        const from = turn ? (stacked ? START_STACKED : START).clone() : camera.position.clone().sub(controls.target).normalize();
+        controls.target.copy(ball.center);
+        if (!stacked) controls.target.y = Math.min(2, ball.center.y);
         // Far enough back that every corner of the home is inside the picture
         const right = new THREE.Vector3(0, 1, 0).cross(from).normalize(), up = from.clone().cross(right);
         const tall = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.92, wide = tall * camera.aspect;
-        const { min, max } = floor.box;
+        const { min, max } = box;
         let away = controls.minDistance;
         for (const x of [min.x, max.x]) for (const y of [min.y, max.y]) for (const z of [min.z, max.z]) {
             const corner = new THREE.Vector3(x, y, z).sub(controls.target);
@@ -89,29 +92,37 @@ export function openLiveView(host, getPlan, { onContent } = {}) {
     }
 
     function refresh() {
-        const plan = getPlan();
-        const now = JSON.stringify([plan.rooms.map((r) => [r.points, r.finish]), plan.walls, plan.furniture]);
-        if (now === key) return;
-        const first = !floor || floor.box.isEmpty();
-        key = now;
-        if (floor) { scene.remove(floor.root); floor.dispose(); }
-        floor = buildFloor(plan, { open: true });
-        // Plan y runs down the page: toward the viewer here, so left and right match the plan
-        floor.root.scale.z = -1;
-        floor.root.traverse((o) => { if (o.isMesh) { o.castShadow = !o.material.transparent; o.receiveShadow = true; } });
-        scene.add(floor.root);
-        floor.cut = outsideWalls(floor, plan.rooms);
-        floor.root.updateMatrixWorld(true);
-        floor.box = new THREE.Box3().setFromObject(floor.root);
-        onContent?.(!floor.box.isEmpty());
-        const ball = floor.box.getBoundingSphere(new THREE.Sphere());
+        const plans = getPlans();
+        const wells = plans.map((_, i) => (i ? stairwells(plans[i - 1]) : null));
+        const keys = plans.map((plan, i) => JSON.stringify([plan.rooms.map((r) => [r.points, r.finish]), plan.walls, plan.furniture, wells[i], i < plans.length - 1]));
+        if (keys.length === levels.length && keys.every((key, i) => key === levels[i].key)) return;
+        const before = levels, first = box.isEmpty(), turned = before.length > 0 && (before.length > 1) !== (plans.length > 1);
+        // Only what changed is built again: a drag on one floor leaves the others
+        levels = plans.map((plan, i) => {
+            const same = before[i]?.key === keys[i] ? before[i] : null;
+            if (same) return same;
+            const level = buildFloor(plan, { open: true, under: i < plans.length - 1, wells: wells[i] });
+            // Plan y runs down the page: toward the viewer here, so left and right match the plan
+            level.root.scale.z = -1;
+            level.root.position.y = i * STOREY_FT;
+            level.root.traverse((o) => { if (o.isMesh) { o.castShadow = !o.material.transparent; o.receiveShadow = true; } });
+            scene.add(level.root);
+            return Object.assign(level, { key: keys[i], cut: outsideWalls(level, plan.rooms) });
+        });
+        for (const level of before) if (!levels.includes(level)) { scene.remove(level.root); level.dispose(); }
+        scene.updateMatrixWorld(true);
+        box.makeEmpty();
+        for (const level of levels) box.expandByObject(level.root);
+        onContent?.(!box.isEmpty());
+        const ball = box.getBoundingSphere(new THREE.Sphere());
         const r = Math.max(ball.radius, 5);
         sun.target.position.copy(ball.center);
         sun.position.copy(ball.center).add(new THREE.Vector3(-0.55, 1.5, 0.5).multiplyScalar(r));
         Object.assign(sun.shadow.camera, { left: -r, right: r, top: r, bottom: -r, near: 0.1, far: r * 4 });
         sun.shadow.camera.updateProjectionMatrix();
         // Follow a growing plan until someone takes hold of the view
-        if (first || !moved) fit(first);
+        if (turned) moved = false; // one floor and a stack are looked at from different heights
+        if (first || !moved) fit(first || turned);
         else draw();
     }
 
@@ -164,7 +175,7 @@ export function openLiveView(host, getPlan, { onContent } = {}) {
             cancelAnimationFrame(frame);
             sizes.disconnect();
             controls.dispose();
-            floor?.dispose();
+            for (const level of levels) level.dispose();
             releaseFloors();
             renderer.dispose();
             renderer.forceContextLoss();

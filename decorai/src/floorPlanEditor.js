@@ -451,6 +451,11 @@ const FloorPlanEditor = (() => {
             toggleLive3D(false);
             document.getElementById('plan-3d-btn').focus();
         });
+        document.getElementById('plan-3d-all')?.addEventListener('click', (e) => {
+            const all = e.currentTarget;
+            all.setAttribute('aria-pressed', String(all.getAttribute('aria-pressed') !== 'true'));
+            live3D?.refresh();
+        });
         document.getElementById('plan-3d-reset')?.addEventListener('click', () => live3D?.reset());
         document.getElementById('plan-3d-render')?.addEventListener('click', () => {
             // The same window as in the Export menu, so the same rule
@@ -7943,7 +7948,9 @@ const FloorPlanEditor = (() => {
             return row;
         }));
         feather.replace();
+        document.getElementById('plan-3d-all').hidden = !many;
         renderGuide();
+        live3D?.refresh(); // a floor added or deleted needn't change the one on screen
     }
 
     /** Under the lowest floor there's nothing, so that one is lined up with the floor above it. */
@@ -7996,10 +8003,33 @@ const FloorPlanEditor = (() => {
     }
 
     // ── Render a room (3D) ────────────────────────────────────────────────
+    const onScreen = () => ({ walls, furniture, labels, freeformOpenings, roomNames, roomFinishes });
+
+    /** Floors that aren't on screen, as built for 3D. A floor put away is never changed, so once is enough. */
+    const waiting = new WeakMap();
+    function buildWaitingPlan({ plan }) {
+        const kept = waiting.get(plan);
+        if (kept?.thickness === wallThickness) return kept.built;
+        const byId = new Map(plan.corners.map(c => [c.id, c]));
+        const built = buildRenderPlan(() => '', {
+            walls: plan.walls.map(w => ({ ...w, start: byId.get(w.startId), end: byId.get(w.endId) })).filter(w => w.start && w.end),
+            furniture: plan.furniture || [], labels: plan.labels || [], freeformOpenings: plan.freeformOpenings || [],
+            roomNames: plan.roomNames || {}, roomFinishes: plan.roomFinishes || {},
+        });
+        waiting.set(plan, { thickness: wallThickness, built });
+        return built;
+    }
+
+    /** What the 3D view shows: every floor, lowest first, or only the one on screen. */
+    function floorsIn3D() {
+        const all = floors.length > 1 && document.getElementById('plan-3d-all').getAttribute('aria-pressed') === 'true';
+        return (all ? floors : [currentFloor()]).map(f => (f.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(f)));
+    }
+
     /** The whole floor in feet for the render dialog: rooms, walls with openings, furniture. */
-    function buildRenderPlan(inferRoomName) {
+    function buildRenderPlan(inferRoomName, { walls, furniture, labels, freeformOpenings, roomNames, roomFinishes } = onScreen()) {
         const ft = (v) => v / scale;
-        const faces = findEnclosedRoomFaces();
+        const faces = findRooms(walls, scale * scale * 2);
         const plan = {
             rooms: faces.map(face => {
                 const { key } = face;
@@ -8087,7 +8117,7 @@ const FloorPlanEditor = (() => {
         try {
             const { openLiveView } = await import('./room3d/live.js');
             if (turn !== live3DTurn) return;
-            live3D = openLiveView(document.getElementById('plan-3d-stage'), () => buildRenderPlan(() => ''), {
+            live3D = openLiveView(document.getElementById('plan-3d-stage'), floorsIn3D, {
                 onContent: (any) => say(any ? '' : 'Draw a room and it appears here.'),
             });
         } catch (err) {

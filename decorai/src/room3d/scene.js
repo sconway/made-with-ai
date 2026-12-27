@@ -288,6 +288,19 @@ function floorTexture(floor, turned) {
 /** Let go of a renderer that's done: the kept pictures would hold on to it. Another one just loads them again. */
 export function releaseFloors() { floorTextures.forEach((t) => t.dispose()); }
 
+/** From one floor to the next: the room's height and what's between them. */
+const BETWEEN_FLOORS_FT = 1;
+export const STOREY_FT = CEILING_FT + BETWEEN_FLOORS_FT;
+
+/** Where stairs come up through the floor above: their outline on the plan, a hair inside so it clears the walls. */
+export function stairwells(plan) {
+    return plan.furniture.filter(f => f.typeId === 'stairs').map((f) => {
+        const turn = (f.rotation || 0) * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
+        const w = Math.max(0.1, f.w / 2 - 0.05), h = Math.max(0.1, f.h / 2 - 0.05);
+        return [[-w, -h], [w, -h], [w, h], [-w, h]].map(([x, y]) => ({ x: f.cx + x * cos - y * sin, y: f.cy + x * sin + y * cos }));
+    });
+}
+
 /** What a wall shows of itself while it's cut away, so the room still has an edge. */
 const LOW_WALL_FT = 0.4;
 
@@ -296,9 +309,11 @@ const LOW_WALL_FT = 0.4;
  * @param {object} [options]
  * @param {object} [options.room] gets the warmer floor
  * @param {boolean} [options.open] for looking in from above: no ceilings, detailed furniture, and walls that can be cut away
+ * @param {boolean} [options.under] another floor stands on this one: its stairs go all the way up
+ * @param {Array<Array<{ x: number, y: number }>>} [options.wells] set when this floor stands on another: a solid floor, with these openings (see stairwells)
  * @returns {{ root: THREE.Group, walls: Array<{ wall: object, full: THREE.Group, low: THREE.Group }>, dispose: () => void }}
  */
-export function buildFloor(plan, { room = null, open = false } = {}) {
+export function buildFloor(plan, { room = null, open = false, under = false, wells = null } = {}) {
     const root = new THREE.Group();
     const disposables = [];
     const mat = (color, extra = {}) => { const m = new THREE.MeshStandardMaterial({ color, roughness: 0.92, ...extra }); disposables.push(m); return m; };
@@ -383,6 +398,16 @@ export function buildFloor(plan, { room = null, open = false } = {}) {
         shape.moveTo(r.points[0].x, r.points[0].y);
         for (let i = 1; i < r.points.length; i++) shape.lineTo(r.points[i].x, r.points[i].y);
         shape.closePath();
+        for (const well of wells || []) {
+            if (well.every(p => pointInPolygon(p.x, p.y, r.points))) shape.holes.push(new THREE.Path(well.map(p => new THREE.Vector2(p.x, p.y))));
+        }
+        if (wells) {
+            const base = new THREE.ExtrudeGeometry(shape, { depth: BETWEEN_FLOORS_FT - 0.05, bevelEnabled: false });
+            base.rotateX(-Math.PI / 2);
+            base.translate(0, -BETWEEN_FLOORS_FT, 0);
+            disposables.push(base);
+            root.add(new THREE.Mesh(base, wallMat));
+        }
         const floorGeo = new THREE.ShapeGeometry(shape);
         floorGeo.rotateX(-Math.PI / 2); // (x, y, 0) → (x, 0, -y): plan y → world -z, like the walls
         const ceilGeo = floorGeo.clone();
@@ -405,7 +430,7 @@ export function buildFloor(plan, { room = null, open = false } = {}) {
             const steps = Math.max(4, Math.round(run / (11 / 12)));
             const group = new THREE.Group();
             for (let i = 0; i < steps; i++) {
-                const h = ((i + 1) / steps) * CEILING_FT * 0.95;
+                const h = ((i + 1) / steps) * (under ? STOREY_FT : CEILING_FT * 0.95);
                 const depth = run / steps;
                 const geo = new THREE.BoxGeometry(alongX ? depth : width, h, alongX ? width : depth);
                 disposables.push(geo);
