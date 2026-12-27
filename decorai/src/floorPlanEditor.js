@@ -3284,7 +3284,8 @@ const FloorPlanEditor = (() => {
     function roomFor({ start, end }, wall) {
         const length = wallLengthOf(wall), along = (p) => ((p.x - wall.start.x) * (wall.end.x - wall.start.x) + (p.y - wall.start.y) * (wall.end.y - wall.start.y)) / length;
         const from = Math.max(0, Math.min(along(start), along(end))), to = Math.min(length, Math.max(along(start), along(end)));
-        if (to - from < scale || wall.openings.some(o => o.position * length + o.width / 2 > from + 1 && o.position * length - o.width / 2 < to - 1)) return null;
+        // Half of it has to fit. Any size will do: the image may not be to scale yet
+        if (to - from < Math.hypot(end.x - start.x, end.y - start.y) / 2 || wall.openings.some(o => o.position * length + o.width / 2 > from + 1 && o.position * length - o.width / 2 < to - 1)) return null;
         return { position: (from + to) / 2 / length, width: to - from };
     }
 

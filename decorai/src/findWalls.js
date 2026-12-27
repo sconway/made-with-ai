@@ -7,38 +7,70 @@
  * with the picture turned over its diagonal.
  */
 
-/** 1 where the picture is darker than the paper around it, however it's lit. */
-function inkOf({ data, width, height }) {
-    const gray = new Uint8Array(width * height);
-    for (let i = 0; i < gray.length; i++) gray[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
-    // The paper: what the lighter part of each tile is like, blended between tiles
+/** How light the paper is around each spot, `at(x, y)`: what the lighter part of each tile is like, blended between tiles. */
+function paperOf(shades, width, height) {
     const tile = Math.max(24, Math.ceil(Math.max(width, height) / 14)), across = Math.ceil(width / tile), down = Math.ceil(height / tile);
     const paper = new Float32Array(across * down);
     for (let ty = 0; ty < down; ty++) for (let tx = 0; tx < across; tx++) {
         const counts = new Uint32Array(256);
         let n = 0;
-        for (let y = ty * tile; y < Math.min(height, (ty + 1) * tile); y++) for (let x = tx * tile; x < Math.min(width, (tx + 1) * tile); x++) { counts[gray[y * width + x]]++; n++; }
+        for (let y = ty * tile; y < Math.min(height, (ty + 1) * tile); y++) for (let x = tx * tile; x < Math.min(width, (tx + 1) * tile); x++) { counts[shades[y * width + x]]++; n++; }
         let at = 255;
         for (let seen = counts[255]; seen < n * 0.2 && at > 0;) seen += counts[--at];
         paper[ty * across + tx] = at;
     }
-    const ink = new Uint8Array(gray.length), dark = new Float32Array(gray.length);
-    for (let y = 0; y < height; y++) {
+    return (x, y) => {
         const v = Math.max(0, Math.min(down - 1, y / tile - 0.5)), y0 = Math.floor(v), y1 = Math.min(down - 1, y0 + 1), fy = v - y0;
-        for (let x = 0; x < width; x++) {
-            const u = Math.max(0, Math.min(across - 1, x / tile - 0.5)), x0 = Math.floor(u), x1 = Math.min(across - 1, x0 + 1), fx = u - x0;
-            const light = (paper[y0 * across + x0] * (1 - fx) + paper[y0 * across + x1] * fx) * (1 - fy) + (paper[y1 * across + x0] * (1 - fx) + paper[y1 * across + x1] * fx) * fy;
-            dark[y * width + x] = Math.max(0, 1 - gray[y * width + x] / light);
-            if (dark[y * width + x] > 0.32) ink[y * width + x] = 1;
-        }
-    }
-    return { ink, dark, width, height };
+        const u = Math.max(0, Math.min(across - 1, x / tile - 0.5)), x0 = Math.floor(u), x1 = Math.min(across - 1, x0 + 1), fx = u - x0;
+        return (paper[y0 * across + x0] * (1 - fx) + paper[y0 * across + x1] * fx) * (1 - fy) + (paper[y1 * across + x0] * (1 - fx) + paper[y1 * across + x1] * fx) * fy;
+    };
 }
 
-function turned({ ink, dark, width, height }) {
-    const out = new Uint8Array(ink.length), shade = new Float32Array(ink.length);
-    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) { out[x * height + y] = ink[y * width + x]; shade[x * height + y] = dark[y * width + x]; }
-    return { ink: out, dark: shade, width: height, height: width };
+/**
+ * `ink` is 1 where the picture is darker than the paper around it, however it's lit. `dark` is how marked each spot
+ * is (0-1) by whichever color shows it best: a yellow line is as light as paper, but has no blue in it.
+ */
+function inkOf({ data, width, height }) {
+    const shades = [0, 1, 2, 3].map(() => new Uint8Array(width * height)), [gray, ...colors] = shades;
+    for (let i = 0; i < gray.length; i++) {
+        gray[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
+        for (let c = 0; c < 3; c++) colors[c][i] = data[i * 4 + c];
+    }
+    const papers = shades.map(s => paperOf(s, width, height));
+    const ink = new Uint8Array(gray.length), dark = new Float32Array(gray.length);
+    for (let y = 0, i = 0; y < height; y++) for (let x = 0; x < width; x++, i++) {
+        const [plain, ...tinted] = shades.map((s, c) => Math.max(0, 1 - s[i] / (papers[c](x, y) || 1)));
+        dark[i] = Math.max(plain, ...tinted);
+        if (plain > 0.32) ink[i] = 1;
+    }
+    return { ink, dark, marked: markedOf(dark, width, height), width, height };
+}
+
+/** 1 where a spot is plainly marked, or faintly but more than what's right around it, as a pale line in a photo is. */
+function markedOf(dark, width, height) {
+    const around = 4, sums = new Float64Array((width + 1) * (height + 1)), over = new Float32Array(dark.length);
+    for (let y = 0; y < height; y++) for (let x = 0, row = 0; x < width; x++) { row += dark[y * width + x]; sums[(y + 1) * (width + 1) + x + 1] = sums[y * (width + 1) + x + 1] + row; }
+    const counts = new Uint32Array(1001);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        const x0 = Math.max(0, x - around), x1 = Math.min(width, x + around + 1), y0 = Math.max(0, y - around), y1 = Math.min(height, y + around + 1), i = y * width + x;
+        over[i] = dark[i] - (sums[y1 * (width + 1) + x1] - sums[y0 * (width + 1) + x1] - sums[y1 * (width + 1) + x0] + sums[y0 * (width + 1) + x0]) / ((x1 - x0) * (y1 - y0));
+        counts[Math.min(1000, Math.abs(over[i]) * 1000 | 0)]++;
+    }
+    // Clear of the grain, going by what half the picture is under
+    let grain = 0;
+    for (let seen = counts[0]; seen < dark.length / 2 && grain < 1000;) seen += counts[++grain];
+    const least = Math.max(0.045, Math.min(0.2, grain / 1000 * 4)), marked = new Uint8Array(dark.length);
+    for (let i = 0; i < dark.length; i++) if (dark[i] > 0.2 || over[i] > least) marked[i] = 1;
+    return marked;
+}
+
+function turned({ width, height, ...maps }) {
+    const over = (from) => {
+        const to = new from.constructor(from.length);
+        for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) to[x * height + y] = from[y * width + x];
+        return to;
+    };
+    return { ...Object.fromEntries(Object.entries(maps).map(([name, map]) => [name, over(map)])), width: height, height: width };
 }
 
 /** Only the ink in level runs at least `least` long; breaks of a pixel or two don't count. */
@@ -144,57 +176,77 @@ function strips(runs, thinnest, thickest, least) {
 const touches = (end, at, wall, slack) => Math.abs(wall.at - end) <= slack && at >= wall.a - slack && at <= wall.b + slack;
 
 /**
- * What's drawn between two ends of a wall: { type: 'door', hinge: 'a' | 'b', side: -1 | 1 }, { type: 'window' }, or null.
- * `a` is the left (or top) end, and the door opens toward lower (-1) or higher (1) positions across the wall.
+ * The door that fills a wall from `a` to `b`, or null: { type: 'door', hinge: 'a' | 'b', side: -1 | 1, a, b, score }.
+ * `a` is the left (or top) end, and it opens toward lower (-1) or higher (1) positions across the wall.
+ * `sure` asks for a clear drawing of one, for when it's a guess where its sides are.
  */
-function openingIn(view, wall, a, b, least, doorOnly = false) {
-    const { dark, width, height } = view, { at, thickness, hollow } = wall;
-    const wide = b - a, inked = (x, y) => x >= 0 && y >= 0 && x < width && y < height && dark[Math.round(y) * width + Math.round(x)] > 0.2;
-    if (wide < least * 0.8) return null;
-    // A door: the arc its tip sweeps, and the leaf standing open. Hinged on the wall's middle or either face.
-    let best = null;
+function doorIn(view, { at, thickness }, a, b, sure = false) {
+    const { marked, width, height } = view, wide = b - a, steps = 24;
+    const inked = (x, y) => x >= 0 && y >= 0 && x < width && y < height && marked[Math.round(y) * width + Math.round(x)] === 1;
+    // The arc its tip sweeps, and the leaf standing open. Hinged on the wall's middle or either face.
     const swing = (hinge, way, side, foot, reach) => {
         let arc = 0, leaf = 0;
-        const steps = 24;
         for (let i = 1; i <= steps; i++) {
             const turn = (0.06 + 0.86 * i / steps) * Math.PI / 2, cos = Math.cos(turn), sin = Math.sin(turn);
             if ([-1.5, -0.5, 0.5, 1.5].some(d => inked(hinge + way * (reach + d) * cos, at + foot + side * (reach + d) * sin))) arc++;
-            else if (i - arc > steps * 0.3) return { arc: 0, leaf: 0 }; // too much missing already
+            else if (i - arc > steps * (sure ? 0.13 : 0.3)) return 0; // too much missing already
+        }
+        for (let i = 1; i <= steps; i++) {
             const out = reach * (0.15 + 0.8 * i / steps);
             if ([-2, -1, 0, 1, 2].some(d => inked(hinge + d, at + foot + side * out))) leaf++;
         }
-        return { arc: arc / steps, leaf: leaf / steps };
+        // With nothing much inside: wood grain, a hatched floor or a shadow has marks everywhere
+        let inside = 0;
+        for (const far of [0.3, 0.45, 0.6, 0.75]) for (const turn of [0.3, 0.55, 0.8, 1.05, 1.3]) if (inked(hinge + way * reach * far * Math.cos(turn), at + foot + side * reach * far * Math.sin(turn))) inside++;
+        if (inside > 7) return 0;
+        return leaf >= (sure ? steps * 0.75 : 0) && arc * 2 + leaf >= steps * 2 ? (arc * 2 + leaf) / steps : 0;
     };
-    const feet = [0, -thickness / 2, thickness / 2], sizes = [0.9, 0.94, 0.97, 1, 1.03, 1.06];
-    for (const hinge of ['a', 'b']) for (const side of [-1, 1]) for (const foot of feet) for (const by of sizes) {
-        const { arc, leaf } = swing(hinge === 'a' ? a : b, hinge === 'a' ? 1 : -1, side, foot, wide * by);
-        const score = arc * 2 + leaf;
-        if (arc >= 0.7 && score >= 2 && score > (best?.score || 0)) best = { type: 'door', hinge, side, score };
+    const feet = [0, -thickness / 2, thickness / 2], sizes = sure ? [0.97, 1.02] : [0.9, 0.94, 0.97, 1, 1.03, 1.06];
+    let best = null;
+    const consider = (hinge, side, score) => { if (score > (best?.score || 0)) best = { type: 'door', hinge, side, a, b, score }; };
+    for (const side of [-1, 1]) for (const foot of feet) for (const by of sizes) {
+        consider('a', side, swing(a, 1, side, foot, wide * by));
+        consider('b', side, swing(b, -1, side, foot, wide * by));
     }
-    if (!best) {
-        // Two leaves that meet in the middle
-        for (const side of [-1, 1]) for (const foot of feet) for (const by of sizes) {
-            const both = [swing(a, 1, side, foot, wide / 2 * by), swing(b, -1, side, foot, wide / 2 * by)];
-            if (both.every(({ arc, leaf }) => arc >= 0.7 && arc * 2 + leaf >= 2)) best = { type: 'door', hinge: 'a', side, score: 3 };
-        }
+    // Two leaves that meet in the middle
+    if (!best) for (const side of [-1, 1]) for (const foot of feet) for (const by of sizes) {
+        const left = swing(a, 1, side, foot, wide / 2 * by);
+        if (left) consider('a', side, Math.min(left, swing(b, -1, side, foot, wide / 2 * by)));
     }
-    if (best) return { type: 'door', hinge: best.hinge, side: best.side, a, b, score: best.score };
-    if (doorOnly) return null;
-    // A window: lines all the way across. A wall drawn as two lines has those itself, so there it takes one between them.
+    return best;
+}
+
+/** The longest line along a wall between `a` and `b`, as [from, to]. A wall drawn as two lines has those itself, so there it takes one between them. */
+function lineIn({ dark, width, height }, { at, thickness, hollow }, a, b) {
+    const inked = (x, y) => y >= 0 && y < height && x >= 0 && x < width && dark[Math.round(y) * width + x] > 0.2;
     const spread = Math.ceil(thickness * (hollow ? 0.25 : 0.7));
-    for (let off = -spread; wide >= least && off <= spread; off++) {
-        let hits = 0;
-        for (let x = Math.ceil(a) + 2; x < b - 2; x++) if (inked(x, at + off) || inked(x, at + off + 1)) hits++;
-        if (hits >= (b - a - 4) * 0.9) return { type: 'window', a, b };
-    }
-    // The bit of wall between a door and a corner may be too short to have been seen: a door at either end of the gap
-    let part = null;
-    for (let cut = 2; cut <= wide * 0.6 && wide - cut >= least; cut += 2.5) {
-        for (const door of [openingIn(view, wall, a, b - cut, least, true), openingIn(view, wall, a + cut, b, least, true)]) {
-            if (door && door.score > (part?.score || 0)) part = door;
+    let best = [a, a];
+    for (let off = -spread; off <= spread; off++) {
+        for (let x = Math.ceil(a) + 2, from = -1, last = -1; x <= b - 2 + 3; x++) {
+            if (x < b - 2 && (inked(x, at + off) || inked(x, at + off + 1))) { if (from < 0) from = x; last = x; }
+            else if (from >= 0 && x - last > 2) { if (last - from > best[1] - best[0]) best = [from, last + 1]; from = -1; }
         }
     }
-    return part;
+    return best;
+}
+
+/** The doors and windows drawn between two ends of a wall, none of them narrower than `least`. `sure` takes only a clear drawing of a door. */
+function openingsIn(view, wall, a, b, least, sure = false) {
+    const wide = b - a;
+    if (wide < least * 0.8) return [];
+    // The best door there is with these much cut off the ends
+    const best = (cuts, clear) => cuts.filter(([p, q]) => wide - p - q >= least * 0.8).map(([p, q]) => doorIn(view, wall, a + p, b - q, clear)).reduce((p, q) => (q && q.score > (p?.score || 0) ? q : p), null);
+    const upTo = (most) => Array.from({ length: Math.floor(most / 2) + 1 }, (_, i) => i * 2);
+    const frames = upTo(Math.min(wide * 0.15, least * 0.4));
+    const [from, to] = lineIn(view, wall, a, b), filled = to - from >= (wide - 4) * 0.9;
+    // It fills the gap, or all but its frame. With lines all the way across, it's a window unless a door is plain to see
+    let door = best([[0, 0]], sure || filled) || best(frames.flatMap(p => frames.map(q => [p, q])), sure || filled || wall.thin);
+    if (!door && filled) return [{ type: 'window', a, b }];
+    // Or it's at one end, beside a bit of wall too short to have been seen or a window
+    if (!door) door = best(upTo(wide * 0.7).slice(1).flatMap(p => frames.flatMap(q => [[p, q], [q, p]])), true);
+    if (door) return [...(door.a - a > least * 1.5 ? openingsIn(view, wall, a, door.a, least) : []), door, ...(b - door.b > least * 1.5 ? openingsIn(view, wall, door.b, b, least) : [])];
+    // Among thin lines, one that stops partway could be anything
+    return !wall.thin && to - from >= Math.max(least * 1.5, wide * 0.5) ? [{ type: 'window', a: from, b: to }] : [];
 }
 
 /** Windows drawn within a wall that has no gap for them: a line down the middle of a double wall, or one on each side of a single one. */
@@ -223,12 +275,12 @@ function bridged(walls, crossing, { thickness, gap, far, look }) {
     for (const wall of [...walls].sort((p, q) => p.a - q.a)) {
         const before = out.filter(w => Math.abs(w.at - wall.at) <= Math.max(2, thickness * 0.6) && wall.a - w.b <= far && wall.b > w.a).sort((p, q) => q.b - p.b)[0];
         if (before) {
-            const opening = wall.a - before.b < thickness ? null : look(before, before.b, wall.a);
+            const openings = wall.a - before.b < thickness ? [] : look(before, before.b, wall.a, wall.a - before.b > gap);
             // A corridor between two rooms' corners is no doorway, unless there's a door in it
             // Nor is a wide gap with nothing in it
-            if (opening || wall.a - before.b < thickness * 2 || wall.a - before.b <= gap && !(meets(before.b, before.at) && meets(wall.a, wall.at))) {
+            if (openings.length || wall.a - before.b < thickness * 2 || wall.a - before.b <= gap && !(meets(before.b, before.at) && meets(wall.a, wall.at))) {
                 const [p, q] = [before.b - before.a, wall.b - wall.a];
-                if (opening) before.openings.push(opening);
+                before.openings.push(...openings);
                 before.at = (before.at * p + wall.at * q) / (p + q);
                 before.thickness = p > q ? before.thickness : wall.thickness;
                 before.b = Math.max(before.b, wall.b);
@@ -240,11 +292,14 @@ function bridged(walls, crossing, { thickness, gap, far, look }) {
     for (const wall of out) {
         for (const [end, way] of [['a', -1], ['b', 1]]) {
             if (meets(wall[end], wall.at)) continue;
+            // A short piece that's on no wall at its far end either may be lettering
+            const held = meets(wall[end === 'a' ? 'b' : 'a'], wall.at);
+            if (!held && wall.b - wall.a < gap) continue;
             const reach = crossing.filter(c => wall.at >= c.a - thickness && wall.at <= c.b + thickness).map(c => ({ c, face: c.at - way * c.thickness / 2 }))
                 .filter(({ face }) => (face - wall[end]) * way > thickness && (face - wall[end]) * way <= far).sort((p, q) => (p.face - q.face) * way)[0];
-            const span = reach && [wall[end], reach.face].sort((p, q) => p - q), opening = reach && look(wall, ...span);
-            if (!opening) continue;
-            wall.openings.push(opening);
+            const span = reach && [wall[end], reach.face].sort((p, q) => p - q), openings = reach ? look(wall, ...span, !held) : [];
+            if (!openings.length) continue;
+            wall.openings.push(...openings);
             wall[end] = reach.face;
         }
     }
@@ -292,7 +347,7 @@ function connected(level, upright, slack) {
  * The walls in a picture of a floor plan, along their middles, in the picture's pixels.
  * `thickness` is null for walls drawn as single lines.
  * @param {{ data: Uint8ClampedArray, width: number, height: number }} picture as getImageData gives it, its plan level; about 1200 pixels across is plenty
- * Doors and windows are { type, a, b }, from `a` to `b` along the wall in the picture; a door has `hinge` and `side` as well (see openingIn).
+ * Doors and windows are { type, a, b }, from `a` to `b` along the wall in the picture; a door has `hinge` and `side` as well (see doorIn).
  * @returns {Array<{ x1: number, y1: number, x2: number, y2: number, thickness: number | null, openings: Array<object> }>}
  */
 export function findWalls(picture) {
@@ -341,9 +396,11 @@ export function findWalls(picture) {
     }
 
     const gap = single ? size * 0.07 : Math.min(size * 0.12, thickness * 11), slack = single ? size * 0.008 : thickness * 0.8;
-    const across = (view) => ({ thickness: Math.max(thickness, slack), gap, far: size * 0.2, look: (wall, a, b) => openingIn(view, { at: wall.at, thickness: single ? size * 0.014 : wall.thickness, hollow: runs !== solid && !single }, a, b, size * 0.03) });
+    const across = (view) => ({ thickness: Math.max(thickness, slack), gap, far: size * 0.2, look: (wall, a, b, sure) => openingsIn(view, { at: wall.at, thickness: single ? size * 0.014 : wall.thickness, thin: runs !== solid, hollow: runs !== solid && !single }, a, b, size * 0.03, sure) });
     [level, upright] = [bridged(level, upright, across(views[0])), bridged(upright, level, across(views[1]))];
-    [level, upright] = [joined(level, upright, slack), joined(upright, level, slack)];
+    // A solid wall that stops just short of another meets it, with a dimension's mark or some lettering over its end: nobody could walk through there
+    const near = runs === solid ? thickness * 2.2 : slack;
+    [level, upright] = [joined(level, upright, near), joined(upright, level, near)];
     if (runs !== solid) [level, upright] = closed(level, upright, slack + 1, size * (single ? 0.15 : 0.4), single ? 2 : 1);
     // Lines beside a wall, such as a counter's front, look like another; walls are never that close
     const close = single ? size * 0.014 : thickness * 2.2;

@@ -3086,6 +3086,35 @@ test('doors and windows are found with the walls, and go on them the way they’
   expect(seen.errors).toEqual([]);
 });
 
+test('doors and windows are all added from an image that isn’t to scale yet', async ({ page }) => {
+  const seen = await openEditor(page);
+  // A plan so small in its image that its doors come out narrower than a foot
+  const small = `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200"><rect width="1600" height="1200" fill="#fff"/>${WITH_DOORS.replace('<svg ', '<svg x="400" y="300" ')}</svg>`;
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(small) });
+  await expect(page.locator('.reference-image')).toBeVisible();
+  await page.locator('#ref-walls-btn').click();
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 4 doors, 1 window');
+  await page.locator('#walls-bar-add').click();
+  await expect(page.locator('.toast')).toContainText('Added 5 walls, 4 doors, 1 window.');
+  const added = await openingsOf(page);
+  expect(added).toHaveLength(5);
+  expect(Math.min(...added.map((o) => o.width))).toBeLessThan(50);
+  expect(seen.errors).toEqual([]);
+});
+
+test('doors and windows printed in pale colors are found too', async ({ page }) => {
+  const seen = await openEditor(page);
+  // As CAD programs color them: orange doors, yellow windows
+  const colored = WITH_DOORS.replaceAll('stroke="#333" stroke-width="2"/></svg>', 'stroke="#ff0" stroke-width="2"/></svg>').replaceAll('stroke="#333" stroke-width="2"', 'stroke="#ffbf7f" stroke-width="2"');
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(colored) });
+  await expect(page.locator('.reference-image')).toBeVisible();
+  await page.locator('#ref-walls-btn').click();
+  await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 4 doors, 1 window');
+  await page.locator('#walls-bar-add').click();
+  await expectDoorsMatch(page, DOORS);
+  expect(seen.errors).toEqual([]);
+});
+
 test('walls traced by hand get their doors and windows from the image, whichever way they were drawn', async ({ page }) => {
   const seen = await openEditor(page);
   await addWithDoors(page);

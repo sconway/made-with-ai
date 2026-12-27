@@ -98,3 +98,38 @@ test('a door right beside a corner is found, and closes its room', () => {
   assert.ok(said(walls).includes('500,350-900,350'));
   assert.deepEqual(openings(walls), ['door a 1 505-575']);
 });
+
+test('doors in pale colors and frames are found, and a window sharing a door’s gap', () => {
+  // Orange and yellow, as CAD drawings print them: light as paper in black and white
+  const tint = (boxes, color) => boxes.map(([x0, y0, x1, y1]) => [x0, y0, x1, y1, color]);
+  const colored = (boxes) => {
+    const plain = boxes.map((b) => (Array.isArray(b[4]) ? [...b.slice(0, 4), 245] : b)), picture = paint(plain);
+    for (const [x0, y0, x1, y1, color] of boxes) if (Array.isArray(color)) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) color.forEach((c, i) => { picture.data[(y * W + x) * 4 + i] = c; });
+    return picture;
+  };
+  const ORANGE = [255, 200, 140], YELLOW = [255, 255, 40];
+  const framed = [[194, 92, 276, 108, 245], ...tint(door([200, 100], [270, 100], [0, 1]), ORANGE)];
+  const shared = [[492, 200, 508, 390, 245], ...tint([[495, 200, 497, 300], [503, 200, 505, 300]], YELLOW), ...tint(door([500, 384], [500, 316], [1, 0]), ORANGE)];
+  const walls = findWalls(colored([...house(12), ...framed, ...shared]));
+  assert.deepEqual(said(walls), HOUSE);
+  const found = walls.flatMap((w) => w.openings).sort((p, q) => p.a - q.a);
+  assert.deepEqual(found.map((o) => [o.type, o.hinge, o.side].filter(Boolean).join(' ')), ['door a 1', 'window', 'door b 1']);
+  found.forEach((o, i) => { const [a, b] = [[197, 273], [200, 303], [313, 387]][i]; assert.ok(Math.abs(o.a - a) < 9 && Math.abs(o.b - b) < 9, `${o.type} ${o.a}-${o.b}`); });
+});
+
+test('faint doors in a grainy photo are found, and lettering near a wall isn’t one', () => {
+  const FAINT = 218, faint = (boxes) => boxes.map(([x0, y0, x1, y1]) => [x0, y0, x1, y1, FAINT]);
+  const picture = paint([...house(12), [200, 92, 270, 108, 245], ...faint(door([200, 100], [270, 100], [0, 1])),
+    ...[0, 1, 2, 3].map((i) => [150 + i * 14, 330, 160 + i * 14, 341])]);
+  for (let i = 0, seed = 7; i < W * H; i++) { seed = (seed * 1103515245 + 12345) % 2147483648; const by = (seed / 2147483648 - 0.5) * 14; for (let c = 0; c < 3; c++) picture.data[i * 4 + c] += by; }
+  const walls = findWalls(picture);
+  assert.deepEqual(said(walls), HOUSE);
+  assert.deepEqual(walls.flatMap((w) => w.openings).map((o) => [o.type, o.hinge, o.side].join(' ')), ['door a 1']);
+});
+
+test('a wall whose end is covered by a mark still meets the next one', () => {
+  const walls = findWalls(paint([...house(12), [490, 572, 510, 594, 245]]));
+  assert.deepEqual(said(walls), HOUSE);
+  const [middle, bottom] = [walls.find((w) => w.x1 === w.x2 && w.x1 > 400 && w.x1 < 600), walls.find((w) => w.y1 === w.y2 && w.y1 > 500)];
+  assert.equal(middle.y2, bottom.y1);
+});
