@@ -458,13 +458,18 @@ test('Continue with Google from the Generate prompt comes back signed in, photo 
 
   await page.locator('[data-oauth-provider="google"]').click();
 
+  // Wait for the app to start on the page they came back to. Until its styles
+  // load, everything marked .hidden counts as visible, the user menu included.
+  await expect(page.locator('#user-menu')).not.toHaveClass(/hidden/);
   await expect(page.locator('#user-menu')).toBeVisible();
   expect(calls).toHaveLength(1);
   expect(calls[0].provider).toBe('google');
   expect(new URL(calls[0].redirect_to).pathname, 'back to the step they left').toBe('/design');
   await expect(page.locator('#wizard-container'), 'the photo came through the round trip').toBeVisible();
   await expect(page.locator('#auth-modal')).not.toHaveClass(/show/);
-  expect(page.url(), 'no tokens and no bare # left in the address').toMatch(/\/design$/);
+  await expect(page, 'no tokens and no bare # left in the address').toHaveURL(/\/design$/);
+  const visited = await page.evaluate(() => window.navigation.entries().map((entry) => entry.url));
+  expect(visited.filter((url) => url.includes('#')), 'nor a Back press away').toEqual([]);
   expect(seen.predictions, 'nothing is generated until they press Generate again').toEqual([]);
 });
 

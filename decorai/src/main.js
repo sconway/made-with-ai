@@ -2368,7 +2368,9 @@ async function initializeApp() {
             return;
         }
 
-        supabase = createClient(appConfig.supabaseUrl, appConfig.supabaseAnonKey);
+        supabase = createClient(appConfig.supabaseUrl, appConfig.supabaseAnonKey, {
+            auth: { detectSessionInUrl: takeSignInFromAddress },
+        });
         if (supabase) {
             // Expose for isolated modules (e.g. woodworking editor) that need auth without coupling to main.js internals.
             window.__decoraitSupabase = supabase;
@@ -4690,6 +4692,20 @@ const authReturnError = (() => {
     return err;
 })();
 
+/**
+ * Supabase asks this whether the address holds a sign-in, having already read
+ * the tokens out of it. Take them out of the address here, in place: Supabase
+ * does it with `location.hash = ''`, which adds a history entry and leaves the
+ * tokens in the one behind it, a Back press away (and does nothing at all when
+ * the sign-in fails).
+ */
+function takeSignInFromAddress(_url, params) {
+    if (params.access_token) {
+        window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+    }
+    return Boolean(params.access_token || params.error_description); // Supabase's own rule
+}
+
 /** Show a button for each provider the server says is configured. */
 function initOAuthButtons(providers) {
     const wrap = document.getElementById('oauth-buttons');
@@ -4768,10 +4784,6 @@ function noteOAuthReturn(user) {
     } catch (_) { /* ignore */ }
     if (user) {
         if (provider) track(isFirstSignIn(user) ? 'sign_up' : 'login', { method: provider });
-        // Supabase empties the #access_token=… part but leaves a bare "#".
-        if (window.location.href.endsWith('#')) {
-            window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
-        }
         return;
     }
     if (!authReturnError) return;
