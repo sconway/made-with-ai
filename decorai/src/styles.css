@@ -5750,6 +5750,38 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 .plan-3d-stage canvas:active { cursor: grabbing; }
 .plan-3d-stage canvas:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: -2px; }
+/* Along the top, clear of the floor to tap */
+.plan-3d-walk {
+  position: absolute;
+  z-index: 1;
+  inset: 12px 12px auto;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.plan-3d-walk[hidden], .plan-3d-walk [hidden] { display: none; }
+.plan-3d-walk > :is(select, button) {
+  pointer-events: auto;
+  min-height: 36px;
+  padding: 4px 12px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: 6px;
+  background: var(--color-bg-primary);
+  color: var(--color-text-primary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 1px 4px rgba(32, 30, 26, 0.18);
+}
+.plan-3d-walk select { max-width: 160px; }
+.plan-3d-hint { margin: 0; padding: 4px 10px; border-radius: 6px; text-align: center; font-size: 13px; color: #fff; background: rgba(32, 30, 26, 0.72); }
+@media (pointer: coarse) { .plan-3d-walk > :is(select, button) { min-height: 44px; font-size: 1rem; } }
+/* Where someone walking through stands on the plan, and which way they look */
+.walk-marker { pointer-events: none; }
+.walk-marker path { fill: var(--primary-color); opacity: 0.22; }
+.walk-marker circle { fill: var(--primary-color); stroke: #fff; stroke-width: 3; }
 .plan-3d-note {
   position: absolute;
   inset: 50% 24px auto;

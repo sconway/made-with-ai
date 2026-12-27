@@ -468,6 +468,12 @@ const FloorPlanEditor = (() => {
             all.setAttribute('aria-pressed', String(all.getAttribute('aria-pressed') !== 'true'));
             live3D?.refresh();
         });
+        document.getElementById('plan-3d-walk-btn').addEventListener('click', () => {
+            if (walkingAt) live3D?.leave();
+            else { inside3D = true; live3D?.walkIn(chosenRoom); }
+            document.querySelector('#plan-3d-stage canvas')?.focus({ preventScroll: true }); // so the arrow keys work at once
+        });
+        document.getElementById('plan-3d-room').addEventListener('change', (e) => live3D?.walkIn(e.target.value));
         document.getElementById('plan-3d-reset')?.addEventListener('click', () => live3D?.reset());
         document.getElementById('plan-3d-render')?.addEventListener('click', () => {
             // The same window as in the Export menu, so the same rule
@@ -8778,7 +8784,7 @@ const FloorPlanEditor = (() => {
             return row;
         }));
         feather.replace();
-        document.getElementById('plan-3d-all').hidden = !many;
+        document.getElementById('plan-3d-all').hidden = !many || inside3D;
         renderGuide();
         live3D?.refresh(); // a floor added or deleted needn't change the one on screen
     }
@@ -8852,6 +8858,12 @@ const FloorPlanEditor = (() => {
 
     /** What the 3D view shows: every floor, lowest first, or only the one on screen. */
     function floorsIn3D() {
+        if (inside3D) {
+            // How far off the ground it is: up from the main floor, or down
+            const at = floors.findIndex(f => f.id === floorId), main = floors.findIndex(f => f.id === mainFloorId);
+            const up = floors.slice(Math.min(at, main), Math.max(at, main)).reduce((sum, f) => sum + ceilingHeight((f.plan ? f.plan.ceiling : ceiling) / scale) + 1, 0);
+            return [{ ...buildRenderPlan(() => ''), up: at < main ? -up : up }];
+        }
         const all = floors.length > 1 && document.getElementById('plan-3d-all').getAttribute('aria-pressed') === 'true';
         return (all ? floors : [currentFloor()]).map(f => (f.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(f)));
     }
@@ -8927,6 +8939,44 @@ const FloorPlanEditor = (() => {
 
     // ── Live 3D view ──────────────────────────────────────────────────────
     let live3D = null;
+    /** Whether the 3D view is being walked through, and where that is (see live.js). */
+    let inside3D = false, walkingAt = null, hintAt = null;
+
+    /** Someone walking through the 3D view got here, or left (null). */
+    function showWalk(at) {
+        const began = at && !walkingAt;
+        walkingAt = at;
+        inside3D = !!at;
+        const list = document.getElementById('plan-3d-room'), button = document.getElementById('plan-3d-walk-btn');
+        list.hidden = !at;
+        button.textContent = at ? 'View from above' : 'Walk through';
+        document.getElementById('plan-3d-all').hidden = !!at || floors.length < 2;
+        // How to get about, until they have
+        const hint = document.getElementById('plan-3d-hint');
+        if (began) {
+            hintAt = at;
+            hint.textContent = matchMedia('(pointer: coarse)').matches ? 'Drag to look around. Tap the floor to walk there.' : 'Drag to look around. Click the floor or use the arrow keys to walk.';
+        }
+        hint.hidden = !at || at.x !== hintAt.x || at.y !== hintAt.y;
+        if (at) {
+            const options = at.rooms.map(({ key, name }) => [key, name]);
+            if (JSON.stringify(options) !== list.dataset.rooms) {
+                list.dataset.rooms = JSON.stringify(options);
+                list.replaceChildren(...options.map(([key, name]) => new Option(name, key)));
+            }
+            if (at.room) list.value = at.room;
+        }
+        // The same place on the plan
+        let marker = document.querySelector('.walk-marker');
+        if (!at) { marker?.remove(); return; }
+        if (!marker) {
+            marker = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+            marker.setAttribute('class', 'walk-marker');
+            marker.innerHTML = '<path d="M 0 0 L 130 -75 A 150 150 0 0 1 130 75 Z"/><circle r="16"/>';
+            document.getElementById('floor-plan-group').appendChild(marker);
+        }
+        marker.setAttribute('transform', `translate(${at.x * scale} ${at.y * scale}) rotate(${at.turn * 180 / Math.PI})`);
+    }
     let watch3D = null;
     /** Raised by every open and close, so a slow download can't open a view that was closed meanwhile. */
     let live3DTurn = 0;
@@ -8944,15 +8994,19 @@ const FloorPlanEditor = (() => {
             watch3D?.disconnect();
             live3D?.destroy();
             live3D = watch3D = null;
+            document.getElementById('plan-3d-walk').hidden = true;
             return;
         }
+        // There has to be a room to stand in
+        const showWalkButton = () => { document.getElementById('plan-3d-walk').hidden = !findEnclosedRoomFaces().length; };
         const say = (text) => { note.textContent = text; note.hidden = !text; };
         say('Opening the 3D view…');
         try {
             const { openLiveView } = await import('./room3d/live.js');
             if (turn !== live3DTurn) return;
             live3D = openLiveView(document.getElementById('plan-3d-stage'), floorsIn3D, {
-                onContent: (any) => say(any ? '' : 'Draw a room and it appears here.'),
+                onContent: (any) => { say(any ? '' : 'Draw a room and it appears here.'); showWalkButton(); },
+                onWalk: showWalk,
             });
         } catch (err) {
             if (turn !== live3DTurn) return;

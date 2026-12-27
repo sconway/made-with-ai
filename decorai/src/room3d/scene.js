@@ -310,9 +310,10 @@ const LOW_WALL_FT = 0.4;
  * @param {{ x: number, y: number }} [options.from] where it's seen from: a double door's leaves right there would be in the way
  * @param {boolean} [options.under] another floor stands on this one: its stairs go all the way up
  * @param {Array<Array<{ x: number, y: number }>>} [options.wells] set when this floor stands on another: a solid floor, with these openings (see stairwells)
+ * @param {boolean} [options.inside] with `open`, for walking through it: ceilings as well
  * @returns {{ root: THREE.Group, walls: Array<{ wall: object, full: THREE.Group, low: THREE.Group }>, dispose: () => void }}
  */
-export function buildFloor(plan, { room = null, open = false, from = null, under = false, wells = null } = {}) {
+export function buildFloor(plan, { room = null, open = false, from = null, under = false, wells = null, inside = false } = {}) {
     const root = new THREE.Group(), ceiling = ceilingHeight(plan.ceiling);
     const disposables = [];
     const mat = (color, extra = {}) => { const m = new THREE.MeshStandardMaterial({ color, roughness: 0.92, ...extra }); disposables.push(m); return m; };
@@ -439,7 +440,7 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
         root.add(new THREE.Mesh(floorGeo, floor
             ? mat(0xffffff, { side: THREE.DoubleSide, map: floorTexture(floor, span('y') > span('x')) })
             : mat(r === room ? 0xb89576 : 0xc4a888, { side: THREE.DoubleSide })));
-        if (!open) root.add(new THREE.Mesh(ceilGeo, mat(0xf5f3ef, { side: THREE.DoubleSide })));
+        if (!open || inside) root.add(new THREE.Mesh(ceilGeo, mat(0xf5f3ef, { side: THREE.DoubleSide })));
     }
 
     // Furniture in every room (stairs as real steps)

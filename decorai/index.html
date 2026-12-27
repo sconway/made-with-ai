@@ -1134,7 +1134,14 @@
                     <button type="button" id="plan-3d-render" class="canvas-zoom-btn">Render a room</button>
                     <button type="button" id="plan-3d-close" class="canvas-zoom-btn" aria-label="Close 3D view"><i data-feather="x" aria-hidden="true"></i></button>
                 </div>
-                <div class="plan-3d-stage" id="plan-3d-stage"></div>
+                <div class="plan-3d-stage" id="plan-3d-stage">
+                    <!-- At eye level: which room to stand in, the way back out, and how to get about -->
+                    <div class="plan-3d-walk" id="plan-3d-walk" hidden>
+                        <select id="plan-3d-room" aria-label="Room to stand in" hidden></select>
+                        <button type="button" id="plan-3d-walk-btn" class="canvas-zoom-btn">Walk through</button>
+                        <p class="plan-3d-hint" id="plan-3d-hint" role="status" hidden></p>
+                    </div>
+                </div>
                 <p class="plan-3d-note" id="plan-3d-note" role="status" hidden></p>
             </section>
 

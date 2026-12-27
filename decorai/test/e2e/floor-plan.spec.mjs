@@ -1860,6 +1860,138 @@ test('the 3D view turns by mouse and keyboard without touching the plan, and Res
   expect(seen.errors).toEqual([]);
 });
 
+/** Where someone walking is on the plan, in feet, and which way they look, in degrees. */
+const walker = (page) => page.locator('.walk-marker').evaluate((el) => { const [x, y, turn] = el.getAttribute('transform').match(/-?[\d.]+(?:e-?\d+)?/g).map(Number); return { x: x / 50, y: y / 50, turn }; });
+
+test('the 3D view can be walked through at eye level: keys, looking, tapping the floor, and back out', async ({ page }) => {
+  const seen = await openEditor(page);
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  const button = page.locator('#plan-3d-walk-btn'), rooms = page.locator('#plan-3d-room');
+  await expect(button).toBeHidden(); // nowhere to stand yet
+  await load(page, HOME);
+  const above = await livePicture(page), saved = JSON.stringify(await state(page));
+  await button.click();
+  await expect(button).toHaveText('View from above');
+  await expect(rooms.locator('option')).toHaveText(['Living room', 'Bedroom'], { useInnerText: false });
+  await expect(rooms.locator('option:checked')).toHaveText('Living room'); // the biggest
+  expect(await livePicture(page)).not.toBe(above);
+  await shot(page, 'walk');
+  const start = await walker(page);
+  expect(start.x > 10 && start.x < 28 && start.y > 10 && start.y < 24).toBe(true);
+
+  // Keys work at once, and go no farther than the walls
+  await page.keyboard.press('ArrowRight');
+  expect((await walker(page)).turn).toBeGreaterThan(start.turn);
+  await page.keyboard.down('ArrowUp');
+  await page.waitForTimeout(500);
+  await page.keyboard.up('ArrowUp');
+  await page.waitForTimeout(60);
+  const walked = await walker(page);
+  expect(Math.hypot(walked.x - start.x, walked.y - start.y)).toBeGreaterThan(1);
+  await page.waitForTimeout(200);
+  expect(await walker(page)).toEqual(walked); // it stops with the key
+
+  // Dragging looks around without walking
+  const box = await live(page).boundingBox(), middle = [box.x + box.width / 2, box.y + box.height / 2];
+  await pull(page, ...middle, 120, 0);
+  const looked = await walker(page);
+  expect(looked.turn).toBeLessThan(walked.turn - 5);
+  expect([looked.x, looked.y]).toEqual([walked.x, walked.y]);
+
+  // Another room, then the floor in it
+  await rooms.selectOption({ label: 'Bedroom' });
+  const inBedroom = await walker(page);
+  expect(inBedroom.x).toBeGreaterThan(28);
+  await shot(page, 'walk-bedroom');
+  let went = inBedroom;
+  for (const down of [0.75, 0.85, 0.65]) {
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height * down);
+    await page.waitForTimeout(1800);
+    went = await walker(page);
+    if (Math.hypot(went.x - inBedroom.x, went.y - inBedroom.y) > 0.5) break;
+  }
+  expect(Math.hypot(went.x - inBedroom.x, went.y - inBedroom.y)).toBeGreaterThan(0.5);
+  expect(went.turn).toBe(inBedroom.turn);
+
+  // The plan can still be changed, and it shows
+  const inside = await livePicture(page);
+  await page.locator('#ceiling-height').fill('12');
+  await page.locator('#ceiling-height').press('Enter');
+  expect(await livePicture(page)).not.toBe(inside);
+  expect(await walker(page)).toEqual(went);
+  await undo(page);
+  // Nothing about walking is part of the plan
+  expect(JSON.stringify(await state(page))).toBe(saved);
+
+  await live(page).focus();
+  await page.keyboard.press('Escape');
+  await expect(button).toHaveText('Walk through');
+  await expect(rooms).toBeHidden();
+  await expect(page.locator('.walk-marker')).toHaveCount(0);
+  await live(page).blur(); // and its focus ring
+  await expect.poll(async () => (await livePicture(page)) === above).toBe(true);
+  // Closing it while walking leaves nothing behind
+  await button.click();
+  await expect(page.locator('.walk-marker')).toHaveCount(1);
+  await page.locator('#plan-3d-close').click();
+  await expect(page.locator('.walk-marker')).toHaveCount(0);
+  expect(seen.errors).toEqual([]);
+});
+
+test('walking is on the floor that’s on the plan, and ends when there is no room left', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, HOUSE);
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  const all = page.locator('#plan-3d-all'), button = page.locator('#plan-3d-walk-btn');
+  await expect(all).toBeVisible();
+  await button.click();
+  await expect(all).toBeHidden();
+  const down = await livePicture(page);
+  await goTo(page, '2nd floor');
+  await expect(all).toBeHidden();
+  await page.mouse.move(5, 5);
+  expect(await livePicture(page)).not.toBe(down);
+  await shot(page, 'walk-upstairs');
+  await button.click();
+  await expect(all).toBeVisible();
+  await button.click();
+  await load(page, { corners: [], walls: [] });
+  await expect(button).toBeHidden();
+  await expect(page.locator('.walk-marker')).toHaveCount(0);
+  await room(page, 5, 5, 25, 20);
+  await expect(button).toHaveText('Walk through');
+  expect(seen.errors).toEqual([]);
+});
+
+test('on a phone, walking is by finger: drag to look, tap the floor to go', async ({ browser }) => {
+  const { context, page, seen } = await phone(browser);
+  await load(page, HOME);
+  await page.locator('#plan-3d-btn').tap();
+  await expect(live(page)).toBeVisible();
+  await page.locator('#plan-3d-walk-btn').tap();
+  await expect(page.locator('.walk-marker')).toHaveCount(1);
+  await page.waitForTimeout(400);
+  await shot(page, 'walk-phone');
+  const start = await walker(page), box = await live(page).boundingBox();
+  for (const id of ['#plan-3d-walk-btn', '#plan-3d-room']) {
+    const b = await page.locator(id).boundingBox();
+    expect(b.height, id).toBeGreaterThanOrEqual(44);
+    expect(b.x >= 0 && b.x + b.width <= 375 && b.y + b.height <= box.y + box.height, id).toBe(true);
+  }
+  let went = start;
+  for (const [across, down] of [[0.5, 0.9], [0.6, 0.85], [0.7, 0.95]]) {
+    await page.touchscreen.tap(box.x + box.width * across, box.y + box.height * down);
+    await page.waitForTimeout(1800);
+    went = await walker(page);
+    if (went.x !== start.x) break;
+  }
+  expect(Math.hypot(went.x - start.x, went.y - start.y)).toBeGreaterThan(0.5);
+  expect(seen.errors).toEqual([]);
+  await context.close();
+});
+
 /** HOME with stairs, and a floor above it: two bedrooms, the stairs coming up in one. */
 const HOUSE = (() => {
   const stairs = { id: 'st', typeId: 'stairs', name: 'Stairs', x: 1050, y: 1010, width: 300, height: 150, rotation: 0 };
