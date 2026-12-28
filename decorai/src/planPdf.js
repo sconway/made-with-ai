@@ -9,7 +9,7 @@
  * test/unit/planPdf.test.mjs.
  */
 import { pdfFile } from './designSheet.js';
-import { DOOR_KINDS, doorKind, doorShape, formatArea, formatLength, interiorPoint, openingHeights, outerWalls, pointInPolygon } from './planGeometry.js';
+import { DOOR_KINDS, buildingSize, doorKind, doorShape, formatArea, formatLength, interiorPoint, openingHeights, outerWalls, pointInPolygon } from './planGeometry.js';
 
 /** Portrait sizes in points (1/72 inch). */
 export const PAPERS = { letter: [612, 792], tabloid: [792, 1224], a4: [595.28, 841.89], a3: [841.89, 1190.55] };
@@ -368,18 +368,17 @@ function drawLengths(ink, { walls, rooms }, { spot, k, perFoot, unit, sizes }) {
     }
 
     // The whole building, unless one wall already says it
-    const ends = [...outer].flatMap((w) => [w.start, w.end]);
-    if (!ends.length) return;
-    const [left, right] = [Math.min, Math.max].map((f) => f(...ends.map((p) => p.x))), [top, bottom] = [Math.min, Math.max].map((f) => f(...ends.map((p) => p.y)));
-    const said = (long, across) => [...outer].some((w) => !w.control && Math.abs(Math.abs(across ? w.end.x - w.start.x : w.end.y - w.start.y) - long) < 0.5 && Math.abs(across ? w.end.y - w.start.y : w.end.x - w.start.x) < 0.5);
+    const whole = buildingSize(walls, rooms);
+    if (!whole) return;
+    const { left, right, top, bottom } = whole;
     const [l, t] = spot(left, top), [r, b] = spot(right, bottom);
     const lowest = Math.max(b, spot(0, ink.reach.y1)[1]) + 34, leftmost = Math.min(l, spot(ink.reach.x0, 0)[0]) - 34;
     const cross = (x, y) => ink.line(x - 2.2, y + 2.2, x + 2.2, y - 2.2, INK, 0.8);
-    if (!said(right - left, true)) {
+    if (whole.across) {
         ink.line(l, lowest, r, lowest); cross(l, lowest); cross(r, lowest);
         ink.text(formatLength((right - left) / perFoot, unit), (l + r) / 2, lowest + 6, { size: 7.5, bold: true, anchor: 'middle' });
     }
-    if (!said(bottom - top, false)) {
+    if (whole.down) {
         ink.line(leftmost, t, leftmost, b); cross(leftmost, t); cross(leftmost, b);
         ink.text(formatLength((bottom - top) / perFoot, unit), leftmost - 6, (t + b) / 2, { size: 7.5, bold: true, anchor: 'middle', angle: -Math.PI / 2 });
     }

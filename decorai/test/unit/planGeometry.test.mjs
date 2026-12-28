@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
-  carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls,
+  buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
 
@@ -345,4 +345,22 @@ test('a ceiling is what is set, within reason, and what is under it fits', () =>
   assert.deepEqual(openingHeights({ type: 'door' }, 6), { height: 6, sill: 0 });
   assert.equal(parseHeight('14', 'ft', 30), 14);
   assert.equal(parseHeight('96', 'ft', 30), 8);
+});
+
+test('the building’s whole width and depth are given when no one wall already says them', () => {
+  const plan = (points) => { const c = points.map(([x, y]) => ({ x, y })); return c.map((start, i) => ({ id: `w${i}`, start, end: c[(i + 1) % c.length], openings: [] })); };
+  const size = (walls) => buildingSize(walls, findRooms(walls));
+  assert.equal(buildingSize([], []), null);
+  assert.equal(buildingSize(plan([[0, 0], [500, 0]]), []), null);
+  const box = [[100, 100], [600, 100], [600, 400], [100, 400]];
+  assert.deepEqual(size(plan(box)), { left: 100, right: 600, top: 100, bottom: 400, across: false, down: false });
+  // An L: its long sides say both. A step in each side: nothing does
+  const l = size(plan([[0, 0], [800, 0], [800, 300], [400, 300], [400, 700], [0, 700]]));
+  assert.deepEqual([l.across, l.down], [false, false]);
+  assert.deepEqual(size(plan([[0, 0], [400, 0], [400, 200], [800, 200], [800, 700], [300, 700], [300, 500], [0, 500]])), { left: 0, right: 800, top: 0, bottom: 700, across: true, down: true });
+  // A side that bows out reaches past its ends
+  const bowed = plan(box); bowed[1].control = { x: 800, y: 250 };
+  const b = size(bowed);
+  assert.equal(b.right, 700);
+  assert.deepEqual([b.across, b.down], [true, false]);
 });

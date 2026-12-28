@@ -3156,7 +3156,7 @@ test('a harder plan still reads on paper: angles, a curve, small rooms and turne
     labels: [{ id: 'l1', x: 700, y: 600, text: 'Living room' }, { id: 'l2', x: 1600, y: 1550, text: 'WC' }, { id: 'l3', x: 1750, y: 700, text: 'Kitchen and dining' }, { id: 'l4', x: 1700, y: 600, text: 'Sloped ceiling' }],
   });
   const { pages: [sheet], text } = await exportPdf(page);
-  expect(sheet.words).toEqual(expect.arrayContaining(['WC', "5' × 6'", '30 sq ft', 'Living room', 'Kitchen and dining', 'Sloped ceiling', "12' 10\"", "48'"]));
+  expect(sheet.words).toEqual(expect.arrayContaining(['WC', "5' × 6'", '30 sq ft', 'Living room', 'Kitchen and dining', 'Sloped ceiling', "12' 10\"", "51'"])); // 48' and the 3' its left side bows out
   expect(text).not.toMatch(/NaN|undefined|Infinity/);
   await page.locator('#layout-export-btn').click();
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/export-menu.png` });
@@ -6458,18 +6458,19 @@ const badLengths = (page) => page.evaluate(() => {
   const wrong = [], over = (a, b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1;
   const texts = [...document.querySelectorAll('#dimensions-layer text')], rooms = [...document.querySelectorAll('#rooms-layer text')].map((t) => t.getBoundingClientRect());
   // The ink is lower than the line it's on: leave out the empty top and bottom
-  const ink = (t) => { const b = t.getBoundingClientRect(), trim = b.height * 0.2; return { left: b.left, right: b.right, top: b.top + trim, bottom: b.bottom - trim }; };
+  const ink = (t) => { const b = t.getBoundingClientRect(); if (t.hasAttribute('transform')) return { left: b.left + 3, right: b.right - 3, top: b.top, bottom: b.bottom }; const trim = b.height * 0.2; return { left: b.left, right: b.right, top: b.top + trim, bottom: b.bottom - trim }; };
   const boxes = texts.map(ink);
   const walls = [...document.querySelectorAll('#walls-layer line')].map((l) => l.getBoundingClientRect()).filter((b) => b.width < 2 || b.height < 2 || Math.min(b.width, b.height) < 30);
   texts.forEach((t, i) => {
-    const size = parseFloat(getComputedStyle(t).fontSize) * t.getScreenCTM().a;
+    const on = t.getScreenCTM(), size = parseFloat(getComputedStyle(t).fontSize) * Math.hypot(on.a, on.b);
     if (Math.abs(size - 15) > 0.1) wrong.push(`${t.textContent} is ${size}px`);
     if (boxes.some((b, j) => j > i && over(boxes[i], b)) || rooms.some((b) => over(boxes[i], b))) wrong.push(`${t.textContent} is over text`);
     if (walls.some((b) => over(boxes[i], b))) wrong.push(`${t.textContent} is over a wall`);
   });
   return wrong;
 });
-const lengthsShown = (page) => page.locator('#dimensions-layer text').allTextContents();
+const lengthsShown = (page) => page.locator('#dimensions-layer text:not(.dimension-text--overall)').allTextContents();
+const overall = (page) => page.locator('.dimension-text--overall').allTextContents();
 /** A house with a closet, a hall and a bathroom among its big rooms. */
 const CLOSETS = (() => {
   const xs = [0, 14, 17, 19.5, 40], ys = [0, 12, 15, 28], corners = [], walls = [];
@@ -6549,4 +6550,73 @@ test('zooming while the canvas has no size does not freeze the editor', async ({
   await page.locator('#zoom-fit-btn').click();
   expect(await allInView(page, square())).toBe(true);
   expect(seen.errors).toEqual([]);
+});
+
+/** Whether the lines for the whole width and depth go over a door, furniture or a wall's length. */
+const linesOver = (page) => page.evaluate(() => {
+  const lines = [...document.querySelectorAll('#dimensions-layer .dimension-line')].map((l) => l.getBoundingClientRect()).filter((b) => Math.max(b.width, b.height) > 40);
+  const hit = (a, b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top <= b.bottom - 1 && a.bottom >= b.top + 1;
+  return [...document.querySelectorAll('#dimensions-layer text, .door-swing, .furniture-element')].filter((el) => lines.some((l) => hit(l, el.getBoundingClientRect()))).map((el) => el.textContent || el.getAttribute('class'));
+});
+
+test('the home’s whole width and depth are shown outside it, clear of doors, furniture and wall lengths', async ({ page }) => {
+  const seen = await openEditor(page);
+  // Doors opening out at the bottom and the left, and a chair and a bench outside
+  const busy = {
+    ...CLOSETS, furniture: [{ id: 'f', typeId: 'armchair', name: 'Armchair', x: 1500, y: 1450, width: 150, height: 150, rotation: 0 }, { id: 'g', typeId: 'sofa', name: 'Sofa', x: -330, y: 300, width: 350, height: 100, rotation: 90 }],
+    walls: CLOSETS.walls.map((w) => ({ ...w, openings: [{ id: `d${w.id}`, type: 'door', position: 0.5, width: 100, swingInvert: ['h0-3', 'v0-2'].includes(w.id) }] })),
+  };
+  for (const size of [{ width: 1440, height: 900 }, { width: 375, height: 740 }]) {
+    await resizeTo(page, size);
+    for (const [name, plan] of [['plain', CLOSETS], ['busy', busy]]) {
+      await load(page, plan);
+      expect(await overall(page)).toEqual(["40'", "28'"]);
+      expect(await linesOver(page), name).toEqual([]);
+      expect(await cutOff(page), name).toEqual([]);
+      if (name === 'plain') expect(await badLengths(page)).toEqual([]);
+      await shot(page, `overall-${name}-${size.width}`);
+      for (const percent of [10, 50, 150]) { await zoomTo(page, percent); expect(await linesOver(page), `${name} at ${percent}%`).toEqual([]); }
+      expect(await overall(page)).toEqual(["40'", "28'"]);
+    }
+  }
+  await resizeTo(page, { width: 1440, height: 900 });
+  // In meters, and gone with the other lengths
+  await page.locator('#unit-select').selectOption('m');
+  expect(await overall(page)).toEqual(['12.19m', '8.53m']);
+  await page.locator('#unit-select').selectOption('ft');
+  await page.locator('#show-dimensions').evaluate((el) => el.click());
+  expect(await overall(page)).toEqual([]);
+  await page.locator('#show-dimensions').evaluate((el) => el.click());
+  // One wall already says it: not twice. A bowed side makes it wider than any wall
+  await load(page, square());
+  expect(await overall(page)).toEqual([]);
+  await load(page, square([{}, { control: { x: 1200, y: 750 } }]));
+  expect(await overall(page)).toEqual(["12'"]);
+  // It follows the plan as it's changed, and undo
+  await load(page, square());
+  await makeSpace(page, 3);
+  await room(page, 20, 10, 26, 20);
+  expect(await overall(page)).toEqual(["16'"]);
+  await undo(page);
+  expect(await overall(page)).toEqual([]);
+  expect(seen.errors).toEqual([]);
+});
+
+test('exported pictures with dimensions have the whole width and depth, and those without have none', async ({ page }) => {
+  await openEditor(page);
+  await load(page, CLOSETS);
+  const exported = async (id) => {
+    const download = page.waitForEvent('download');
+    await page.locator(id).evaluate((el) => el.click());
+    return readFile(await (await download).path());
+  };
+  expect(String(await exported('#export-svg-btn'))).not.toContain('dimension-');
+  await page.locator('#export-include-dimensions').evaluate((el) => { el.checked = true; });
+  const svg = String(await exported('#export-svg-btn'));
+  expect(svg).toContain(">40'<");
+  expect(svg).toContain(">28'<");
+  const png = await exported('#export-png-btn');
+  if (process.env.SHOTS) await writeFile(`${process.env.SHOTS}/overall-export.png`, png);
+  const ink = await inkBounds(page, `data:image/png;base64,${png.toString('base64')}`);
+  for (const side of ['left', 'top', 'right', 'bottom']) expect(ink[side], side).toBeGreaterThan(20);
 });

@@ -314,6 +314,19 @@ export function outerWalls(walls, rooms) {
     });
 }
 
+/**
+ * How far the building reaches each way, along the middle of its outside walls: { left, right, top, bottom }, with
+ * `across` and `down` for whether that width or depth is worth giving, as no one wall already does. Null with no rooms.
+ */
+export function buildingSize(walls, rooms) {
+    const outer = outerWalls(walls, rooms);
+    if (!outer.length) return null;
+    const points = outer.flatMap(wallPoints), xs = points.map((p) => p.x), ys = points.map((p) => p.y);
+    const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+    const said = (long, along, other) => outer.some(({ start: a, end: b, control }) => !control && Math.abs(Math.abs(b[along] - a[along]) - long) < 0.5 && Math.abs(b[other] - a[other]) < 0.5);
+    return { left, right, top, bottom, across: !said(right - left, 'x', 'y'), down: !said(bottom - top, 'y', 'x') };
+}
+
 /** The key a room's name is saved under: its middle, rounded. */
 export function roomKey(points) {
     const mean = (axis) => Math.round(points.reduce((sum, p) => sum + p[axis], 0) / points.length);

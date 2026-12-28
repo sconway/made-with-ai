@@ -6918,13 +6918,19 @@ svg.furniture-in-hand { width: 96px; height: 64px; }
 .dimension-line {
   stroke: var(--color-text-tertiary);
   stroke-width: 1;
-  stroke-dasharray: 4, 2;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
 }
 
 .dimension-text {
   fill: var(--color-text-tertiary);
   font-family: 'Inter', sans-serif;
   pointer-events: none;
+}
+
+.dimension-text--overall {
+  fill: var(--color-text-secondary);
+  font-weight: 600;
 }
 
 .room-label {
