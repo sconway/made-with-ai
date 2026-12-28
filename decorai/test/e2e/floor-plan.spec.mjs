@@ -7364,15 +7364,11 @@ test('a curved wall’s bend is changed by its handle or by typing its depth', a
   await type('0');
   expect(await bend()).toBeNull();
   await expect(name).toHaveText('Wall');
-  await expect(handle).toHaveCount(0);
-  await expect(page.locator('#property-row-depth')).toBeHidden();
+  await expect(depth).toHaveValue("0'");
   await expect(page.locator('.window-element')).toHaveCount(1);
   await undo(page);
   expect(await bend()).toEqual({ x: 1200, y: 750 });
-  // Not on a straight wall, or in what's exported
-  await page.mouse.click(...await at(page, 13, 10));
-  await expect(name).toHaveText('Wall');
-  await expect(handle).toHaveCount(0);
+  // Not in what's exported
   await page.locator('#unit-select').selectOption('m');
   await page.mouse.click(...await at(page, 21.4, 12));
   await expect(depth).toHaveValue('0.61m');
@@ -7421,5 +7417,99 @@ test('a curved wall is bent with a finger', async ({ browser }) => {
   await send('touchEnd');
   await expect.poll(async () => (await state(page)).walls[1].control).toEqual({ x: 1200, y: 750 });
   await shot(page, 'bend-phone');
+  await context.close();
+});
+
+test('a straight wall is bent by its dot, which leaves its middle free', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, square([{ openings: [{ id: 'd', type: 'door', position: 0.5, width: 150 }] }]));
+  await page.locator('#zoom-fit-btn').click();
+  const wall = async (i) => (await state(page)).walls[i], handle = page.locator('.bend-handle'), name = page.locator('#property-item-name');
+  const dotAt = async () => { const b = await handle.boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  const pull = async (dx, dy) => { const [x, y] = await dotAt(), [x0, y0] = await at(page, 0, 0), [x1, y1] = await at(page, dx, dy); await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + x1 - x0, y + y1 - y0, { steps: 6 }); await page.mouse.up(); };
+  // On each side, the dot is off the wall and doesn't cover its length
+  for (const [i, x, y] of [[0, 12, 10], [1, 20, 12], [2, 12, 20], [3, 10, 12]]) {
+    await page.mouse.click(...await at(page, x, y));
+    await expect(name).toHaveText('Wall');
+    const dot = await handle.boundingBox();
+    for (const text of await page.locator('.dimension-text').all()) {
+      const b = await text.boundingBox();
+      expect(dot.x + dot.width > b.x && dot.x < b.x + b.width && dot.y + dot.height > b.y && dot.y < b.y + b.height, `wall ${i}`).toBe(false);
+    }
+    await shot(page, `bend-straight-${i}`);
+  }
+  // Its door can still be picked
+  await page.mouse.click(...await at(page, 12, 10));
+  const [mx, my] = await at(page, 15, 10);
+  expect(Math.hypot((await dotAt())[0] - mx, (await dotAt())[1] - my)).toBeGreaterThan(20);
+  // Pulled up two feet, door and all, in one step
+  await pull(0.1, -2);
+  expect(await wall(0)).toMatchObject({ control: { x: 750, y: 300 }, openings: [{ id: 'd', position: 0.5, width: 150 }] });
+  await expect(name).toHaveText('Curved wall');
+  await expect(page.locator('#prop-depth')).toHaveValue("2'");
+  // Clear of the Detach button over the curve, and bent on from there
+  const dot = await handle.boundingBox(), over = await page.locator('#selection-actions').boundingBox();
+  expect(dot.y).toBeGreaterThan(over.y + over.height);
+  await shot(page, 'bend-straight-done');
+  await pull(0, -1);
+  expect((await wall(0)).control).toEqual({ x: 750, y: 200 });
+  await undo(page);
+  expect((await wall(0)).control).toEqual({ x: 750, y: 300 });
+  await undo(page);
+  expect((await wall(0)).control).toBeNull();
+  // A click on the dot, or a wobble, does nothing
+  await page.mouse.click(...await at(page, 12, 10));
+  await pull(0.05, 0.05);
+  expect((await wall(0)).control).toBeNull();
+  // Dragging a wall by its middle still moves it
+  await page.mouse.click(...await at(page, 20, 12));
+  await drag(page, 20, 15, 22, 15);
+  expect((await wall(1)).control).toBeNull();
+  expect((await state(page)).corners.find((c) => c.id === 'c1').x).toBe(1100);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a typed depth bows a straight wall out of its room', async ({ page }) => {
+  await openEditor(page);
+  await load(page, square());
+  await page.locator('#zoom-fit-btn').click();
+  const depth = page.locator('#prop-depth'), type = async (text) => { await depth.fill(text); await depth.press('Enter'); };
+  for (const [i, x, y, control] of [[0, 12, 10, { x: 750, y: 300 }], [1, 20, 12, { x: 1200, y: 750 }], [2, 12, 20, { x: 750, y: 1200 }], [3, 10, 12, { x: 300, y: 750 }]]) {
+    await page.mouse.click(...await at(page, x, y));
+    await expect(depth).toHaveValue("0'");
+    await type('2');
+    expect((await state(page)).walls[i].control).toEqual(control);
+    await undo(page);
+    expect((await state(page)).walls[i].control).toBeNull();
+  }
+  // 0 on a straight wall isn't a step to undo
+  await page.mouse.click(...await at(page, 12, 10));
+  await type('2');
+  await type('0');
+  await type('0.0');
+  await undo(page);
+  expect((await state(page)).walls[0].control).toEqual({ x: 750, y: 300 });
+});
+
+test('a straight wall is bent with a finger, and its dot keeps its size as the plan is zoomed', async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 740 } });
+  const page = await context.newPage();
+  await openEditor(page);
+  await load(page, square());
+  await page.locator('#zoom-fit-btn').tap();
+  await page.touchscreen.tap(...await at(page, 20, 12));
+  const handle = page.locator('.bend-handle');
+  const before = await handle.boundingBox();
+  expect(before.width).toBeGreaterThan(24);
+  await page.locator('#zoom-out-btn').tap();
+  await expect(handle).toHaveCount(1);
+  expect((await handle.boundingBox()).width).toBeCloseTo(before.width, 0);
+  const b = await handle.boundingBox(), [x, y] = [b.x + b.width / 2, b.y + b.height / 2], foot = (await at(page, 1, 0))[0] - (await at(page, 0, 0))[0];
+  const touch = await context.newCDPSession(page), send = (type, spot) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: spot ? [{ x: spot[0], y: spot[1] }] : [] });
+  await send('touchStart', [x, y]);
+  await page.waitForTimeout(300); // held long enough for the press to begin
+  for (const by of [0.5, 1, 1.5, 2]) await send('touchMove', [x + by * foot, y]);
+  await send('touchEnd');
+  await expect.poll(async () => (await state(page)).walls[1].control).toEqual({ x: 1200, y: 750 });
   await context.close();
 });

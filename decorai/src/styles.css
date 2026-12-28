@@ -6282,6 +6282,11 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   pointer-events: all;
 }
 
+.bend-stem {
+  stroke: var(--primary-color);
+  pointer-events: none;
+}
+
 .bend-handle:hover {
   fill: var(--primary-color);
 }

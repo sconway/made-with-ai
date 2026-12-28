@@ -1274,12 +1274,12 @@ const FloorPlanEditor = (() => {
                 return;
             }
             
-            // The dot in the middle of a curved wall, that sets how it bends
+            // A wall's dot, that sets how it bends
             if (target.closest('.bend-handle')) {
                 const wall = selectedElements[0].element, middle = bendMiddle(wall);
                 beginGesture();
                 isDragging = true;
-                dragTarget = { type: 'bend', element: wall, grab: { x: pos.x - middle.x, y: pos.y - middle.y }, along: bendOf(wall).along };
+                dragTarget = { type: 'bend', element: wall, grab: { x: pos.x - middle.x, y: pos.y - middle.y }, along: bendOf(wall).along, off: bendDotOff(wall) };
                 e.preventDefault?.();
                 return;
             }
@@ -1908,6 +1908,12 @@ const FloorPlanEditor = (() => {
         }
 
         
+        // A bent wall's dot goes back onto it
+        if (isDragging && dragTarget?.type === 'bend') {
+            isDragging = false;
+            showScaleHandles();
+        }
+
         // Finalize corner snap if we were dragging a corner (undo is recorded by commitGesture)
         if (dragTarget && dragTarget.type === 'corner') {
             finalizeCornerSnap(dragTarget.element);
@@ -7200,6 +7206,27 @@ const FloorPlanEditor = (() => {
         return { x: (wall.start.x + wall.end.x) / 2 + u.x * along - u.y * deep, y: (wall.start.y + wall.end.y) / 2 + u.y * along + u.x * deep };
     }
 
+    /**
+     * From the middle of a wall to its dot. A curve's is on it, or beside it where that's covered. A straight wall's is beside it, so the wall can still be
+     * dragged by its middle: inside, and as near the middle as is clear of its length and what turns or detaches it.
+     */
+    function bendDotOff(wall) {
+        const { u, across } = bendOf(wall), middle = bendMiddle(wall), center = getWallsCenter(), box = getSelectionBBox(), r = bendDotSize() / zoom;
+        const inside = -u.y * (center.x - middle.x) + u.x * (center.y - middle.y) < 0 ? -1 : 1;
+        const beside = thicknessOf(wall) / 2 + r + 12 / zoom, room = r + 5 / zoom, top = box.x + box.width / 2;
+        const taken = [...dimensionsLayer.querySelectorAll('.dimension-text')].map(text => text.getBBox());
+        taken.push({ x: top - 48 / zoom, y: box.y - 48 / zoom, width: 96 / zoom, height: 48 / zoom }, { x: top - 8, y: box.y - 36, width: 16, height: 36 });
+        const clear = (off) => { const x = middle.x + off.x, y = middle.y + off.y; return !taken.some(b => x + room > b.x && x - room < b.x + b.width && y + room > b.y && y - room < b.y + b.height); };
+        const spots = [[inside, 1], [-inside, 1], [-inside, 2]].flatMap(([side, times]) => [0, 0.15, -0.15, 0.3, -0.3]
+            .filter(share => !share || (0.5 - Math.abs(share)) * across > room + 14 / zoom)
+            .map(share => ({ x: u.x * share * across - u.y * side * beside * times, y: u.y * share * across + u.x * side * beside * times })));
+        if (wall.control) spots.splice(0, Infinity, { x: 0, y: 0 }, spots[0]);
+        return spots.find(clear) || spots[0];
+    }
+
+    /** Across half a wall's dot, on screen. */
+    const bendDotSize = () => (matchMedia('(pointer: coarse)').matches ? 13 : 8);
+
     /** Bend the wall so the middle of its curve is under the pointer: as deep as the grid has it, and even, or as lopsided as it was, when it's nearly that. */
     function dragBend(pos) {
         const { element: wall, grab, along: was } = dragTarget, { u } = bendOf(wall);
@@ -7262,13 +7289,22 @@ const FloorPlanEditor = (() => {
             }
         }
         
-        // How a curved wall bends. It stays while it's dragged, even through straight
+        // How a wall bends
         const bent = selectedElements.length === 1 && selectedElements[0].type === 'wall' && selectedElements[0].element;
         const addBendHandle = () => {
-            if (!bent || !(bent.control || (isDragging && dragTarget?.type === 'bend'))) return;
-            const middle = bendMiddle(bent), dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-            for (const [name, value] of Object.entries({ cx: middle.x, cy: middle.y, r: (matchMedia('(pointer: coarse)').matches ? 13 : 8) / zoom, 'stroke-width': 2.5 / zoom, class: 'scale-handle-group bend-handle' })) dot.setAttribute(name, value);
-            dot.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'title')).textContent = 'Drag to change the bend';
+            const held = isDragging && dragTarget?.type === 'bend';
+            // A straight wall that's tiny on screen has no room for it beside its other handles
+            if (!bent || !(bent.control || held || bendOf(bent).across * zoom > 60)) return;
+            const on = bendMiddle(bent), off = held ? dragTarget.off : bendDotOff(bent), middle = { x: on.x + off.x, y: on.y + off.y };
+            if (!held && (off.x || off.y)) {
+                const { u } = bendOf(bent), along = off.x * u.x + off.y * u.y;
+                const stem = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+                for (const [name, value] of Object.entries({ x1: on.x + u.x * along, y1: on.y + u.y * along, x2: middle.x, y2: middle.y, 'stroke-width': 1.5 / zoom, class: 'scale-handle-group bend-stem' })) stem.setAttribute(name, value);
+                floorPlanGroup.appendChild(stem);
+            }
+            const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            for (const [name, value] of Object.entries({ cx: middle.x, cy: middle.y, r: bendDotSize() / zoom, 'stroke-width': 2.5 / zoom, class: 'scale-handle-group bend-handle' })) dot.setAttribute(name, value);
+            dot.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'title')).textContent = bent.control ? 'Drag to change the bend' : 'Drag to bend this wall';
             floorPlanGroup.appendChild(dot);
         };
 
@@ -8177,7 +8213,7 @@ const FloorPlanEditor = (() => {
     const wallLengthOf = (wall) => alongWall(wall).long;
 
     function showPropertiesForWall(wall) {
-        openProperties(wall.control ? 'Curved wall' : 'Wall', wall.control ? ['length', 'depth'] : ['length']);
+        openProperties(wall.control ? 'Curved wall' : 'Wall', ['length', 'depth']);
         document.getElementById('prop-depth').value = depthOf(wall);
         const field = document.getElementById('prop-length');
         field.value = formatLength(alongWall(wall).long / scale, unit, 1);
@@ -8368,11 +8404,20 @@ const FloorPlanEditor = (() => {
         reapplySelectionHighlights();
     }
 
-    /** How far a curved wall bows, as its panel says it. */
+    /** How far a wall bows, as its panel says it. */
     const depthOf = (wall) => formatLength(Math.abs(bendOf(wall).deep) / scale, unit, 1);
 
+    /** Which way a straight wall bows when only its depth is said: out of the room it's a side of, else away from the rest. 1 or -1, as bendOf has it. */
+    function outwardOf(wall) {
+        const { u } = bendOf(wall), middle = bendMiddle(wall), by = thicknessOf(wall) / 2 + 0.25 * scale;
+        const room = [1, -1].filter(side => roomFaces.some(r => pointInPolygon((middle.x - u.y * by * side) / scale, (middle.y + u.x * by * side) / scale, r.points)));
+        if (room.length === 1) return -room[0];
+        const center = getWallsCenter();
+        return -u.y * (center.x - middle.x) + u.x * (center.y - middle.y) > 0 ? -1 : 1;
+    }
+
     function setWallDepth(wall, text) {
-        if (!wall.control || text.trim() === depthOf(wall)) return;
+        if (text.trim() === depthOf(wall)) return;
         const feet = /^\s*0+([.,]0*)?\s*('|"|ft|in|m|cm)?\s*$/.test(text) ? 0 : parseLength(text, unit), { deep, across } = bendOf(wall);
         if (feet === null) {
             showToast(unit === 'm' ? 'Type a depth like 0.8 or 80 cm, or 0 for a straight wall.' : 'Type a depth like 2\' 6" or 2.5, or 0 for a straight wall.', 'error');
@@ -8382,8 +8427,9 @@ const FloorPlanEditor = (() => {
             showToast(`This wall can bow as far as its ends are apart: ${formatLength(across / scale, unit)}.`, 'error');
             return;
         }
+        if (!feet && !wall.control) return;
         const before = saveState();
-        if (!bendWall(wall, { deep: feet * scale * (deep < 0 ? -1 : 1) })) {
+        if (!bendWall(wall, { deep: feet * scale * (wall.control ? Math.sign(deep) || 1 : outwardOf(wall)) })) {
             showToast('That depth doesn\u2019t fit the doors and windows on this wall.', 'error');
             return;
         }
@@ -9794,7 +9840,6 @@ const FloorPlanEditor = (() => {
         moveLengthField();
         drawMeasure();
         drawFrame();
-        if (handlesZoom !== zoom && (onlyImagesSelected() ? document.querySelector('.scale-handle') : document.querySelector('.bend-handle'))) showScaleHandles();
         // Keep grid sized to fill viewport regardless of pan/zoom
         const gridBg = document.getElementById('grid-background');
         const wrapper = document.getElementById('layout-canvas-wrapper');
@@ -9812,6 +9857,7 @@ const FloorPlanEditor = (() => {
         updateRulers();
         if (roomTextZoom !== zoom) sizeRoomText(roomsLayer, zoom);
         redrawDimensions(); // around the rooms' names
+        if (handlesZoom !== zoom && document.querySelector('.scale-handle') && (onlyImagesSelected() || (selectedElements.length === 1 && selectedElements[0].type === 'wall'))) showScaleHandles();
     }
     
     function resetPan() {
