@@ -6113,3 +6113,218 @@ test('styles are compared on a phone, one under the other, with nothing off the 
   expect((await state(page)).homeStyle).toBe('coastal');
   await context.close();
 });
+
+// ── Deleting renders, and favorites ────────────────────────────────────────
+const keep = (page, name) => page.locator('.rr-modal').getByRole('button', { name, exact: true });
+const favorite = (page) => page.locator('.rr-modal').getByRole('button', { name: /[☆★] Favorite/ });
+const openOne = async (page) => { await page.locator('#generate-3d-room-btn').evaluate((el) => el.click()); await expect(page.locator('.rr-history')).toBeAttached(); };
+/** Renders of `room`, one in each of `styles`, by way of comparing them. */
+async function renderIn(page, asked, room, ...styles) {
+  await openCompare(page);
+  await page.locator('#rc-room').selectOption({ label: room });
+  for (const style of styles) {
+    const n = asked.length;
+    await tickStyles(page, style);
+    await galleryGo(page).click();
+    await expect.poll(() => asked.length).toBe(n + 1);
+    await asked[n].done();
+    await expect(galleryCard(page, style)).toHaveAttribute('data-state', 'done');
+    await expect(galleryGo(page)).toHaveText('Render styles');
+  }
+}
+const keptFavorites = (page) => page.evaluate(async () => { const { withStore } = await import('/src/sessionStore.js'); return (await withStore('readonly', (s) => s.getAll(IDBKeyRange.bound('render:', 'render:\uffff')))).filter((r) => r.favorite).map((r) => r.styleLabel); });
+
+test('a render can be deleted, and that undone, and once it’s left it’s gone for good', async ({ page }) => {
+  const seen = await openEditor(page);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR);
+  await renderIn(page, asked, 'Bedroom', 'Farmhouse', 'Coastal');
+  await expect.poll(async () => (await keptKeys(page)).length).toBe(2);
+  const kept = await keptKeys(page);
+  await expect(keep(page, 'Delete')).toBeHidden();
+  await galleryCard(page, 'Farmhouse').locator('.rg-picture').click();
+  await shot(page, 'keep-big');
+  await keep(page, 'Delete').click();
+  await expect(doneCards(page)).toHaveCount(1);
+  await expect(gallery(page).locator('.rr-notice')).toContainText('Render deleted.');
+  await expect(keep(page, 'Undo')).toBeFocused();
+  await expect.poll(async () => (await keptKeys(page)).length).toBe(1);
+  await shot(page, 'keep-deleted');
+  await keep(page, 'Undo').click();
+  await expect(gallery(page).locator('.rg-big-name')).toHaveText('Bedroom, Farmhouse');
+  await expect(gallery(page).locator('.rr-notice')).toBeHidden();
+  await expect.poll(() => keptKeys(page)).toEqual(kept);
+  await keep(page, 'Delete').click();
+  await expect.poll(async () => (await keptKeys(page)).length).toBe(1);
+  await page.waitForTimeout(500); // the draft
+  await closeGallery(page);
+
+  await reload(page);
+  await openCompare(page);
+  await page.locator('#rc-room').selectOption({ label: 'Bedroom' });
+  await expect(doneCards(page)).toHaveCount(1);
+  await expect(galleryCard(page, 'Coastal')).toHaveAttribute('data-state', 'done');
+  await expect(keep(page, 'Undo')).toBeHidden();
+  expect(asked).toHaveLength(2);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a room has one favorite, which lasts and is what the presentation shows', async ({ page }) => {
+  const seen = await openEditor(page);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR);
+  await renderIn(page, asked, 'Living room', 'Farmhouse', 'Coastal', 'Industrial');
+  await closeGallery(page);
+  const shows = async () => { const { pages } = await present(page); expect(pages).toHaveLength(3); return pages[2].words.join(' '); };
+  expect(await shows()).toContain('Industrial style'); // the newest
+
+  await openCompare(page);
+  await page.locator('#rc-room').selectOption({ label: 'Living room' });
+  await galleryCard(page, 'Farmhouse').locator('.rg-picture').click();
+  await favorite(page).click();
+  await expect(favorite(page)).toHaveAttribute('aria-pressed', 'true');
+  await expect(gallery(page).locator('.rr-notice')).toContainText('The presentation PDF will use it');
+  await gallery(page).locator('[data-action="next"]').click();
+  await expect(favorite(page)).toHaveAttribute('aria-pressed', 'false');
+  await expect(gallery(page).locator('.rr-notice')).toBeHidden();
+  await gallery(page).locator('[data-action="back"]').click();
+  await expect(galleryCard(page, 'Farmhouse')).toContainText('★ Favorite');
+  await expect.poll(() => keptFavorites(page)).toEqual(['Farmhouse']);
+  await closeGallery(page);
+  expect(await shows()).toContain('Farmhouse style');
+
+  // Another takes its place, from the other window, and it's still so after a reload
+  await page.waitForTimeout(500); // the draft
+  await reload(page);
+  await openOne(page);
+  await page.locator('.rr-room', { hasText: 'Living room' }).click();
+  await expect(page.locator('.rr-history button')).toHaveCount(3);
+  await expect(page.locator('.rr-star')).toHaveCount(1);
+  await page.locator('.rr-history button').nth(1).click();
+  await favorite(page).click();
+  await expect(page.locator('.rr-history li').nth(1).locator('.rr-star')).toBeVisible();
+  await expect(page.locator('.rr-star')).toHaveCount(1);
+  await expect.poll(() => keptFavorites(page)).toEqual(['Coastal']);
+  await shot(page, 'keep-one');
+
+  // Deleted, the newest left is shown; put back, it's the favorite still
+  await keep(page, 'Delete').click();
+  await expect(page.locator('.rr-history button')).toHaveCount(2);
+  await expect(page.locator('.rr-caption-view')).toContainText('Industrial');
+  await expect(page.locator('.rr-star')).toHaveCount(0);
+  await keep(page, 'Undo').click();
+  await expect(page.locator('.rr-caption-view')).toContainText('Coastal');
+  await expect(page.locator('.rr-star')).toHaveCount(1);
+  // But not if another was chosen meanwhile
+  await keep(page, 'Delete').click();
+  await page.locator('.rr-history button').first().click();
+  await expect(keep(page, 'Undo')).toBeVisible();
+  await keep(page, 'Delete').click();
+  await expect(page.locator('.rr-history button')).toHaveCount(1);
+  await favorite(page).click();
+  await expect(favorite(page)).toHaveAttribute('aria-pressed', 'true');
+  await favorite(page).click(); // and none at all
+  await expect(page.locator('.rr-star')).toHaveCount(0);
+  await expect.poll(() => keptFavorites(page)).toEqual([]);
+  await keep(page, 'Delete').click();
+  await expect(page.locator('.rr-history button')).toHaveCount(0);
+  await expect(page.locator('.rr-caption-view')).toContainText('3D guide');
+  await expect(favorite(page)).toBeHidden();
+  expect(seen.errors).toEqual([]);
+});
+
+test('a copy of a plan has renders of its own, a favorite put back makes way, and favorites outlast the oldest', async ({ page }) => {
+  await openEditor(page);
+  const got = await page.evaluate(async () => {
+    const r = await import('/src/room3d/renders.js'), { withStore } = await import('/src/sessionStore.js');
+    const url = 'data:image/png;base64,AAAA', room = (plan) => ({ renderKey: r.renderKeyOf('me', plan, 'f1', 'a') }), says = (plan) => r.rendersFor(room(plan)).map((e) => `${e.styleLabel}${e.favorite ? '*' : ''}`).join(' ');
+    const add = (styleLabel, plan = 'one') => r.addRender(room(plan), { url, viewLabel: 'V', styleLabel });
+    const out = {};
+    const a = add('A');
+    await new Promise((resolve) => setTimeout(resolve, 5)); // they go by when they were made
+    add('B');
+    await r.setFavorite(room('one'), a, true);
+    await r.moveRenders(r.planKeyOf('me', 'one'), r.planKeyOf('me', 'two'), { copy: true });
+    const [twoA] = r.rendersFor(room('two'));
+    await r.setFavorite(room('two'), twoA, false);
+    await r.removeRender(room('two'), twoA);
+    out.apart = [says('one'), says('two')];
+    // From the device, not from memory
+    r.memory.renders.clear();
+    await r.loadRenders(r.planKeyOf('me', 'one')); await r.loadRenders(r.planKeyOf('me', 'two'));
+    out.stored = [says('one'), says('two')];
+    const [favored, other] = r.rendersFor(room('one'));
+    await r.removeRender(room('one'), favored);
+    await r.setFavorite(room('one'), other, true);
+    r.restoreRender(room('one'), favored);
+    await favored.keeping;
+    out.back = says('one');
+    // More than are kept: the oldest go, but the favorite, older than all of them, stays
+    await r.setFavorite(room('one'), favored, true);
+    let last;
+    for (let i = 0; i < 151; i++) last = add(`N${i}`, 'many');
+    await last.keeping;
+    const keys = await withStore('readonly', (s) => s.getAllKeys(IDBKeyRange.bound('render:me ', 'render:me \uffff')));
+    out.many = keys.length;
+    out.stays = keys.some((k) => k.endsWith(favored.id));
+    out.newest = keys.some((k) => k.endsWith(last.id));
+    // One deleted before it's even been kept doesn't turn up afterwards
+    const brief = add('Brief', 'three');
+    await r.removeRender(room('three'), brief);
+    out.brief = (await withStore('readonly', (s) => s.getAllKeys())).some((k) => String(k).endsWith(brief.id));
+    return out;
+  });
+  expect(got).toEqual({ apart: ['A* B', 'B'], stored: ['A* B', 'B'], back: 'A B*', many: 150, stays: true, newest: true, brief: false });
+});
+
+test('a render of a room that’s gone can be deleted, but isn’t anyone’s favorite', async ({ page }) => {
+  await openEditor(page);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR);
+  await openGallery(page);
+  await galleryCard(page, 'Bedroom').locator('input').uncheck();
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(1);
+  await asked[0].done();
+  await expect(doneCards(page)).toHaveCount(1);
+  // As if its room had since been taken out
+  await page.evaluate(async () => { const { memory } = await import('/src/room3d/renders.js'); for (const [key, list] of [...memory.renders]) { memory.renders.delete(key); memory.renders.set(`${key}-gone`, list); } });
+  await closeGallery(page);
+  await openGallery(page);
+  const gone = gallery(page).locator('.rg-card:visible', { hasText: 'Not in the plan now' });
+  await expect(gone).toHaveCount(1);
+  await gone.locator('.rg-picture').click();
+  await expect(favorite(page)).toBeHidden();
+  await keep(page, 'Delete').click();
+  await expect(gone).toHaveCount(0);
+  await keep(page, 'Undo').click();
+  await expect(gallery(page).locator('.rg-big')).toBeVisible();
+});
+
+test('on a phone, favorite and delete are within reach in both windows', async ({ browser }) => {
+  const { context, page } = await phone(browser);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR);
+  await renderIn(page, asked, 'Bedroom', 'Farmhouse', 'Coastal');
+  await galleryCard(page, 'Farmhouse').locator('.rg-picture').tap();
+  const reach = async () => {
+    const wide = page.viewportSize().width;
+    for (const [left, right, height] of await page.locator('.rr-modal .rr-btn:visible').evaluateAll((all) => all.map((el) => { const r = el.getBoundingClientRect(); return [r.left, r.right, r.height]; }))) {
+      expect(left).toBeGreaterThanOrEqual(0); expect(right).toBeLessThanOrEqual(wide); expect(height).toBeGreaterThanOrEqual(40);
+    }
+  };
+  await favorite(page).tap();
+  await reach();
+  await shot(page, 'keep-phone-big');
+  await keep(page, 'Delete').tap();
+  await reach();
+  await shot(page, 'keep-phone-deleted');
+  await keep(page, 'Undo').tap();
+  await closeGallery(page);
+  await openOne(page);
+  await page.locator('.rr-room', { hasText: 'Bedroom' }).evaluate((el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await expect(page.locator('.rr-star')).toHaveCount(1);
+  await reach();
+  await shot(page, 'keep-phone-one');
+  await context.close();
+});

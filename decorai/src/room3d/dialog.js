@@ -5,6 +5,7 @@ import { renderGuide, viewpointsFor, describeRoom, roomBrief } from './scene.js'
 import { finishBrief, finishLabel } from './finishes.js';
 import { formatArea, formatLength } from '../planGeometry.js';
 import { ROOM_STYLES } from '../homeStyles.js';
+import { renderActions } from './renderActions.js';
 import { memory, rendersFor, addRender, whileMaking, saveRender, windowKeys } from './renders.js';
 
 export { ROOM_STYLES };
@@ -83,6 +84,7 @@ export function openRoomRenderDialog(plan, { generate, onMade, onQuota, onRedesi
                         <p class="rr-caption-view"></p>
                         <ol class="rr-history" aria-label="Renders of this room"></ol>
                     </div>
+                    <div class="rr-keep"></div>
                 </section>
             </div>
             <footer class="rr-footer">
@@ -100,6 +102,15 @@ export function openRoomRenderDialog(plan, { generate, onMade, onQuota, onRedesi
     const $ = (sel) => modal.querySelector(sel);
     const planSvg = $('.rr-plan'), image = $('.rr-image'), tabs = $('.rr-stage-tabs');
     const renderBtn = $('[data-action="render"]'), downloadBtn = $('[data-action="download"]'), redesignBtn = $('[data-action="redesign"]');
+
+    const actionsOf = renderActions((what, room, render) => {
+        if (room === state.room && what !== 'favorite') {
+            state.current = what === 'restored' ? render : rendersFor(room).at(-1) || null;
+            state.shown = state.current && !state.busy ? 'render' : 'guide';
+        }
+        drawStage();
+    });
+    $('.rr-keep').append(...actionsOf.buttons, actionsOf.notice);
 
     // ── plan ────────────────────────────────────────────────────────────
     const all = rooms.flatMap(r => r.points);
@@ -214,8 +225,9 @@ export function openRoomRenderDialog(plan, { generate, onMade, onQuota, onRedesi
             ? `${state.current.styleLabel}, ${state.current.viewLabel.charAt(0).toLowerCase()}${state.current.viewLabel.slice(1)}`
             : (state.view ? `3D guide, ${state.view.label.charAt(0).toLowerCase()}${state.view.label.slice(1)}` : '');
         $('.rr-history').innerHTML = list.map((r, i) => `
-            <li><button type="button" class="${r === state.current && showRender ? 'is-on' : ''}" data-render="${i}" aria-label="Show render ${i + 1}: ${esc(r.styleLabel)}, ${esc(r.viewLabel)}">
-                <img src="${esc(r.url)}" alt=""></button></li>`).join('');
+            <li><button type="button" class="${r === state.current && showRender ? 'is-on' : ''}" data-render="${i}" aria-label="Show render ${i + 1}: ${esc(r.styleLabel)}, ${esc(r.viewLabel)}${r.favorite ? ', favorite' : ''}">
+                <img src="${esc(r.url)}" alt="">${r.favorite ? '<span class="rr-star" aria-hidden="true">★</span>' : ''}</button></li>`).join('');
+        actionsOf.draw({ room: state.room, render: showRender ? state.current : null, disabled: !!state.opening });
         downloadBtn.disabled = !showRender;
         redesignBtn.disabled = !showRender || state.busy || !!state.opening;
         redesignBtn.textContent = state.opening ? 'Opening…' : 'Redesign';

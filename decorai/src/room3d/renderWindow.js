@@ -3,6 +3,7 @@
 // starts, and it can be stopped.
 import { renderGuide, roomBrief } from './scene.js';
 import { finishBrief } from './finishes.js';
+import { renderActions } from './renderActions.js';
 import { rendersFor, addRender, whileMaking, saveRender, windowKeys } from './renders.js';
 
 const AT_ONCE = 2;
@@ -42,7 +43,12 @@ export function openRenderWindow(spec) {
     const grid = spec.board || el('ul', { className: 'rg-grid' });
     const bigImage = el('img', { className: 'rg-big-image' }), bigName = el('p', { className: 'rg-big-name' });
     const back = button('back', `All ${noun}s`), previous = button('previous', 'Previous'), next = button('next', 'Next');
-    const big = el('div', { className: 'rg-big', hidden: true }, bigImage, el('div', { className: 'rg-big-bar' }, back, bigName, previous, next));
+    const actionsOf = renderActions((what, _room, render) => {
+        if (what === 'favorite') return draw();
+        const item = items.find((i) => renderOf(i) === render);
+        if (what === 'deleted') { state.big = null; draw(); } else if (item) showBig(item); else draw();
+    });
+    const big = el('div', { className: 'rg-big', hidden: true }, bigImage, el('div', { className: 'rg-big-bar' }, back, bigName, ...actionsOf.buttons, previous, next));
     const alert = el('p', { className: 'rg-alert', hidden: true });
     alert.setAttribute('role', 'alert');
     const note = el('p', { className: 'rr-note' });
@@ -51,7 +57,7 @@ export function openRenderWindow(spec) {
     const modal = el('div', { className: 'modal show rr-modal rg-modal' }, el('div', { className: 'rr-dialog' },
         el('header', { className: 'rr-header' }, el('div', {}, el('h2', { className: 'rr-title', id: 'rg-title', textContent: spec.title }), el('p', { className: 'rr-sub', textContent: spec.sub })), shut),
         el('div', { className: 'rg-body' }, spec.pick, grid, big),
-        el('footer', { className: 'rr-footer rg-footer' }, el('div', { className: 'rg-said' }, alert, note), el('div', { className: 'rr-actions' }, more, downloadAll, download, redesign, use, go))));
+        el('footer', { className: 'rr-footer rg-footer' }, el('div', { className: 'rg-said' }, alert, actionsOf.notice, note), el('div', { className: 'rr-actions' }, more, downloadAll, download, redesign, use, go))));
     for (const [name, value] of [['role', 'dialog'], ['aria-modal', 'true'], ['aria-labelledby', 'rg-title']]) modal.firstChild.setAttribute(name, value);
 
     function addCard(item) {
@@ -90,7 +96,7 @@ export function openRenderWindow(spec) {
             item.box.hidden = !!item.gone;
             item.box.checked = item.ticked;
             item.box.disabled = state.running || making || !!item.broken || !!item.gone;
-            const said = item.gone ? 'Not in the plan now' : item.broken ? 'Couldn’t be drawn in 3D' : making ? 'Rendering…' : item.state === 'failed' ? item.why : state.running && item.ticked ? 'Waiting' : render ? 'Rendered' : '';
+            const said = item.gone ? 'Not in the plan now' : item.broken ? 'Couldn’t be drawn in 3D' : making ? 'Rendering…' : item.state === 'failed' ? item.why : state.running && item.ticked ? 'Waiting' : render?.favorite ? '★ Favorite' : render ? 'Rendered' : '';
             item.said.textContent = [spec.fact?.(item), said].filter(Boolean).join(' · ');
             if (item.use) { item.use.hidden = !render; item.use.disabled = state.running || items.some((i) => i.state === 'making'); }
         }
@@ -104,6 +110,7 @@ export function openRenderWindow(spec) {
             bigName.textContent = spec.caption(state.big, shown);
             previous.disabled = next.disabled = done.length < 2;
         }
+        actionsOf.draw({ room: state.big?.room, render: shown, favorite: !state.big?.gone, disabled: !!state.opening });
         const making = items.filter((i) => i.state === 'making').length;
         if (state.running) {
             note.textContent = state.stopping ? `Stopping once ${making === 1 ? 'the one being made is' : 'the ones being made are'} done.` : `${state.done} of ${state.of} done. Keep this tab open.`;

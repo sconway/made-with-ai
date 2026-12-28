@@ -4,7 +4,7 @@
 // if they can't be kept.
 import { withStore, toDurableImage } from '../sessionStore.js';
 
-/** The most kept for an account. The oldest go first: they're a couple of megabytes each. */
+/** The most kept for an account. The oldest go first, but for favorites: they're a couple of megabytes each. */
 const MOST = 150;
 
 /** What a plan's renders go under, and one room's. Accounts sharing a browser never see each other's. */
@@ -13,8 +13,8 @@ export const renderKeyOf = (owner, plan, floor, room) => `${planKeyOf(owner, pla
 
 /**
  * Those of the plans opened since the page was.
- * `renders`: a room's `renderKey` → [{ id, url, viewLabel, styleLabel, finishes, roomName, kept }], oldest
- *   first. `finishes` is the floor and walls it was made with, in words. `kept` is false if it's only in this tab.
+ * `renders`: a room's `renderKey` → [{ id, url, viewLabel, styleLabel, finishes, roomName, favorite, kept }], oldest
+ *   first, with one `favorite` at most. `finishes` is the floor and walls it was made with, in words. `kept` is false if it's only in this tab.
  * `making`: { key, styleLabel, settled } for each on its way: a room's `renderKey`, and a promise for when it's in, or has failed.
  */
 export const memory = { styleId: 'modern', renders: new Map(), making: new Set() };
@@ -38,21 +38,66 @@ function inTurn(what, fn) {
 
 export const rendersFor = (room) => memory.renders.get(keyNow(room.renderKey)) || [];
 
-/** Remember a render at once, and keep it on the device. Resolves once `entry.kept` says whether it could be. */
-export function addRender(room, { url, viewLabel, styleLabel, finishes = '' }) {
-    const entry = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, url, viewLabel, styleLabel, finishes, roomName: room.name || '' };
-    const key = keyNow(room.renderKey);
-    memory.renders.set(key, [...rendersFor(room), entry]);
+const byAge = (a, b) => parseInt(a.id, 10) - parseInt(b.id, 10);
+
+/** Keep a render on the device. `entry.keeping` resolves once `entry.kept` says whether it could be. */
+function keep(key, entry) {
     entry.keeping = inTurn('keep a render', async () => {
-        const lasting = await toDurableImage(url), { keeping: _keeping, kept: _kept, ...record } = entry;
+        const lasting = await toDurableImage(entry.url), { keeping: _keeping, kept: _kept, ...record } = entry;
         if (!lasting.startsWith('data:')) return; // a link, which would stop working
-        const now = keyNow(key), account = `render:${now.slice(0, now.indexOf(' ') + 1)}`;
-        await withStore('readwrite', (store) => store.put({ ...record, url: lasting }, `render:${now} ${entry.id}`));
+        const now = keyNow(key), account = `render:${now.slice(0, now.indexOf(' ') + 1)}`, own = `render:${now} ${entry.id}`;
+        await withStore('readwrite', (store) => store.put({ ...record, url: lasting }, own));
         entry.kept = true;
         const all = await withStore('readonly', (store) => store.getAllKeys(within(account)));
-        if (all.length > MOST) await withStore('readwrite', (store) => { for (const old of all.sort((a, b) => timeOf(a) - timeOf(b)).slice(0, all.length - MOST)) store.delete(old); });
+        let over = all.length - MOST;
+        for (const old of over > 0 ? all.filter((k) => k !== own).sort((a, b) => timeOf(a) - timeOf(b)) : []) {
+            if (over <= 0) break;
+            if ((await withStore('readonly', (store) => store.get(old)))?.favorite) continue; // not those chosen
+            await withStore('readwrite', (store) => store.delete(old));
+            over--;
+        }
     }).then(() => { entry.kept ||= false; });
     return entry;
+}
+
+/** Remember a render at once, and keep it on the device. */
+export function addRender(room, { url, viewLabel, styleLabel, finishes = '' }) {
+    const entry = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, url, viewLabel, styleLabel, finishes, roomName: room.name || '', favorite: false };
+    const key = keyNow(room.renderKey);
+    memory.renders.set(key, [...rendersFor(room), entry]);
+    return keep(key, entry);
+}
+
+/** Delete one. Resolves to whether it's off the device too. */
+export async function removeRender(room, entry) {
+    const key = keyNow(room.renderKey);
+    memory.renders.set(key, rendersFor(room).filter((r) => r !== entry));
+    const gone = await inTurn('delete a render', async () => {
+        if (entry.kept) await withStore('readwrite', (store) => store.delete(`render:${keyNow(key)} ${entry.id}`));
+        return true;
+    });
+    return !!gone;
+}
+
+/** Put back one that was deleted. */
+export function restoreRender(room, entry) {
+    const key = keyNow(room.renderKey), there = rendersFor(room);
+    if (there.some((r) => r.favorite)) entry.favorite = false; // another was chosen since
+    delete entry.kept;
+    memory.renders.set(key, [...there, entry].sort(byAge));
+    return keep(key, entry);
+}
+
+/** Make a render its room's favorite, in place of any other, or not one. */
+export function setFavorite(room, entry, on) {
+    const key = keyNow(room.renderKey), changed = rendersFor(room).filter((r) => !!r.favorite !== (r === entry && on));
+    for (const r of changed) r.favorite = r === entry && on;
+    return inTurn('keep a favorite', () => withStore('readwrite', (store) => {
+        for (const { id, favorite } of changed) {
+            const at = `render:${keyNow(key)} ${id}`, reading = store.get(at);
+            reading.onsuccess = () => { if (reading.result) store.put({ ...reading.result, favorite }, at); };
+        }
+    }));
 }
 
 /** Bring back a plan's renders from before the page was last opened. */
@@ -63,7 +108,7 @@ export function loadRenders(planKey) {
             const cut = key.lastIndexOf(' '), room = key.slice('render:'.length, cut), id = key.slice(cut + 1), there = memory.renders.get(room) || [];
             if (there.some((entry) => entry.id === id)) continue;
             const record = await withStore('readonly', (store) => store.get(key));
-            if (typeof record?.url === 'string') memory.renders.set(room, [...there, { ...record, id, kept: true }].sort((a, b) => parseInt(a.id, 10) - parseInt(b.id, 10)));
+            if (typeof record?.url === 'string') memory.renders.set(room, [...there, { ...record, id, kept: true }].sort(byAge));
         }
     });
 }
@@ -71,12 +116,19 @@ export function loadRenders(planKey) {
 /** A plan's renders by room, whether or not it still has the room: [renderKey, renders]. */
 export const rendersOfPlan = (planKey) => [...memory.renders].filter(([key]) => key.startsWith(planKey));
 
+/** The same render in a copy of its plan, to be deleted or chosen apart from it. */
+function twin(entry) {
+    const copy = { ...entry };
+    entry.keeping?.then(() => { copy.kept = entry.kept; });
+    return copy;
+}
+
 /** A plan goes by another key now, and its renders with it. `copy`: the one with the old key is still there too. */
 export function moveRenders(from, to, { copy = false } = {}) {
     if (from === to) return null;
     for (const [key, entries] of rendersOfPlan(from)) {
         const there = to + key.slice(from.length);
-        memory.renders.set(there, [...(memory.renders.get(there) || []), ...entries]);
+        memory.renders.set(there, [...(memory.renders.get(there) || []), ...(copy ? entries.map(twin) : entries)]);
         if (!copy) memory.renders.delete(key);
     }
     if (!copy) {

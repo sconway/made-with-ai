@@ -10199,9 +10199,9 @@ const FloorPlanEditor = (() => {
             let missed = 0;
             for (const { room, floor } of all) {
                 const renders = rendersFor({ renderKey: renderKeyOf(owner, of.rendersOf, floor.id, room.key) });
-                // One that shows the floor and walls it has now, if there is one
+                // The room's favorite, or else one that shows the floor and walls it has now, if there is one
                 const asIs = renders.filter(r => r.finishes === finishBrief(room.finish)), inStyle = (r) => r.styleLabel === style?.label;
-                const render = asIs.findLast(inStyle) || asIs.at(-1) || renders.findLast(inStyle) || renders.at(-1);
+                const render = renders.find(r => r.favorite) || asIs.findLast(inStyle) || asIs.at(-1) || renders.findLast(inStyle) || renders.at(-1);
                 if (!render) continue;
                 try { room.picture = { ...await pictureOf(render.url), style: render.styleLabel }; } catch (err) { missed++; console.error('A render was left out of the presentation:', err); }
             }
