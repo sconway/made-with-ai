@@ -2376,6 +2376,26 @@ test('feng shui sees a sectional as a sofa with a free corner, and leaves rugs a
   expect(await judged([bed, piece('area-rug', 30, 13, 8, 5), piece('chandelier', 33, 14, 2.5, 2.5)])).toEqual(alone);
 });
 
+test('feng shui suggests the same layout wherever the plan is on the canvas', async ({ page }) => {
+  await openEditor(page);
+  const suggested = async (dx, dy) => {
+    const at = (typeId, x, y, w, h, rotation) => ({ id: typeId, typeId, name: typeId, x: x + dx, y: y + dy, width: w * 50, height: h * 50, rotation });
+    await load(page, {
+      corners: [[0, 0], [615, 0], [615, 780], [0, 780]].map(([x, y], i) => ({ id: `c${i}`, x: x + dx, y: y + dy })),
+      walls: [[{ id: 'd', type: 'door', position: 0.6, width: 150 }], [{ id: 'w', type: 'window', position: 0.5, width: 150 }], [], []].map((openings, i) => ({ id: `r${i}`, startId: `c${i}`, endId: `c${(i + 1) % 4}`, openings })),
+      labels: [], furniture: [at('nightstand', 24, 619, 2, 2, 180), at('sofa', 190, 396, 7, 3, 0), at('wardrobe', 286, 565, 4, 2, 90)],
+    });
+    await page.locator('#feng-shui-btn').click();
+    await expect(page.locator('.fs-layout-card')).toHaveCount(2);
+    const said = await page.locator('.fs-layouts').innerText();
+    await page.locator('#feng-shui-close-btn').click();
+    return said;
+  };
+  // Snug against the margin fits, however the numbers round: here none was found at one of these.
+  const here = await suggested(0, 0);
+  for (const [dx, dy] of [[37.3, 12.9], [250.1, 411.7]]) expect(await suggested(dx, dy)).toBe(here);
+});
+
 const lengthInput = (page) => page.locator('#wall-length-input');
 /** Each wall's length in feet, in the order drawn. */
 const wallLengths = async (page) => {

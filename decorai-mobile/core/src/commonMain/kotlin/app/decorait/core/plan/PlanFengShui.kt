@@ -273,10 +273,11 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         fun fits(x: Double, y: Double, f: Item, rotation: Double): Boolean {
             val there = Item(f.id, f.typeId, f.name, x, y, f.width, f.height, rotation)
             val b = there.around()
-            if (b.x < room.x + margin || b.right > room.right - margin || b.y < room.y + margin || b.bottom > room.bottom - margin) return false
+            val edge = margin - HAIR
+            if (b.x < room.x + edge || b.right > room.right - edge || b.y < room.y + edge || b.bottom > room.bottom - edge) return false
             if (inWall(there, true)) return false
             if (placed.any { p -> p.around().let { b.x < it.right + GAP && b.right > it.x - GAP && b.y < it.bottom + GAP && b.bottom > it.y - GAP } }) return false
-            return doors.none { distance(x + f.width / 2, y + f.height / 2, it.x, it.y) < 3 * SCALE }
+            return doors.none { distance(x + f.width / 2, y + f.height / 2, it.x, it.y) < 3 * SCALE - HAIR }
         }
         fun spot(f: Item, rotation: Double, wall: String, align: Double): Pt? {
             val b = Item(f.id, f.typeId, f.name, 0.0, 0.0, f.width, f.height, rotation).around()
@@ -293,9 +294,9 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
                 if (fits(at.x, at.y, f, rotation)) return at
             }
             var y = room.y + margin - b.y
-            while (y <= room.bottom - margin - b.bottom) {
+            while (y <= room.bottom - margin - b.bottom + HAIR) {
                 var x = room.x + margin - b.x
-                while (x <= room.right - margin - b.right) { if (fits(x, y, f, rotation)) return Pt(x, y); x += SCALE * 0.5 }
+                while (x <= room.right - margin - b.right + HAIR) { if (fits(x, y, f, rotation)) return Pt(x, y); x += SCALE * 0.5 }
                 y += SCALE * 0.5
             }
             return null
@@ -332,7 +333,9 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
     companion object {
         /** Drawings have space around them: what counts is this much of the box. */
         const val DRAWN = 0.85
-        private const val GAP = 2
+        /** What just fits does, however its numbers round. */
+        private const val HAIR = 0.001
+        private const val GAP = 2 - HAIR
         private val SIDES = listOf("top", "bottom", "left", "right")
         private val BEDS = setOf("queen-bed", "king-bed", "twin-bed", "full-bed", "bunk-bed")
         private val SOFAS = setOf("sofa", "loveseat", "sectional")

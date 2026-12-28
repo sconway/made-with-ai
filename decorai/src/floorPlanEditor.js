@@ -11448,9 +11448,11 @@ const FloorPlanEditor = (() => {
 
         const placed = [];
         const gap = 2;
+        const hair = 0.001; // what just fits does, however its numbers round
 
         function aabbOverlap(a, b) {
-            return a.minX < b.maxX + gap && a.maxX > b.minX - gap && a.minY < b.maxY + gap && a.maxY > b.minY - gap;
+            const near = gap - hair;
+            return a.minX < b.maxX + near && a.maxX > b.minX - near && a.minY < b.maxY + near && a.maxY > b.minY - near;
         }
         function overlapsAny(rx, ry, rw, rh, rot) {
             const candidate = { x: rx, y: ry, width: rw, height: rh, rotation: rot };
@@ -11464,13 +11466,14 @@ const FloorPlanEditor = (() => {
         function inBoundsRotated(rx, ry, rw, rh, rot) {
             const candidate = { x: rx, y: ry, width: rw, height: rh, rotation: rot };
             const aabb = getRotatedAABB(candidate);
-            return aabb.minX >= bounds.minX + margin && aabb.maxX <= bounds.maxX - margin &&
-                   aabb.minY >= bounds.minY + margin && aabb.maxY <= bounds.maxY - margin;
+            const edge = margin - hair;
+            return aabb.minX >= bounds.minX + edge && aabb.maxX <= bounds.maxX - edge &&
+                   aabb.minY >= bounds.minY + edge && aabb.maxY <= bounds.maxY - edge;
         }
         function tooNearDoor(rx, ry, rw, rh) {
             const cx = rx + rw / 2, cy = ry + rh / 2;
             for (const d of doors) {
-                if (dist(cx, cy, d.cx, d.cy) < 3 * ft) return true;
+                if (dist(cx, cy, d.cx, d.cy) < 3 * ft - hair) return true;
             }
             return false;
         }
@@ -11509,8 +11512,8 @@ const FloorPlanEditor = (() => {
                 }
             }
             const step = ft * 0.5;
-            for (let y = bounds.minY + margin - aabbAtOrigin.minY; y <= bounds.maxY - margin - aabbAtOrigin.maxY; y += step) {
-                for (let x = bounds.minX + margin - aabbAtOrigin.minX; x <= bounds.maxX - margin - aabbAtOrigin.maxX; x += step) {
+            for (let y = bounds.minY + margin - aabbAtOrigin.minY; y <= bounds.maxY - margin - aabbAtOrigin.maxY + hair; y += step) {
+                for (let x = bounds.minX + margin - aabbAtOrigin.minX; x <= bounds.maxX - margin - aabbAtOrigin.maxX + hair; x += step) {
                     if (tryPlace(x, y, rw, rh, rot)) return { x, y };
                 }
             }

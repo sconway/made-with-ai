@@ -780,13 +780,14 @@ const pieceRows = (() => {
     const state = { ...base, furniture };
     openPlan(state);
     const report = editor('analyzeFengShui()'), moved = [0, 5].map((n) => {
-      // A place right at the margin fits or not by how its numbers round, so only what comes out the same wherever the plan is.
+      // What fits mustn't hang on how numbers round, so it's the same wherever the plan is.
       const by = (dx, dy) => {
         openPlan({ ...state, corners: state.corners.map((c) => ({ ...c, x: c.x + dx, y: c.y + dy })), furniture: furniture.map((f) => ({ ...f, x: f.x + dx, y: f.y + dy })) });
         return editor('generateAlternativeLayout(arg)', n).map((i) => [i.id, i.x - dx, i.y - dy, i.rotation]);
       };
       const [out, ...others] = [[0, 0], [37.3, -12.9], [-250.1, 411.7], [1003.7, 77.7]].map(([dx, dy]) => by(dx, dy));
-      return others.every((o) => o.every((f, i) => f.every((v, k) => (k ? Math.abs(v - out[i][k]) < 1e-6 : v === out[i][k])))) ? out : null;
+      if (!others.every((o) => o.every((f, i) => f.every((v, k) => (k ? Math.abs(v - out[i][k]) < 1e-6 : v === out[i][k]))))) throw new Error('A layout feng shui suggests changes with where the plan is');
+      return out;
     });
     // Seen without what stands in something else: which of two tops at one height shows is anyone's guess.
     const over = (f) => (geometry.isOutOfTheWay(f.typeId) ? f.typeId : 'floor'), shown = [];

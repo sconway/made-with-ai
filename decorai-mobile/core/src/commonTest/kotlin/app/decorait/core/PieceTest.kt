@@ -31,20 +31,27 @@ class PieceTest {
         }
     }
 
-    @Test fun roomsOfAnyFurnitureHaveTheSameFengShui() { assertTrue(rooms.withIndex().sumOf { (i, row) -> sameFengShui(i, row) } > 30) }
-
-    /** How many arrangements there were to compare. */
-    private fun sameFengShui(i: Int, row: JsonObject): Int {
+    @Test fun roomsOfAnyFurnitureHaveTheSameFengShui() = rooms.forEachIndexed { i, row ->
         val plan = row.plan()
         val rules = PlanFengShui(plan, plan.wallThickness)
         val got = rules.report()
         assertEquals(row.getValue("advice").list().map { a -> a.jsonArray.map { it.jsonPrimitive.content } }, got.advice.map { listOf(it.name, it.principle, it.text, it.priority) }, "$i")
         assertEquals(row.num("score").toInt(), got.score, "$i")
-        return row.getValue("moved").list().zip(listOf(0, 5)).filter { it.first !is JsonNull }.onEach { (want, n) ->
+        row.getValue("moved").list().zip(listOf(0, 5)) { want, n ->
             val places = rules.rearranged(n)!!.associateBy { it.id }
             assertEquals(want.jsonArray.size, places.size)
             for (w in want.list().map { it.jsonArray }) places.getValue(w[0].jsonPrimitive.content).let { p -> listOf(p.x, p.y, p.rotation).forEachIndexed { k, v -> assertEquals(w[k + 1].jsonPrimitive.double, v, 1e-5, "$i $w") } }
-        }.size
+        }
+    }
+
+    @Test fun aSuggestionIsTheSameWhereverThePlanIs() = rooms.forEachIndexed { i, row ->
+        fun at(dx: Double, dy: Double) = row.plan().let { plan ->
+            for (c in plan.corners) { c.x += dx; c.y += dy }
+            for (f in plan.furniture) { f.x += dx; f.y += dy }
+            PlanFengShui(plan, plan.wallThickness).rearranged(3)!!.map { listOf(it.x - dx, it.y - dy, it.rotation) }
+        }
+        val here = at(0.0, 0.0).flatten()
+        for ((dx, dy) in listOf(37.3 to -12.9, 1003.7 to 411.7)) here.zip(at(dx, dy).flatten()) { a, b -> assertEquals(a, b, 1e-6, "$i") }
     }
 
     @Test fun onlyWhatIsInThePictureIsSaid() {
