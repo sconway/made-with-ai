@@ -6,7 +6,7 @@ import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
     boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, overallLines, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
-    roomTextSpot, standardOpeningFeet, toFeet, wallEdges, wallPoints,
+    roomTextSpot, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
@@ -6655,95 +6655,20 @@ const FloorPlanEditor = (() => {
     }
 
     function buildStairsBody(item) {
-        const ns = 'http://www.w3.org/2000/svg';
-        const w = item.width;
-        const h = item.height;
-        const els = [];
-
-        // Treads run perpendicular to the long axis (going "up" along the long axis).
-        const longAlongX = w >= h;
-        const longLen = longAlongX ? w : h;
-        const shortLen = longAlongX ? h : w;
-
-        // Outer outline
-        const outline = document.createElementNS(ns, 'rect');
-        outline.setAttribute('x', 0);
-        outline.setAttribute('y', 0);
-        outline.setAttribute('width', w);
-        outline.setAttribute('height', h);
-        outline.setAttribute('fill', 'white');
-        outline.setAttribute('stroke', canvas().ink);
-        outline.setAttribute('stroke-width', 1);
-        els.push(outline);
-
-        // Tread spacing: ~11 inches per tread at current scale; fall back to divisions if scale unknown.
-        const treadSize = (typeof scale === 'number' && scale > 0) ? (scale * (11 / 12)) : Math.max(12, longLen / 10);
-        const treadCount = Math.max(2, Math.floor(longLen / treadSize));
-        const step = longLen / treadCount;
-
-        for (let i = 1; i < treadCount; i++) {
-            const line = document.createElementNS(ns, 'line');
-            if (longAlongX) {
-                line.setAttribute('x1', i * step);
-                line.setAttribute('y1', 0);
-                line.setAttribute('x2', i * step);
-                line.setAttribute('y2', h);
-            } else {
-                line.setAttribute('x1', 0);
-                line.setAttribute('y1', i * step);
-                line.setAttribute('x2', w);
-                line.setAttribute('y2', i * step);
-            }
-            line.setAttribute('stroke', canvas().inkMuted);
-            line.setAttribute('stroke-width', 0.6);
-            els.push(line);
-        }
-
-        // Direction arrow centered along the long axis, pointing "up".
-        const arrowLen = longLen * 0.6;
-        const arrowHead = Math.min(shortLen * 0.25, step * 0.6, 12);
-        const cx = w / 2;
-        const cy = h / 2;
-
-        const arrow = document.createElementNS(ns, 'path');
-        let d;
-        if (longAlongX) {
-            const x0 = cx - arrowLen / 2;
-            const x1 = cx + arrowLen / 2;
-            d = `M ${x0} ${cy} L ${x1} ${cy} M ${x1 - arrowHead} ${cy - arrowHead * 0.6} L ${x1} ${cy} L ${x1 - arrowHead} ${cy + arrowHead * 0.6}`;
-        } else {
-            const y0 = cy + arrowLen / 2;
-            const y1 = cy - arrowLen / 2;
-            d = `M ${cx} ${y0} L ${cx} ${y1} M ${cx - arrowHead * 0.6} ${y1 + arrowHead} L ${cx} ${y1} L ${cx + arrowHead * 0.6} ${y1 + arrowHead}`;
-        }
-        arrow.setAttribute('d', d);
-        arrow.setAttribute('stroke', canvas().ink);
-        arrow.setAttribute('stroke-width', 1);
-        arrow.setAttribute('fill', 'none');
-        arrow.setAttribute('stroke-linecap', 'round');
-        arrow.setAttribute('stroke-linejoin', 'round');
-        els.push(arrow);
-
-        // UP / DOWN label near the tail of the arrow
-        const label = document.createElementNS(ns, 'text');
-        const labelText = (item.direction === 'down') ? 'DN' : 'UP';
-        const fontSize = Math.max(6, Math.min(shortLen * 0.28, 14));
-        label.setAttribute('font-size', fontSize);
-        label.setAttribute('font-family', 'sans-serif');
-        label.setAttribute('fill', canvas().ink);
-        label.setAttribute('text-anchor', 'middle');
-        label.setAttribute('dominant-baseline', 'middle');
-        if (longAlongX) {
-            label.setAttribute('x', cx - arrowLen / 2 - fontSize * 0.9);
-            label.setAttribute('y', cy);
-        } else {
-            label.setAttribute('x', cx);
-            label.setAttribute('y', cy + arrowLen / 2 + fontSize * 0.9);
-        }
-        label.textContent = labelText;
-        els.push(label);
-
-        return els;
+        const { steps, arrow, label } = stairsShape(item.width, item.height, scale, item.direction), { ink, inkMuted } = canvas();
+        const make = (tag, attributes) => {
+            const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+            for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
+            return el;
+        };
+        const said = make('text', { 'font-size': label.size, 'font-family': 'sans-serif', fill: ink, 'text-anchor': 'middle', 'dominant-baseline': 'middle', x: label.x, y: label.y });
+        said.textContent = label.text;
+        return [
+            make('rect', { x: 0, y: 0, width: item.width, height: item.height, fill: 'white', stroke: ink, 'stroke-width': 1 }),
+            ...steps.map(ends => make('line', { ...ends, stroke: inkMuted, 'stroke-width': 0.6 })),
+            make('path', { d: arrow, stroke: ink, 'stroke-width': 1, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+            said,
+        ];
     }
 
     function renderFurniture(item) {

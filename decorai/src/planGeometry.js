@@ -399,6 +399,23 @@ export function overallLines(building, { half, boxes, size }) {
     return out;
 }
 
+/**
+ * What to draw in a flight of stairs `w` by `h`, whose steps go along its longer side: the edge of each step
+ * ({ x1, y1, x2, y2 }), an `arrow` the way it goes, as path data, and `label`, what it says at the arrow's tail.
+ */
+export function stairsShape(w, h, perFoot, direction) {
+    const along = w >= h, long = along ? w : h, short = along ? h : w, count = Math.max(2, Math.floor(long / (perFoot * 11 / 12))), step = long / count;
+    const steps = Array.from({ length: count - 1 }, (_, i) => { const at = (i + 1) * step; return along ? { x1: at, y1: 0, x2: at, y2: h } : { x1: 0, y1: at, x2: w, y2: at }; });
+    const cx = w / 2, cy = h / 2, reach = long * 0.3, head = Math.min(short * 0.25, step * 0.6, 12), size = Math.max(6, Math.min(short * 0.28, 14));
+    const [x1, y1] = along ? [cx + reach, cy] : [cx, cy - reach];
+    return {
+        steps,
+        arrow: along ? `M ${cx - reach} ${cy} L ${x1} ${cy} M ${x1 - head} ${cy - head * 0.6} L ${x1} ${cy} L ${x1 - head} ${cy + head * 0.6}`
+            : `M ${cx} ${cy + reach} L ${cx} ${y1} M ${cx - head * 0.6} ${y1 + head} L ${cx} ${y1} L ${cx + head * 0.6} ${y1 + head}`,
+        label: { text: direction === 'down' ? 'DN' : 'UP', size, x: along ? cx - reach - size * 0.9 : cx, y: along ? cy : cy + reach + size * 0.9 },
+    };
+}
+
 const SPOTS = 24; // places to try each way across a room
 
 /**

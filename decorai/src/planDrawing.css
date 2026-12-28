@@ -6,6 +6,10 @@
 .p-door { fill: none; stroke: #9a5b3c; stroke-width: 2; }
 .p-arc { fill: none; stroke: #9a5b3c; stroke-width: 1; stroke-dasharray: 4 2; }
 .p-piece { fill: #fff; stroke: #8a8377; stroke-width: 1.5; }
+.p-step { stroke: #8a8377; stroke-width: 1; }
+.p-arrow { fill: none; stroke: #4a4438; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.p-way-back { fill: #fff; }
+.p-way { fill: #4a4438; font-weight: 600; }
 .p-name { font-weight: 600; fill: #201e1a; }
 .p-text { fill: #6b6355; }
 .p-drawing text { text-anchor: middle; paint-order: stroke; stroke: #fff; stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }

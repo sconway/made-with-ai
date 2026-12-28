@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
-  boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls, roomTextSpot, wallEdges,
+  boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls, roomTextSpot, stairsShape, wallEdges,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
 
@@ -391,4 +391,16 @@ test('a room’s text goes as near its middle as it is clear of walls, doors and
   assert.ok(Math.abs(place(stub).x - 300) >= 60 || Math.abs(place(stub).y - 200) >= 120);
   const inner = place([...square, ...ring([[200, 100], [420, 100], [420, 300], [200, 300]], 'i')]);
   assert.ok(inner.clear && !boxesMeet(inner.box, box(190, 90, 430, 310)), JSON.stringify(inner));
+});
+
+test('stairs have a step about every 11 inches along their longer side, and say which way they go', () => {
+  const flat = stairsShape(500, 150, 50, 'up'), tall = stairsShape(150, 500, 50, 'down');
+  assert.equal(flat.steps.length, 9); // ten treads
+  assert.ok(flat.steps.every((s, i) => s.x1 === s.x2 && Math.abs(s.x1 - 50 * (i + 1)) < 1e-9 && s.y2 === 150));
+  assert.ok(tall.steps.every((s) => s.y1 === s.y2 && s.x2 === 150));
+  assert.deepEqual([flat.label.text, tall.label.text, stairsShape(500, 150, 50).label.text], ['UP', 'DN', 'UP']);
+  // At the tail: the arrow goes right on one, and up the page on the other
+  assert.ok(flat.label.x < 100 && flat.label.y === 75 && tall.label.y > 400 && tall.label.x === 75);
+  assert.match(flat.arrow, /^M 100 75 L 400 75/);
+  assert.match(tall.arrow, /^M 75 400 L 75 100/);
 });

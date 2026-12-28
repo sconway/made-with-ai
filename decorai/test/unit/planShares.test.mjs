@@ -155,3 +155,9 @@ test('a plan’s name goes on the page as text, whatever is in it', () => {
   assert.match(page, /&lt;script&gt;x&lt;\/script&gt; \$&amp; &quot;q&quot;/);
   assert.match(page, /og:url" content="https:\/\/x\.app\/p\/AbCdEfGhJkLm"/);
 });
+
+test('a link says which way stairs go, and only for stairs', () => {
+  const piece = (more) => ({ x: 0, y: 0, width: 300, height: 150, rotation: 0, ...more });
+  const { furniture } = publicPlan({ ...SQUARE, furniture: [piece({ typeId: 'stairs', direction: 'down' }), piece({ typeId: 'stairs', direction: 'up' }), piece({ typeId: 'stairs', direction: '<b>' }), piece({ typeId: 'sofa', direction: 'down' })] });
+  assert.deepEqual(furniture.map((f) => f.direction), ['down', undefined, undefined, undefined]);
+});

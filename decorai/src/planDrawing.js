@@ -2,7 +2,7 @@
 // link and in the comparison. The plan can be someone else's, so all of it goes on
 // the page as text and numbers, never as markup. Styles are in planDrawing.css.
 import {
-    buildingSize, doorBoxes, doorKind, doorShape, formatArea, formatLength, furnitureBox, interiorPoint, isRug, overallLines, planIn3D, roomTextSpot, savedFloors, wallEdges, wallPoints,
+    buildingSize, doorBoxes, doorKind, doorShape, formatArea, formatLength, furnitureBox, interiorPoint, isRug, overallLines, planIn3D, roomTextSpot, savedFloors, stairsShape, wallEdges, wallPoints,
 } from './planGeometry.js';
 import { describeRoom, inferRoomName } from './room3d/scene.js';
 
@@ -47,8 +47,13 @@ function drawPiece(layer, f, outlines) {
     const plain = () => make(g, 'rect', { width: f.width, height: f.height, class: 'p-piece' });
     if (f.typeId === 'stairs') {
         plain();
-        const along = f.width >= f.height, long = along ? f.width : f.height, steps = Math.max(2, Math.floor(long / (FOOT * 11 / 12)));
-        for (let i = 1; i < steps; i++) make(g, 'line', { class: 'p-piece', ...(along ? { x1: long * i / steps, x2: long * i / steps, y1: 0, y2: f.height } : { y1: long * i / steps, y2: long * i / steps, x1: 0, x2: f.width }) });
+        const { steps, arrow, label: { text, size, x, y } } = stairsShape(f.width, f.height, FOOT, f.direction);
+        for (const ends of steps) make(g, 'line', { class: 'p-step', ...ends });
+        make(g, 'path', { class: 'p-arrow', d: arrow });
+        // Level on the page, whichever way the stairs are turned
+        const level = { transform: `rotate(${-f.rotation} ${x} ${y})` };
+        make(g, 'rect', { class: 'p-way-back', x: x - size * 0.8, y: y - size * 0.55, width: size * 1.6, height: size * 1.1, ...level }); // no step runs through the word
+        make(g, 'text', { class: 'p-way', x, y, 'font-size': size, 'text-anchor': 'middle', 'dominant-baseline': 'central', ...level }, text);
         return;
     }
     if (outlines) {

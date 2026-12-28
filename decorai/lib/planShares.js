@@ -45,7 +45,7 @@ function publicFloor(plan) {
     }) : null)),
     freeformOpenings: list(plan.freeformOpenings, 1000, (o) => opening(o) && point(o.start) && point(o.end) && { ...opening(o), start: point(o.start), end: point(o.end) }),
     furniture: list(plan.furniture, 3000, (f) => (slug(f.typeId) && point(f) && num(f.width) > 0 && num(f.height) > 0
-      ? { typeId: f.typeId, ...point(f), width: f.width, height: f.height, rotation: num(f.rotation) ?? 0 } : null)),
+      ? kept({ typeId: f.typeId, ...point(f), width: f.width, height: f.height, rotation: num(f.rotation) ?? 0, direction: f.typeId === 'stairs' && f.direction === 'down' ? 'down' : undefined }) : null)),
     labels: list(plan.labels, 1000, (l) => (point(l) && text(l.text, 120) ? { ...point(l), text: text(l.text, 120) } : null)),
     roomNames: byRoom(plan.roomNames, (name) => text(name, 80)),
     roomFinishes: byRoom(plan.roomFinishes, (f) => (isRecord(f) ? kept({ floor: slug(f.floor), wall: /^#[0-9a-f]{6}$/i.test(f.wall) ? f.wall : slug(f.wall) }) : null)),

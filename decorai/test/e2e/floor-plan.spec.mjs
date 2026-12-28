@@ -6842,10 +6842,10 @@ test('a shared plan is downloaded as the same PDF its owner gets, to scale, with
   await load(editor, plan);
   const ours = await exportPdf(editor);
   expect(theirs.pages.map((p) => [p.width, p.height])).toEqual(ours.pages.map((p) => [p.width, p.height]));
-  // Rooms with no name are given what the page calls them, and "UP" is the editor's own
+  // Rooms with no name are given what the page calls them
   const said = (sheet, not) => sheet.words.filter((w) => !not.includes(w)).sort();
   const names = await page.evaluate(async (state) => { const d = await import('/src/planDrawing.js'); return d.readPlan(state).floors.flatMap((f) => [...f.names.values()]); }, publicPlan(plan));
-  const skip = [...names, 'UP', 'Our house / 2026', 'Untitled layout', 'Floor plan'];
+  const skip = [...names, 'Our house / 2026', 'Untitled layout', 'Floor plan'];
   theirs.pages.forEach((sheet, i) => expect(said(sheet, skip), `page ${i + 1}`).toEqual(said(ours.pages[i], skip)));
   expect(theirs.pages[0].words).toEqual(expect.arrayContaining(['Lounge', 'Our house / 2026', "30'"]));
   // The walls are as long on paper
@@ -6873,4 +6873,30 @@ test('a shared plan’s PDF is on A4 in meters, goes on without a furniture draw
   await visit(page, publicPlan({ corners: [], walls: [] }));
   await expect(page.locator('#v-3d-message')).toContainText('no rooms');
   await expect(button).toBeHidden(); // nothing to print
+});
+
+test('stairs on a shared plan have their steps, an arrow, and UP or DN the right way up, on the page and on paper', async ({ page }) => {
+  const stairs = (id, x, y, more) => ({ id, typeId: 'stairs', name: 'Stairs', x, y, width: 300, height: 150, rotation: 0, ...more });
+  const flights = [stairs('a', 560, 560), stairs('b', 560, 900, { rotation: 180, direction: 'down' }), stairs('c', 1500, 700, { rotation: 90 }), stairs('d', 1080, 560, { width: 150, height: 500, direction: 'down' })];
+  const seen = await visit(page, publicPlan({ ...HOME, furniture: flights }));
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const said = page.locator('.p-way');
+  await expect(said).toHaveText(['UP', 'DN', 'UP', 'DN']);
+  await expect(page.locator('.p-arrow')).toHaveCount(4);
+  // Level, whichever way they're turned, and inside the stairs
+  for (let i = 0; i < 4; i++) {
+    const [turn, text, box] = await said.nth(i).evaluate((t) => { const m = t.getScreenCTM(), r = (el) => { const b = el.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]; }; return [Math.atan2(m.b, m.a), r(t), r(t.parentNode.querySelector('rect'))]; });
+    expect(Math.abs(turn)).toBeLessThan(0.001);
+    expect(text[0] > box[0] - 2 && text[1] > box[1] - 2 && text[2] < box[2] + 2 && text[3] < box[3] + 2, `flight ${i + 1}: ${text} in ${box}`).toBe(true);
+  }
+  // The arrows go right, left, down and up the page
+  const ways = await page.locator('.p-arrow').evaluateAll((all) => all.map((p) => { const m = p.getScreenCTM(), a = p.getPointAtLength(0), b = p.getPointAtLength(60), dx = b.x - a.x, dy = b.y - a.y, x = m.a * dx + m.c * dy, y = m.b * dx + m.d * dy; return Math.abs(x) > Math.abs(y) ? (x > 0 ? 'right' : 'left') : (y > 0 ? 'down' : 'up'); }));
+  expect(ways).toEqual(['right', 'left', 'down', 'up']);
+  expect(await wordsOver(page, '#v-drawing svg')).toEqual([]);
+  await shot(page, 'share-stairs');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download PDF' }).click();
+  const { pages: [sheet] } = await readPdf(await download, 'our-house.pdf');
+  expect(sheet.words.filter((w) => w === 'UP' || w === 'DN').sort()).toEqual(['DN', 'DN', 'UP', 'UP']);
+  expect(seen.errors).toEqual([]);
 });
