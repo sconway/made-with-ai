@@ -409,28 +409,20 @@ internal class PlanEditor {
             is Pick.OfLabel -> { p.label.x += dx; p.label.y += dy }
             is Pick.OfPicture -> { p.picture.x += dx; p.picture.y += dy }
             is Pick.OfFree -> { p.opening.start = Pt(p.opening.start.x + dx, p.opening.start.y + dy); p.opening.end = Pt(p.opening.end.x + dx, p.opening.end.y + dy) }
-            is Pick.OfOpening -> if (p.wall !in walls) slide(p.wall, p.opening, dx, dy)
-            is Pick.OfWall -> Unit
+            is Pick.OfOpening, is Pick.OfWall -> Unit
         }
+        for ((wall, on) in picked.filterIsInstance<Pick.OfOpening>().filter { it.wall !in walls }.groupBy { it.wall }) slide(wall, on.map { it.opening }, dx, dy)
     }
 
-    private fun slide(wall: Wall, o: Opening, dx: Double, dy: Double) {
-        val on = if (wall.control == null) wall.spot(o).middle else CurvedLine(wall).at(o.position)
-        val at = Pt(on.x + dx, on.y + dy)
-        o.position = fitted(wall, o, nearestOnWall(wall, at).t)
-    }
-
-    /** Where the middle of an opening can be, for all of it to be on the wall. */
-    private fun fitted(wall: Wall, o: Opening, t: Double): Double {
-        if (wall.control != null) {
-            val line = CurvedLine(wall)
-            if (line.long < 1e-6) return t
-            return wall.spot(Opening(o.id, o.type, t, o.width), line).let { (it.from + it.to) / 2 / line.long }
+    /** Along their wall, up to the next door or window. Those moved together go in turn, the one in front first. */
+    private fun slide(wall: Wall, all: List<Opening>, dx: Double, dy: Double) {
+        val line = CurvedLine(wall)
+        val to = all.map { o ->
+            val on = if (wall.control == null) wall.spot(o).middle else line.at(o.position)
+            o to nearestOnWall(wall, Pt(on.x + dx, on.y + dy)).t
         }
-        val length = distance(wall.start, wall.end)
-        if (length < 1e-6) return t
-        val half = o.width / 2 / length
-        return if (half >= 0.5) 0.5 else t.coerceIn(half, 1 - half)
+        val ahead = to.sumOf { (o, t) -> t - o.position } > 0
+        for ((o, t) in if (ahead) to.sortedByDescending { it.first.position } else to.sortedBy { it.first.position }) o.position = slid(wall, o, t, line)
     }
 
     private fun scale(d: Doing.Scaling, p: Pt) {
@@ -727,10 +719,9 @@ internal class PlanEditor {
             is Pick.OfOpening -> if (width.ok()) {
                 remember()
                 val wanted = max(SCALE, width!! * SCALE)
-                // Straight across a curve, never wider than fits on it.
-                p.opening.width = if (p.wall.control == null) max(SCALE, min(distance(p.wall.start, p.wall.end), wanted))
-                else p.wall.spot(Opening(p.opening.id, p.opening.type, p.opening.position, wanted)).width.let { if (it < wanted - 1) it else wanted }
-                p.opening.position = fitted(p.wall, p.opening, p.opening.position)
+                val to = widened(p.wall, p.opening, wanted)
+                p.opening.width = to.width
+                p.opening.position = to.position
             }
             is Pick.OfFree -> if (width.ok()) {
                 remember()

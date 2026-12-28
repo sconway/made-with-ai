@@ -424,6 +424,8 @@ class PlanModel internal constructor(
         val d = new(depth, now.depth)?.takeIf { it > 0 }?.let { Measure.toFeet(it, unit) }
         val r = new(rotation, now.rotation)
         if (w != null || d != null || r != null) edit { resize(w, d, r) } else show()
+        val opening = (editor.only as? Pick.OfOpening)?.opening
+        if (w != null && opening != null && opening.width < w * SCALE - 1) say("That’s as wide as fits here.")
     }
 
     fun renameLabel() {
