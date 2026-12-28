@@ -32,6 +32,9 @@ main > .v-button { align-self: center; margin-top: 16px; }
 .v-tools select { max-width: 180px; }
 .v-tools [aria-pressed="true"] { border-color: var(--brand); color: var(--brand); }
 .v-hint { position: absolute; z-index: 2; top: 64px; left: 50%; width: max-content; max-width: calc(100% - 24px); margin: 0; padding: 4px 10px; transform: translateX(-50%); border-radius: 6px; text-align: center; font-size: 13px; color: #fff; background: rgba(32, 30, 26, 0.72); pointer-events: none; }
+.v-pdf-note { top: auto; bottom: 12px; }
+#v-pdf { flex: none; }
+#v-pdf:disabled { opacity: 0.6; cursor: default; }
 .v-foot { padding: 8px 20px; border-top: 1px solid var(--line); font-size: 13px; color: var(--soft); text-align: center; }
 
 .p-room { cursor: pointer; }
@@ -40,12 +43,13 @@ main > .v-button { align-self: center; margin-top: 16px; }
 .p-you path { fill: var(--brand); opacity: 0.22; }
 .p-you circle { fill: var(--brand); stroke: #fff; stroke-width: 3; }
 
-@media (pointer: coarse) { .v-tools > *, .v-button { min-height: 44px; } .v-tools select { font-size: 16px; } .v-hint { top: 70px; } }
+@media (pointer: coarse) { .v-tools > *, .v-button { min-height: 44px; } .v-tools select { font-size: 16px; } .v-hint:not(.v-pdf-note) { top: 70px; } }
 @media (max-width: 768px) and (orientation: portrait) {
   .v-plan { grid-template-columns: none; grid-template-rows: 2fr 3fr; }
   .v-3d { border-left: 0; border-top: 1px solid var(--line); }
   .v-drawing { padding: 12px; }
   #v-floors:not([hidden]) + .v-drawing { padding-top: 64px; }
   .v-bar { padding: 10px 14px; gap: 10px; }
+  .v-tag { display: none; } /* the plan's name needs the space */
   .v-foot { padding: 6px 14px calc(6px + env(safe-area-inset-bottom)); }
 }

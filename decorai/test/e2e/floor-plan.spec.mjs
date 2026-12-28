@@ -2981,7 +2981,10 @@ async function exportPdf(page, paper, { button = '#export-pdf-btn', name = 'floo
   if (paper) await page.locator('#export-paper').selectOption(paper);
   const download = page.waitForEvent('download');
   await page.locator(button).click();
-  const file = await download;
+  return readPdf(await download, name);
+}
+/** What's on each page of a PDF that was downloaded. */
+async function readPdf(file, name) {
   expect(file.suggestedFilename()).toBe(name);
   const bytes = await readFile(await file.path());
   if (process.env.SHOTS) await file.saveAs(`${process.env.SHOTS}/pdf-${test.info().title.replace(/\W+/g, '-').slice(0, 40)}.pdf`);
@@ -4219,7 +4222,7 @@ for (const [how, width, height] of [['', 375, 740], [' held sideways', 844, 390]
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height * 0.85);
     await expect.poll(() => you(page)).not.toBe(start);
     await shot(page, `view-phone-walk-${width}`);
-    for (const id of ['#v-walk', '#v-room']) expect((await page.locator(id).boundingBox()).height).toBeGreaterThanOrEqual(44);
+    for (const id of ['#v-walk', '#v-room', '#v-pdf']) expect((await page.locator(id).boundingBox()).height).toBeGreaterThanOrEqual(44);
     expect(seen.errors).toEqual([]);
     await context.close();
   });
@@ -6818,4 +6821,56 @@ test('a shared plan gives both the width and the depth when no wall does, in its
   await visit(page, publicPlan(square()));
   await expect(page.locator('.p-room')).toHaveCount(1);
   await expect(lengths).toHaveCount(0);
+});
+
+test('a shared plan is downloaded as the same PDF its owner gets, to scale, with no account', async ({ page, context }) => {
+  const plan = { ...HOUSE, roomNames: {}, labels: [{ id: 'l1', x: 900, y: 1000, text: 'Lounge' }] };
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const seen = await visit(page, publicPlan(plan), { name: 'Our house / 2026' });
+  const button = page.getByRole('button', { name: 'Download PDF' });
+  const get = async () => { const download = page.waitForEvent('download'); await button.click(); return readPdf(await download, 'our-house-2026.pdf'); };
+  const theirs = await get();
+  await expect(page.locator('#v-pdf-note')).toBeHidden();
+  await expect(button).toBeEnabled();
+  await expect(page.locator('body > svg')).toHaveCount(0);
+  await shot(page, 'share-pdf');
+  expect(seen.calls).toEqual(['/api/shared-plans/AbCdEfGhJkLm']);
+
+  // The owner's, from the editor
+  const editor = await context.newPage();
+  await openEditor(editor);
+  await load(editor, plan);
+  const ours = await exportPdf(editor);
+  expect(theirs.pages.map((p) => [p.width, p.height])).toEqual(ours.pages.map((p) => [p.width, p.height]));
+  // Rooms with no name are given what the page calls them, and "UP" is the editor's own
+  const said = (sheet, not) => sheet.words.filter((w) => !not.includes(w)).sort();
+  const names = await page.evaluate(async (state) => { const d = await import('/src/planDrawing.js'); return d.readPlan(state).floors.flatMap((f) => [...f.names.values()]); }, publicPlan(plan));
+  const skip = [...names, 'UP', 'Our house / 2026', 'Untitled layout', 'Floor plan'];
+  theirs.pages.forEach((sheet, i) => expect(said(sheet, skip), `page ${i + 1}`).toEqual(said(ours.pages[i], skip)));
+  expect(theirs.pages[0].words).toEqual(expect.arrayContaining(['Lounge', 'Our house / 2026', "30'"]));
+  // The walls are as long on paper
+  const walls = (pdf) => [...pdf.text.matchAll(/ ([\d.]+) w[^\n]*\n([\d.]+) ([\d.]+) m\n([\d.]+) ([\d.]+) l\nS/g)].filter((m) => +m[1] > 2).map((m) => Math.round(Math.hypot(m[4] - m[2], m[5] - m[3]))).sort((a, b) => b - a);
+  expect(walls(theirs).length).toBeGreaterThan(5);
+  expect(walls(theirs)).toEqual(walls(ours));
+  expect(seen.errors).toEqual([]);
+});
+
+test('a shared plan’s PDF is on A4 in meters, goes on without a furniture drawing, and says when it can’t be made', async ({ page }) => {
+  await page.route('**/furniture/sofa.svg', (r) => r.fulfill({ status: 404, body: '' }));
+  const seen = await visit(page, publicPlan({ ...HOME, unit: 'm' }), { name: '***' });
+  const button = page.getByRole('button', { name: 'Download PDF' });
+  const download = page.waitForEvent('download');
+  await button.click();
+  const { pages: [sheet] } = await readPdf(await download, 'floor-plan.pdf');
+  expect([sheet.width, sheet.height].map(Math.round).sort((a, b) => a - b)).toEqual([595, 842]);
+  expect(sheet.words).toContain('9.14m');
+  await page.evaluate(() => { URL.createObjectURL = () => { throw new Error('no'); }; });
+  await button.click();
+  await expect(page.locator('#v-pdf-note')).toHaveText('The PDF couldn’t be made. Please try again.');
+  await expect(button).toBeEnabled();
+  expect(seen.errors).toEqual([]);
+  await page.unrouteAll();
+  await visit(page, publicPlan({ corners: [], walls: [] }));
+  await expect(page.locator('#v-3d-message')).toContainText('no rooms');
+  await expect(button).toBeHidden(); // nothing to print
 });

@@ -22,6 +22,7 @@
         <a class="v-brand" href="/">DecorAIt</a>
         <h1 id="v-name">Floor plan</h1>
         <span class="v-tag">View only</span>
+        <button type="button" class="v-button" id="v-pdf" hidden>Download PDF</button>
     </header>
     <main>
         <p class="v-message" id="v-message" role="status">Opening the plan…</p>
@@ -32,6 +33,7 @@
         <button type="button" class="v-button" id="v-retry" hidden>Try again</button>
         <div class="v-plan" id="v-plan" hidden>
             <section class="v-flat" aria-label="Floor plan">
+                <p class="v-hint v-pdf-note" id="v-pdf-note" role="status" hidden></p>
                 <div class="v-tools" id="v-floors" role="group" aria-label="Floors" hidden></div>
                 <div class="v-drawing" id="v-drawing"></div>
             </section>

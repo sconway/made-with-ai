@@ -41,7 +41,8 @@ function drawOpening(layer, o, from, to, at, width, thickness) {
     for (const [[x1, y1], [x2, y2]] of shape.lines) make(side, 'line', { x1, y1, x2, y2, class: 'p-door' });
 }
 
-function drawPiece(layer, f) {
+/** `outlines` has the furniture's drawings by type, for paper; without them they're pictures. */
+function drawPiece(layer, f, outlines) {
     const g = make(layer, 'g', { transform: `translate(${f.x} ${f.y}) rotate(${f.rotation} ${f.width / 2} ${f.height / 2})` });
     const plain = () => make(g, 'rect', { width: f.width, height: f.height, class: 'p-piece' });
     if (f.typeId === 'stairs') {
@@ -50,8 +51,35 @@ function drawPiece(layer, f) {
         for (let i = 1; i < steps; i++) make(g, 'line', { class: 'p-piece', ...(along ? { x1: long * i / steps, x2: long * i / steps, y1: 0, y2: f.height } : { y1: long * i / steps, y2: long * i / steps, x1: 0, x2: f.width }) });
         return;
     }
+    if (outlines) {
+        const outline = outlines.get(f.typeId);
+        if (!outline) { plain(); return; }
+        const drawing = g.appendChild(document.importNode(outline, true));
+        for (const [name, value] of Object.entries({ width: f.width, height: f.height, preserveAspectRatio: 'none' })) drawing.setAttribute(name, value);
+        return;
+    }
     const picture = make(g, 'image', { href: `/furniture/${encodeURIComponent(f.typeId)}.svg`, width: f.width, height: f.height, preserveAspectRatio: 'none' });
     picture.addEventListener('error', () => { picture.remove(); plain(); }, { once: true });
+}
+
+const thickIn = (floor) => (w) => (w.thickness > 0 ? w.thickness : floor.thickness);
+
+export function drawPieces(layer, floor, outlines) {
+    for (const f of [...floor.furniture].sort((a, b) => isRug(b.typeId) - isRug(a.typeId))) drawPiece(layer, f, outlines);
+}
+
+export function drawBuilding(layer, floor) {
+    const { walls, thickness } = floor, thick = thickIn(floor);
+    for (const w of walls) make(layer, 'path', { class: 'p-wall', 'stroke-width': thick(w), d: wallPoints(w).map((p, i) => `${i ? 'L' : 'M'}${p.x} ${p.y}`).join('') });
+    for (const w of walls) for (const o of w.openings) drawOpening(layer, o, w.start, w.end, o.position, o.width, thick(w));
+    for (const o of floor.freeformOpenings) drawOpening(layer, o, o.start, o.end, 0.5, Math.hypot(o.end.x - o.start.x, o.end.y - o.start.y), thickness);
+}
+
+/** What the words on a floor keep clear of, and its rooms' shapes by room, in the plan's own units. */
+export function surroundings(floor) {
+    const { walls, thickness, in3D } = floor, doors = doorBoxes(walls, floor.freeformOpenings, { perFoot: FOOT, thickness });
+    const rooms = new Map(in3D.rooms.map((r) => [r, { points: r.points.map((p) => ({ x: p.x * FOOT, y: p.y * FOOT })) }]));
+    return { rooms, doors, pieces: floor.furniture.filter((f) => !isRug(f.typeId)).map(furnitureBox) };
 }
 
 /** Lines of text around a point, 14 high; fitWords makes that 14 pixels on the screen. `room` is the one it's about. */
@@ -130,7 +158,7 @@ export function drawFloor(floor, unit, { onRoom, overall = false } = {}) {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', 'p-drawing');
     svg.setAttribute('role', 'img');
-    const { walls, thickness, in3D } = floor, thick = (w) => (w.thickness > 0 ? w.thickness : thickness);
+    const { walls, in3D } = floor, thick = thickIn(floor);
     const spots = [
         ...walls.flatMap(wallPoints), ...floor.freeformOpenings.flatMap((o) => [o.start, o.end]), ...floor.labels,
         ...floor.furniture.flatMap((f) => { const r = Math.hypot(f.width, f.height) / 2, x = f.x + f.width / 2, y = f.y + f.height / 2; return [{ x: x - r, y: y - r }, { x: x + r, y: y + r }]; }),
@@ -144,14 +172,10 @@ export function drawFloor(floor, unit, { onRoom, overall = false } = {}) {
         const area = make(svg, 'polygon', { class: 'p-room', points: room.points.map((p) => `${p.x * FOOT},${p.y * FOOT}`).join(' ') });
         if (onRoom) area.addEventListener('click', () => onRoom(room.key));
     }
-    const pieces = make(svg, 'g');
-    for (const f of [...floor.furniture].sort((a, b) => isRug(b.typeId) - isRug(a.typeId))) drawPiece(pieces, f);
-    for (const w of walls) make(svg, 'path', { class: 'p-wall', 'stroke-width': thick(w), d: wallPoints(w).map((p, i) => `${i ? 'L' : 'M'}${p.x} ${p.y}`).join('') });
-    for (const w of walls) for (const o of w.openings) drawOpening(svg, o, w.start, w.end, o.position, o.width, thick(w));
-    for (const o of floor.freeformOpenings) drawOpening(svg, o, o.start, o.end, 0.5, Math.hypot(o.end.x - o.start.x, o.end.y - o.start.y), thickness);
-    const doors = doorBoxes(walls, floor.freeformOpenings, { perFoot: FOOT, thickness });
-    const rooms = new Map(in3D.rooms.map((r) => [r, { points: r.points.map((p) => ({ x: p.x * FOOT, y: p.y * FOOT })) }]));
-    const around = { rooms: [...rooms.values()], edges: wallEdges(walls, thick), things: [...doors, ...floor.furniture.filter((f) => !isRug(f.typeId)).map(furnitureBox)], doors };
+    drawPieces(make(svg, 'g'), floor);
+    drawBuilding(svg, floor);
+    const { rooms, doors, pieces } = surroundings(floor);
+    const around = { rooms: [...rooms.values()], edges: wallEdges(walls, thick), things: [...doors, ...pieces], doors };
     const written = [], sizes = overall && { building: buildingSize(walls, around.rooms), layer: make(svg, 'g') };
     drawings.set(svg, { written, around, overall: sizes, frame, half: Math.max(0, ...walls.map(thick)) / 2, unit });
     for (const room of in3D.rooms) {

@@ -77,6 +77,28 @@ async function open3D() {
     }
 }
 
+// ── On paper ────────────────────────────────────────────────────────────────
+async function download() {
+    const button = $('v-pdf'), note = $('v-pdf-note'), name = $('v-name').textContent;
+    button.disabled = true;
+    note.textContent = 'Making the PDF…';
+    note.hidden = false;
+    try {
+        const { sharedPlanPdf } = await import('./sharedPlanPdf.js');
+        const pdf = await sharedPlanPdf({ name, unit, floors });
+        const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }));
+        const file = name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-|-$/g, '').slice(0, 60);
+        Object.assign(document.createElement('a'), { href: url, download: `${file || 'floor-plan'}.pdf` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 60000); // some browsers read it only after asking where to save it
+        note.hidden = true;
+    } catch (err) {
+        console.error('The PDF was not made:', err);
+        note.textContent = 'The PDF couldn’t be made. Please try again.';
+    } finally {
+        button.disabled = false;
+    }
+}
+
 // ── Opening it ──────────────────────────────────────────────────────────────
 function show({ name, state }) {
     ({ unit, floors } = readPlan(state));
@@ -91,6 +113,7 @@ function show({ name, state }) {
     }));
     $('v-message').hidden = true;
     $('v-plan').hidden = false;
+    $('v-pdf').hidden = !floors.some((f) => f.walls.length || f.furniture.length || f.freeformOpenings.length || f.labels.length);
     showFloor(floors.find((f) => f.main));
     open3D();
 }
@@ -116,6 +139,7 @@ async function load() {
 
 new ResizeObserver(() => shown && fitWords(shown.el)).observe($('v-drawing'));
 $('v-retry').addEventListener('click', load);
+$('v-pdf').addEventListener('click', download);
 $('v-walk').addEventListener('click', () => { if (walkingAt) live.leave(); else walkTo(); });
 $('v-room').addEventListener('change', (e) => live.walkIn(e.target.value));
 load();
