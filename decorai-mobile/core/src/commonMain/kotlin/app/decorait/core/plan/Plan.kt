@@ -206,21 +206,6 @@ internal class Plan {
         mergeDuplicates()
     }
 
-    /** Rounds the corner [shared] by two walls, from [a] on one to [b] on the other. */
-    fun round(wallA: Wall, a: Pt, wallB: Wall, b: Pt, shared: Corner) {
-        val farA = if (wallA.start === shared) wallA.end else wallA.start
-        val farB = if (wallB.start === shared) wallB.end else wallB.start
-        val old = setOf(wallA, wallB)
-        walls -= old
-        for (c in listOf(shared, farA, farB)) c.walls -= old
-        val from = addCorner(a)
-        val to = addCorner(b)
-        addWall(farA, from)
-        addWall(farB, to)
-        addWall(from, to, Pt(shared.x, shared.y))
-        if (shared.walls.isEmpty()) corners -= shared
-    }
-
     fun shared(a: Wall, b: Wall) = if (a.start === b.start || a.start === b.end) a.start else if (a.end === b.start || a.end === b.end) a.end else null
 
     /** Walls around a box, joined to those already there. */

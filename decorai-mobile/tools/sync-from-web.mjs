@@ -720,11 +720,37 @@ const curved = (() => {
     };
   });
 })();
+/** Corners rounded with doors and windows on the walls, and with other walls there too. */
+const roundings = (() => {
+  let n = 11;
+  const some = (from, to) => { n = (n * 48271) % 2147483647; return Math.round((from + (n / 2147483647) * (to - from)) * 100) / 100; };
+  const kinds = ['door', 'window', 'door', 'garage'];
+  const set = (many, i) => Array.from({ length: many }, (_, j) => [kinds[(i + j) % 4], (j + some(0.1, 0.9)) / many, some(60, many > 2 ? 160 : 320)]);
+  // Walls out from one corner by their angles; the first two are rounded.
+  const star = (angles, i, long = angles.map(() => 600)) => {
+    const s = plan([[0, 0], ...angles.map((deg, k) => [Math.cos(deg * Math.PI / 180) * long[k], Math.sin(deg * Math.PI / 180) * long[k]])], angles.map((_, k) => ((i >> k) & 1 ? [k + 1, 0, set((i + k) % 4, i + k)] : [0, k + 1, set((i + k) % 4, i + k)])));
+    s.walls.forEach((w, k) => { if ((i + k) % 3 === 0) w.thickness = 10 + k * 9; w.openings.forEach((o, j) => { o.swingRight = (i + j) % 2 === 1; o.swingInvert = (i + k) % 2 === 1; }); });
+    const at = (k, by) => ({ x: s.corners[k + 1].x * by, y: s.corners[k + 1].y * by });
+    return { state: s, a: at(0, some(0.15, 0.7)), b: at(1, some(0.15, 0.7)) };
+  };
+  const rows = [];
+  for (let i = 0; i < 24; i++) rows.push(star([180, 90], i), star([180, some(20, 160)], i));
+  for (let i = 0; i < 16; i++) rows.push(star([180, 90, 0], i), star([180, 90, 135], i), star([180, 90, 0, -90], i), star([180, 90, -45], i), star([180, 90, some(0, 360)], i, [600, 600, some(20, 600)]), star([180, 90, some(100, 170), some(190, 440)], i));
+  return rows.map(({ state, a, b }) => {
+    openPlan(state);
+    const { narrowed, lost } = editor('{ const p = { corners, walls }, r = roundCorner(p, corners[0], [walls[0], arg.a], [walls[1], arg.b], newId, thicknessOf); ({ corners, walls } = p); r; }', { a, b });
+    return {
+      state, a, b, narrowed: narrowed.map((o) => o.id), lost: lost.map((o) => o.id), corners: editor('corners.map((c) => [c.x, c.y])'),
+      out: editor(`walls.map((w) => ({ line: [w.start.x, w.start.y, w.end.x, w.end.y], bend: w.control ? [w.control.x, w.control.y] : [], thickness: w.thickness || 0,
+        openings: w.openings.map((o) => ({ id: o.id, at: [o.position, o.width], right: !!o.swingRight, out: !!o.swingInvert })) }))`),
+    };
+  });
+})();
 const curveTests = `${NOTE}package app.decorait.core
 
-/** JSON: plans with curved walls, and what the web editor makes of them. */
+/** JSON: plans with curved walls and corners rounded, and what the web editor makes of them. */
 internal val CURVE_VECTORS: String = listOf(
-${JSON.stringify(curved).match(/[\s\S]{1,12000}/g).map((c) => `    ${str(c)},`).join('\n')}
+${JSON.stringify({ curved, roundings }).match(/[\s\S]{1,12000}/g).map((c) => `    ${str(c)},`).join('\n')}
 ).joinToString("")
 `;
 

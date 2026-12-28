@@ -3,6 +3,8 @@ package app.decorait.core.plan
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -587,10 +589,32 @@ internal class PlanEditor {
         val (first, from) = curveStart ?: return run { curveStart = wall to at }
         if (first === wall) return
         val shared = plan.shared(first, wall) ?: return run { curveStart = wall to at }
-        remember()
-        plan.round(first, from, wall, at, shared)
         curveStart = null
+        val a = Pt(from.x - shared.x, from.y - shared.y)
+        val b = Pt(at.x - shared.x, at.y - shared.y)
+        if (abs(a.x * b.y - a.y * b.x) < 0.02 * distance(from, shared) * distance(at, shared)) {
+            said = "These two walls are in a straight line, so there’s no corner to round."
+            return
+        }
+        remember()
+        val made = plan.round(first, from, wall, at, shared)
+        fun some(list: List<Opening>) = list.singleOrNull()?.let { "the ${sortOf(it)}" } ?: "${list.size} doors and windows"
+        val changes = listOfNotNull(
+            if (made.lost.isEmpty()) null else "there was no room for ${some(made.lost)}",
+            if (made.narrowed.isEmpty()) null else "${some(made.narrowed)} had to be made narrower",
+        )
+        if (changes.isNotEmpty()) said = "The corner is rounded, but ${changes.joinToString(", and ")}. Undo puts it back."
     }
+
+    private fun sortOf(o: Opening) = when {
+        o.type == "garage" -> "garage door"
+        o.type == "door" && (o.rest["kind"] as? JsonPrimitive)?.contentOrNull == "open" -> "opening"
+        else -> o.type
+    }
+
+    /** Something to tell them about what they just did. */
+    private var said: String? = null
+    fun toSay() = said.also { said = null }
 
     // ── Changing what's picked ──────────────────────────────────────────────
 

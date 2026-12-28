@@ -366,6 +366,7 @@ class PlanModel internal constructor(
         }
         settle()
         changed()
+        editor.toSay()?.let(::say)
     }
 
     /** A second finger came down, or the touch was taken away. */

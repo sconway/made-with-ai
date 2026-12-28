@@ -7,7 +7,8 @@ import kotlin.test.*
 
 /** Doors and windows on curved walls, and the small spaces behind curves, are the web editor's own. */
 class CurveTest {
-    private val rows = Json.parseToJsonElement(CURVE_VECTORS).jsonArray.map { it.jsonObject }.also { assertTrue(it.size > 40) }
+    private val web = Json.parseToJsonElement(CURVE_VECTORS).jsonObject
+    private val rows = web.getValue("curved").jsonArray.map { it.jsonObject }.also { assertTrue(it.size > 40) }
     private fun JsonElement.list() = jsonArray.toList()
     private fun JsonElement.numbers() = jsonArray.map { it.jsonPrimitive.double }
     private fun JsonElement.points() = jsonArray.flatMap { it.numbers() }
@@ -55,6 +56,63 @@ class CurveTest {
         val got = PlanFengShui(plan, plan.wallThickness).report()
         assertEquals(want.getValue("advice").list().map { a -> a.jsonArray.map { it.jsonPrimitive.content } }, got.advice.map { listOf(it.name, it.principle, it.text, it.priority) })
         assertEquals(want.getValue("score").jsonPrimitive.int, got.score)
+    }
+
+    @Test fun cornersAreRoundedAlike() {
+        val all = web.getValue("roundings").jsonArray.map { it.jsonObject }
+        assertTrue(all.size > 100 && all.any { it.getValue("lost").list().isNotEmpty() } && all.any { it.getValue("narrowed").list().isNotEmpty() })
+        for ((i, row) in all.withIndex()) {
+            val plan = row.plan()
+            fun at(k: String) = row.getValue(k).jsonObject.let { Pt(it.getValue("x").jsonPrimitive.double, it.getValue("y").jsonPrimitive.double) }
+            val made = plan.round(plan.walls[0], at("a"), plan.walls[1], at("b"), plan.corners[0])
+            fun ids(k: String) = row.getValue(k).list().map { it.jsonPrimitive.content }
+            assertEquals(ids("lost") to ids("narrowed"), made.lost.map { it.id } to made.narrowed.map { it.id }, "$i")
+            near(row.getValue("corners").points(), plan.corners.flat(), i)
+            val want = row.getValue("out").list().map { it.jsonObject }
+            assertEquals(want.size, plan.walls.size, "$i")
+            want.zip(plan.walls) { w, g ->
+                near(w.getValue("line").numbers() + w.getValue("bend").numbers(), listOfNotNull(g.start, g.end, g.control).flat(), "$i ${g.id}")
+                assertEquals(w.getValue("thickness").jsonPrimitive.double, g.thickness ?: 0.0)
+                val openings = w.getValue("openings").list().map { it.jsonObject }
+                fun yes(o: JsonObject, k: String) = o.getValue(k).jsonPrimitive.boolean
+                assertEquals(openings.map { Triple(it.getValue("id").jsonPrimitive.content, yes(it, "right"), yes(it, "out")) }, g.openings.map { Triple(it.id, it.swingRight, it.swingInvert) }, "$i ${g.id}")
+                near(openings.flatMap { it.getValue("at").numbers() }, g.openings.flatMap { listOf(it.position, it.width) }, "$i ${g.id}")
+            }
+            for (w in plan.walls) assertTrue(w in w.start.walls && w in w.end.walls && w.start in plan.corners && w.end in plan.corners)
+            for (c in plan.corners) assertTrue(c.walls.isNotEmpty() && c.walls.all { it in plan.walls && (it.start === c || it.end === c) })
+        }
+    }
+
+    @Test fun roundingByTouchKeepsADoorAndWhatTheWebKnowsOfIt() {
+        fun state(width: Int) = JsonObject(room("").let { s ->
+            s + ("walls" to JsonArray(s.getValue("walls").list().map { it.jsonObject }.map { w ->
+                when (w.getValue("id").jsonPrimitive.content) {
+                    "r" -> JsonObject(w + ("thickness" to JsonPrimitive(30)) + ("openings" to Json.parseToJsonElement("""[{"id":"d","type":"door","position":0.7,"width":$width,"kind":"pocket","height":350}]""")))
+                    else -> w
+                }
+            }))
+        })
+        fun PlanEditor.tap(p: Pt) { val (x, y) = on(p); press(x, y); lift(x, y) }
+        val e = editor(state(150))
+        val before = e.plan.save()
+        e.use(PlanTool.CURVE)
+        e.tap(Pt(700.0, 400.0))
+        e.tap(Pt(450.0, 600.0))
+        assertNull(e.toSay())
+        val curve = e.plan.walls.last()
+        assertEquals(30.0, curve.thickness)
+        assertEquals(listOf("bow", "r", "f", "l"), e.plan.walls.take(4).map { it.id })
+        val door = e.plan.save().getValue("walls").list().flatMap { it.jsonObject.getValue("openings").list() }.single().jsonObject
+        assertEquals(listOf("d", "pocket", "350", "150"), listOf("id", "kind", "height", "width").map { door.getValue(it).jsonPrimitive.content })
+        e.undo()
+        assertEquals(before, e.plan.save())
+
+        val tight = editor(state(590))
+        tight.use(PlanTool.CURVE)
+        tight.tap(Pt(700.0, 300.0))
+        tight.tap(Pt(400.0, 600.0))
+        assertEquals("The corner is rounded, but the door had to be made narrower. Undo puts it back.", tight.toSay())
+        assertNull(tight.toSay())
     }
 
     private fun room(openings: String, thickness: String = "") = Json.parseToJsonElement(
