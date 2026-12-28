@@ -336,6 +336,60 @@ export function widenOpening(wall, opening, wanted, least) {
     return { position: now.position, width };
 }
 
+/**
+ * A wall's doors and windows as they are before its ends are moved. `refit()` puts them where they go once they have been:
+ * at their share of a longer wall. On a shorter one they keep their distance from each other, while there's bare wall at
+ * its ends to lose, and then close up evenly. It's false if they don't fit.
+ * Those that overlapped or stuck out already just keep their share, and always fit.
+ */
+export function holdOpenings(wall) {
+    const spots = () => { const line = alongWall(wall); return { long: line.long, on: (list) => list.map((o) => openingOn(wall, o, line)) }; };
+    const line = spots(), was = wall.openings.map((opening) => ({ opening, position: opening.position, ...line.on([opening])[0] })).sort((p, q) => p.from + p.to - q.from - q.to);
+    const order = was.map((w) => w.opening);
+    const ok = () => {
+        const { long, on } = spots(), at = on(order);
+        return at.every((s, i) => s.from > (i ? at[i - 1].to : 0) - 0.5 && s.to < long + 0.5 && s.width > order[i].width - 1);
+    };
+    const fit = ok(), space = [...was, { from: line.long }].map((s, i) => Math.max(0, s.from - (i ? was[i - 1].to : 0)));
+    const between = space.slice(1, -1).reduce((sum, s) => sum + s, 0), ends = space[0] + space.at(-1);
+    return {
+        wall,
+        refit() {
+            was.forEach((w) => { w.opening.position = w.position; });
+            const now = spots();
+            if (!fit || !order.length || (now.long >= line.long - 1e-6 && ok())) return true;
+            // Around a curve each is a little longer or shorter in another place, so it's done again there
+            for (let i = 0; i < (wall.control ? 6 : 1); i++) {
+                const long = now.on(order).map((s) => s.to - s.from), bare = now.long - long.reduce((sum, l) => sum + l, 0);
+                if (bare < -0.5) return false;
+                const left = Math.max(0, bare - between), closer = between ? Math.min(1, Math.max(0, bare) / between) : 0;
+                let along = ends ? (left * space[0]) / ends : left / 2;
+                order.forEach((o, k) => {
+                    o.position = (along + long[k] / 2) / now.long;
+                    along += long[k] + (k < order.length - 1 ? space[k + 1] * closer : 0);
+                });
+            }
+            return ok();
+        },
+    };
+}
+
+/**
+ * Move walls' ends as far as their doors and windows fit: `place(share)` puts them that share of the way, from where they
+ * were when `held` (see holdOpenings) at 0 to where they're wanted at 1. Returns the share they got.
+ */
+export function moveWithin(held, place) {
+    const fits = (share) => { place(share); return held.reduce((all, h) => h.refit() && all, true); };
+    if (fits(1)) return 1;
+    let low = 0, high = 1;
+    for (let i = 0; i < 20; i++) {
+        const share = (low + high) / 2;
+        if (fits(share)) low = share; else high = share;
+    }
+    fits(low);
+    return low;
+}
+
 /** A curved wall as short straight pieces { a, b, openings }, each door and window on one its own size. */
 export function wallPieces(wall) {
     const line = alongWall(wall), { long, points, ends } = line, flat = [];
@@ -1103,7 +1157,7 @@ export function resizeWall(wall, length) {
     if (moving.has(wall.start)) return false;
 
     const affected = new Set([...moving].flatMap((c) => c.walls));
-    const before = new Map([...affected].map((w) => [w, { x: w.end.x - w.start.x, y: w.end.y - w.start.y, length: lengthOf(w) }]));
+    const before = new Map([...affected].map((w) => [w, { x: w.end.x - w.start.x, y: w.end.y - w.start.y, length: lengthOf(w), held: w.control && w.openings?.length ? holdOpenings(w) : null }]));
     const by = { x: d.x * (length - now), y: d.y * (length - now) };
     const undo = [];
     const shift = (point, share) => {
@@ -1118,9 +1172,13 @@ export function resizeWall(wall, length) {
         const l = lengthOf(w);
         const flipped = (w.end.x - w.start.x) * was.x + (w.end.y - w.start.y) * was.y <= 0;
         const needed = (w.openings || []).reduce((sum, o) => sum + o.width, 0);
-        if (flipped || l < needed) { undo.forEach((put) => put()); return false; }
+        if (flipped || l < needed || (was.held && !was.held.refit())) {
+            undo.forEach((put) => put());
+            for (const { held } of before.values()) held?.refit();
+            return false;
+        }
     }
-    // Doors and windows keep their distance from the end of the wall that stayed.
+    // Doors and windows keep their distance from the end of the wall that stayed, as far as they fit.
     for (const [w, was] of before) {
         const l = lengthOf(w);
         if (w.control || Math.abs(l - was.length) < 1e-6) continue; // around a curve they keep their share of it
@@ -1128,6 +1186,14 @@ export function resizeWall(wall, length) {
         for (const o of w.openings || []) {
             const px = fromEnd ? l - (1 - o.position) * was.length : o.position * was.length;
             o.position = Math.max(o.width / 2, Math.min(l - o.width / 2, px)) / l;
+        }
+        if (l > was.length) continue;
+        // On a shorter one the last is pushed back from the end that moved, and any it meets with it
+        let room = l;
+        for (const o of [...(w.openings || [])].sort((p, q) => (q.position - p.position) * (fromEnd ? -1 : 1))) {
+            const from = (fromEnd ? 1 - o.position : o.position) * l, at = Math.max(o.width / 2, Math.min(room - o.width / 2, from));
+            o.position = (fromEnd ? l - at : at) / l;
+            room = at - o.width / 2;
         }
     }
     return true;

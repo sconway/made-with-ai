@@ -7316,6 +7316,75 @@ test('doors and windows stop at the ones beside them, dragged, typed or drawn', 
   expect(all[2][0]).toBeGreaterThan(380);
 });
 
+test('a wall made shorter keeps its doors and windows apart, and stops when they fill it', async ({ page }) => {
+  await openEditor(page);
+  await load(page, {
+    corners: [[0, 0], [1000, 0], [1000, 600], [0, 600]].map(([x, y], i) => ({ id: `c${i}`, x, y })),
+    walls: [[{ id: 'd', type: 'door', position: 0.2, width: 150 }, { id: 'w', type: 'window', position: 0.6, width: 200 }], [], [], []].map((openings, i) => ({ id: `r${i}`, startId: `c${i}`, endId: `c${(i + 1) % 4}`, openings })),
+    labels: [], furniture: [],
+  });
+  await page.locator('#zoom-fit-btn').click();
+  const before = await state(page);
+  const right = async () => (await state(page)).corners.find((c) => c.id === 'c1');
+  const on = async () => { const s = await state(page), [w] = s.walls, at = (id) => s.corners.find((c) => c.id === id), [a, b] = [at('c0'), at('c1')], long = Math.hypot(b.x - a.x, b.y - a.y); return [long, ...w.openings.map((o) => [o.position * long - o.width / 2, o.position * long + o.width / 2])]; };
+  const apart = ([long, door, win]) => { expect(door[0]).toBeGreaterThan(-1); expect(win[0]).toBeGreaterThan(door[1] - 1); expect(win[1]).toBeLessThan(long + 1); };
+  // The wall at the right is dragged in: first they keep the 225 between them
+  await drag(page, 20, 6, 14, 6);
+  let now = await on();
+  expect(now[0]).toBeCloseTo(700, 0);
+  expect(now[2][0] - now[1][1]).toBeCloseTo(225, 0);
+  await undo(page);
+  expect((await state(page)).walls).toEqual(before.walls);
+  // Then it stops where they fill it, and says so
+  await drag(page, 20, 6, 3, 6);
+  now = await on();
+  expect(now[0]).toBeCloseTo(350, 0);
+  apart(now);
+  await expect(page.locator('.toast')).toContainText('can’t get any shorter');
+  await shot(page, 'wall-stopped');
+  await undo(page);
+  // Past there and back again in one go, it's under the pointer
+  const [x, y] = await at(page, 20, 6), [ft] = [(await at(page, 21, 6))[0] - x];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (const by of [-6, -12, -17, -17.5, -12, -8, -5]) await page.mouse.move(x + by * ft, y, { steps: 3 });
+  await page.mouse.up();
+  now = await on();
+  expect(now[0]).toBeCloseTo(750, 0);
+  expect(now[2][0] - now[1][1]).toBeCloseTo(225, 0);
+  await undo(page);
+  // Its corner stops too
+  await page.mouse.click(...await at(page, 10, 6));
+  await drag(page, 20, 0, 2, 0.5);
+  now = await on();
+  apart(now);
+  expect(now[0]).toBeGreaterThan(348);
+  expect((await right()).x).toBeLessThan(400);
+  await undo(page);
+  expect((await state(page)).walls).toEqual(before.walls);
+  // As does everything made smaller together
+  await page.keyboard.press('ControlOrMeta+a');
+  const corner = await page.locator('.scale-handle').last().boundingBox(), handles = await page.locator('.scale-handle').evaluateAll((all) => all.map((h) => { const b = h.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2]; }));
+  expect(corner).toBeTruthy();
+  const [hx, hy] = handles.reduce((p, q) => (q[0] + q[1] > p[0] + p[1] ? q : p)), [tx, ty] = await at(page, 1, 1);
+  await page.mouse.move(hx, hy);
+  await page.mouse.down();
+  await page.mouse.move((hx + tx) / 2, (hy + ty) / 2, { steps: 5 });
+  await page.mouse.move(tx, ty, { steps: 5 });
+  await page.mouse.up();
+  now = await on();
+  expect(now[0]).toBeCloseTo(350, 0);
+  apart(now);
+  await undo(page);
+  // And a typed length pushes them together, from the end that moves
+  await page.keyboard.press('Escape');
+  await page.mouse.click(...await at(page, 7.5, 0));
+  await page.locator('#prop-length').fill('8');
+  await page.locator('#prop-length').press('Enter');
+  now = await on();
+  expect(now).toEqual([400, [50, 200], [200, 400]]);
+});
+
 test('doors and windows go on a curved wall, by clicking, dragging and typing, and are kept', async ({ page }) => {
   const seen = await openEditor(page);
   await load(page, BAY());

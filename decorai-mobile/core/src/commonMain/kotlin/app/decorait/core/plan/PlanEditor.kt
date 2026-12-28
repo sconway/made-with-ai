@@ -292,6 +292,23 @@ internal class PlanEditor {
         was = null
     }
 
+    /** The walls whose ends are being moved, with their doors and windows as they were, and how far they've been taken of how far they're wanted. */
+    private class Hold(val held: List<HeldOpenings>, val from: Map<Corner, Pt>) { var wanted = Pt(0.0, 0.0); var done = Pt(0.0, 0.0) }
+    private var hold: Hold? = null
+    /** Whether they've been told a wall can't get shorter, this drag. */
+    private var stopped = false
+
+    /** Moves the ends of walls as far as their doors and windows fit. [whole] are walls that move as they are, or null if all of them change. */
+    private fun within(moving: Collection<Corner>, whole: Set<Wall>?, place: (Double, Hold) -> Unit): Pair<Double, Hold> {
+        val h = hold ?: Hold(
+            moving.flatMap { it.walls }.distinct().filter { w -> w.openings.isNotEmpty() && (whole == null || w !in whole && !(w.start in moving && w.end in moving)) }.map(::HeldOpenings),
+            moving.associateWith { Pt(it.x, it.y) },
+        ).also { hold = it }
+        val share = moveWithin(h.held) { place(it, h) }
+        if (share < 1 && !stopped) { stopped = true; said = "The wall can’t get any shorter: its doors and windows wouldn’t fit." }
+        return share to h
+    }
+
     /** The first change of a drag: undo takes all of it back. */
     private fun change() {
         if (was == null) { val state = plan.save(); was = state; remember(state) } else revision += 1
@@ -301,6 +318,8 @@ internal class PlanEditor {
         downX = x
         downY = y
         moved = false
+        hold = null
+        stopped = false
         was = null
         val p = toPlan(x, y)
         doing = when (tool) {
@@ -369,7 +388,11 @@ internal class PlanEditor {
         val p = toPlan(x, y)
         when (val d = doing) {
             is Doing.Boxing -> d.to = p
-            is Doing.Cornering -> { change(); val to = if (snap.on) snap.drag(d.corner, p) else p; d.corner.x = to.x; d.corner.y = to.y }
+            is Doing.Cornering -> { change(); val to = if (snap.on) snap.drag(d.corner, p) else p; within(listOf(d.corner), emptySet()) { t, h ->
+                val from = h.from.getValue(d.corner)
+                d.corner.x = if (t == 1.0) to.x else from.x + (to.x - from.x) * t
+                d.corner.y = if (t == 1.0) to.y else from.y + (to.y - from.y) * t
+            } }
             is Doing.Moving -> { change(); drag(d, p) }
             is Doing.Scaling -> { change(); scale(d, p) }
             is Doing.TurningItem -> { change(); d.item.rotation = snap.turn(d.item, turned(degrees(p.y - d.item.middle.y, p.x - d.item.middle.x) - d.from)) }
@@ -400,9 +423,23 @@ internal class PlanEditor {
         d.last = p
     }
 
-    fun move(dx: Double, dy: Double) {
-        val walls = picked.mapNotNull { (it as? Pick.OfWall)?.wall }.toSet()
-        for (c in walls.flatMap { listOf(it.start, it.end) }.toSet()) { c.x += dx; c.y += dy }
+    fun move(byX: Double, byY: Double) {
+        var dx = byX
+        var dy = byY
+        val walls = pickedWalls()
+        val ends = walls.flatMap { listOf(it.start, it.end) }.toSet()
+        if (ends.isNotEmpty()) {
+            if (doing == null) hold = null
+            // What a stopped wall hasn't moved is kept, so that it's back under the finger when there's room.
+            val wanted = (hold?.wanted ?: Pt(0.0, 0.0)).let { Pt(it.x + dx, it.y + dy) }
+            val now = ends.associateWith { Pt(it.x, it.y) }
+            val (share, h) = within(ends, walls) { t, h -> for (c in ends) h.from.getValue(c).let { c.x = it.x + wanted.x * t; c.y = it.y + wanted.y * t } }
+            for ((c, at) in now) { c.x = at.x; c.y = at.y }
+            if (h.held.isNotEmpty()) { dx = wanted.x * share - h.done.x; dy = wanted.y * share - h.done.y }
+            h.wanted = wanted
+            h.done = Pt(h.done.x + dx, h.done.y + dy)
+        }
+        for (c in ends) { c.x += dx; c.y += dy }
         for (w in walls) w.control?.let { w.control = Pt(it.x + dx, it.y + dy) }
         for (p in picked) when (p) {
             is Pick.OfItem -> { p.item.x += dx; p.item.y += dy }
@@ -411,7 +448,11 @@ internal class PlanEditor {
             is Pick.OfFree -> { p.opening.start = Pt(p.opening.start.x + dx, p.opening.start.y + dy); p.opening.end = Pt(p.opening.end.x + dx, p.opening.end.y + dy) }
             is Pick.OfOpening, is Pick.OfWall -> Unit
         }
-        for ((wall, on) in picked.filterIsInstance<Pick.OfOpening>().filter { it.wall !in walls }.groupBy { it.wall }) slide(wall, on.map { it.opening }, dx, dy)
+        for ((wall, on) in picked.filterIsInstance<Pick.OfOpening>().filter { it.wall !in walls }.groupBy { it.wall }) {
+            slide(wall, on.map { it.opening }, dx, dy)
+            // They aren't where they began any more.
+            if (hold?.held?.any { it.wall === wall } == true) hold = null
+        }
     }
 
     /** Along their wall, up to the next door or window. Those moved together go in turn, the one in front first. */
@@ -433,7 +474,12 @@ internal class PlanEditor {
         // Never past the corner that stays, which would turn it inside out.
         val nw = if (d.east) max(p.x - ax, 5.0) else min(p.x - ax, -5.0)
         val nh = if (d.south) max(p.y - ay, 5.0) else min(p.y - ay, -5.0)
-        val by = max(0.1, (abs(nw / w) + abs(nh / h)) / 2)
+        val wanted = max(0.1, (abs(nw / w) + abs(nh / h)) / 2)
+        val ends = d.at.keys.filterIsInstance<Corner>()
+        val by = if (ends.isEmpty()) wanted else 1 + (wanted - 1) * within(ends, null) { t, _ ->
+            val s = 1 + (wanted - 1) * t
+            for ((thing, at) in d.at) if (thing is Corner) { thing.x = ax + (at.x - ax) * s; thing.y = ay + (at.y - ay) * s } else if (thing is Wall) thing.control = Pt(ax + (at.x - ax) * s, ay + (at.y - ay) * s)
+        }.first
         for ((thing, at) in d.at) {
             val x = ax + (at.x - ax) * by
             val y = ay + (at.y - ay) * by
@@ -447,8 +493,21 @@ internal class PlanEditor {
         }
     }
 
-    private fun turn(by: Double, about: Pt) {
-        for (c in picked.flatMap { (it as? Pick.OfWall)?.wall?.let { w -> listOf(w.start, w.end) }.orEmpty() }.toSet()) rotated(c, about, by).let { c.x = it.x; c.y = it.y }
+    private fun turn(degrees: Double, about: Pt) {
+        var by = degrees
+        val walls = pickedWalls()
+        val ends = walls.flatMap { listOf(it.start, it.end) }.toSet()
+        if (ends.isNotEmpty()) {
+            if (doing == null) hold = null
+            val wanted = (hold?.wanted?.x ?: 0.0) + by
+            val now = ends.associateWith { Pt(it.x, it.y) }
+            val (share, h) = within(ends, walls) { t, h -> for (c in ends) rotated(h.from.getValue(c), about, wanted * t).let { c.x = it.x; c.y = it.y } }
+            for ((c, at) in now) { c.x = at.x; c.y = at.y }
+            if (h.held.isNotEmpty()) by = wanted * share - h.done.x
+            h.wanted = Pt(wanted, 0.0)
+            h.done = Pt(h.done.x + by, 0.0)
+        }
+        for (c in ends) rotated(c, about, by).let { c.x = it.x; c.y = it.y }
         for (p in picked) when (p) {
             is Pick.OfWall -> p.wall.control?.let { p.wall.control = rotated(it, about, by) }
             is Pick.OfLabel -> rotated(p.label, about, by)

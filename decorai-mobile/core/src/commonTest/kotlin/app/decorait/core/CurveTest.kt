@@ -37,6 +37,20 @@ class CurveTest {
         near(row.getValue("between").points(), row.plan().walls.flatMap { w -> drags.flatMap { (a, b) -> openingBetween(w, a, b, "door")?.let { listOf(it.position, it.width) }.orEmpty() } }, "$i between")
     }
 
+    @Test fun wallsMadeShorterKeepTheirDoorsAndWindowsApartAlike() = rows.forEachIndexed { i, row ->
+        val got = row.plan().walls.filter { it.openings.isNotEmpty() }.flatMap { w ->
+            listOf(0.9, 0.7, 0.45, 0.1, 1.4).flatMap { to ->
+                val end = Pt(w.end.x, w.end.y)
+                val dx = end.x - w.start.x
+                val dy = end.y - w.start.y
+                val were = w.openings.map { it.position }
+                val share = moveWithin(listOf(HeldOpenings(w))) { t -> w.end.x = end.x + (dx * (to - 1) - dy * 0.05) * t; w.end.y = end.y + (dy * (to - 1) + dx * 0.05) * t }
+                (listOf(share) + w.openings.map { it.position }).also { w.end.x = end.x; w.end.y = end.y; w.openings.zip(were) { o, p -> o.position = p } }
+            }
+        }
+        near(row.getValue("shortened").points(), got, "$i")
+    }
+
     @Test fun cornersAreFilledInAlike() {
         for ((i, row) in rows.withIndex()) {
             val plan = row.plan()

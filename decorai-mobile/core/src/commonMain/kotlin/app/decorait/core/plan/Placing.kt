@@ -107,3 +107,68 @@ internal fun widened(wall: Wall, o: Opening, wanted: Double): NewOpening {
     if (wall.control != null && room.holds(wall.spot(o, line)) && !room.holds(wall.spot(now, line))) return NewOpening((low + high) / 2 / line.long, min(width, most))
     return NewOpening(now.position, width)
 }
+
+/**
+ * A wall's doors and windows as they are before its ends are moved (the web's holdOpenings).
+ * [refit] puts them where they go once they have been: at their share of a longer wall. On a
+ * shorter one they keep their distance from each other, while there's bare wall at its ends to
+ * lose, and then close up evenly. It's false if they don't fit. Those that overlapped or stuck
+ * out already just keep their share, and always fit.
+ */
+internal class HeldOpenings(val wall: Wall) {
+    private class Was(val o: Opening, val position: Double, val spot: Spot)
+
+    private val was: List<Was>
+    private val long: Double
+    init {
+        val line = CurvedLine(wall)
+        long = line.long
+        was = wall.openings.map { Was(it, it.position, wall.spot(it, line)) }.sortedBy { it.spot.from + it.spot.to }
+    }
+    private val order = was.map { it.o }
+    /** Bare wall before each, and after the last. */
+    private val space = was.mapIndexed { i, w -> max(0.0, w.spot.from - (if (i > 0) was[i - 1].spot.to else 0.0)) } + max(0.0, long - (was.lastOrNull()?.spot?.to ?: 0.0))
+    private val between = space.drop(1).dropLast(1).sum()
+    private val ends = space.first() + space.last()
+    private val fit = ok()
+
+    private fun ok(): Boolean {
+        val line = CurvedLine(wall)
+        val at = order.map { wall.spot(it, line) }
+        return at.indices.all { i -> at[i].from > (if (i > 0) at[i - 1].to else 0.0) - 0.5 && at[i].to < line.long + 0.5 && at[i].width > order[i].width - 1 }
+    }
+
+    fun refit(): Boolean {
+        for (w in was) w.o.position = w.position
+        val line = CurvedLine(wall)
+        if (!fit || order.isEmpty() || line.long >= long - 1e-6 && ok()) return true
+        // Around a curve each is a little longer or shorter in another place, so it's done again there.
+        repeat(if (wall.control != null) 6 else 1) {
+            val takes = order.map { o -> wall.spot(o, line).let { it.to - it.from } }
+            val bare = line.long - takes.sum()
+            if (bare < -0.5) return false
+            val left = max(0.0, bare - between)
+            val closer = if (between > 0) min(1.0, max(0.0, bare) / between) else 0.0
+            var along = if (ends > 0) left * space[0] / ends else left / 2
+            order.forEachIndexed { k, o ->
+                o.position = (along + takes[k] / 2) / line.long
+                along += takes[k] + if (k < order.size - 1) space[k + 1] * closer else 0.0
+            }
+        }
+        return ok()
+    }
+}
+
+/** Moves walls' ends as far as their doors and windows fit (the web's moveWithin). [place] puts them that share of the way from where they were to where they're wanted. Returns the share they got. */
+internal fun moveWithin(held: List<HeldOpenings>, place: (Double) -> Unit): Double {
+    fun fits(share: Double): Boolean { place(share); return held.map { it.refit() }.all { it } }
+    if (fits(1.0)) return 1.0
+    var low = 0.0
+    var high = 1.0
+    repeat(20) {
+        val share = (low + high) / 2
+        if (fits(share)) low = share else high = share
+    }
+    fits(low)
+    return low
+}

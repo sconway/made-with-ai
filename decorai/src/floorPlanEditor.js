@@ -5,7 +5,7 @@ import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { searchFurniture } from './furnitureSearch.js';
 import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, findSolids, formatArea, formatLength,
-    boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
+    boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, holdOpenings, moveWithin, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingBetween, openingSpot, outerWalls, overallLines, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
     alongWall, bendOf, bendWall, isDownStairs, nearestOnWall, openingOn, roundCorner, slideOpening, wallPieces, pieceInBox, roomTextSpot, widenOpening, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
 } from './planGeometry.js';
@@ -4128,6 +4128,41 @@ const FloorPlanEditor = (() => {
         return best;
     }
     
+    /** The walls whose ends a drag moves, with their doors and windows as they were when it began. */
+    let wallHold = null;
+
+    /**
+     * Move walls' ends as far as their doors and windows fit. `place(share)` puts `moving` (corners) that share of the
+     * way from where they were when the drag began; `whole` are walls that move as they are, or null if all of them change. Returns the share they got.
+     */
+    function holdWalls(moving, whole, place) {
+        if (!wallHold?.held) {
+            const at = new Set(moving);
+            wallHold = { ...wallHold, held: [...new Set(moving.flatMap(c => c.walls))].filter(w => w.openings.length && !(whole && (whole.has(w) || (at.has(w.start) && at.has(w.end))))).map(holdOpenings), from: new Map(moving.map(c => [c, { x: c.x, y: c.y }])) };
+        }
+        const share = moveWithin(wallHold.held, place), stopped = share < 1;
+        if (stopped !== !!wallHold.stopped) {
+            wallHold.stopped = stopped;
+            wallHold.unsay?.();
+            wallHold.unsay = stopped ? showToast('The wall can\u2019t get any shorter: its doors and windows wouldn\u2019t fit.', 'info') : null;
+        }
+        return share;
+    }
+
+    /** Put a dragged corner where it's wanted, or as near as the doors and windows on its walls fit. False if it stopped short. */
+    function placeCorner(corner, to) {
+        const reached = holdWalls([corner], new Set(), share => {
+            const from = wallHold.from.get(corner);
+            corner.x = share === 1 ? to.x : from.x + (to.x - from.x) * share;
+            corner.y = share === 1 ? to.y : from.y + (to.y - from.y) * share;
+        }) === 1;
+        if (!reached) {
+            removeWallSnapIndicator();
+            cornersLayer.querySelectorAll('.snap-target').forEach(el => el.classList.remove('snap-target'));
+        }
+        return reached;
+    }
+
     function moveCorner(corner, newPos) {
         // Clear any existing snap indicators
         removeWallSnapIndicator();
@@ -4141,8 +4176,7 @@ const FloorPlanEditor = (() => {
             if (node) node.classList.add('snap-target');
             
             // Move corner to the snap position (visual feedback)
-            corner.x = cornerSnapTarget.x;
-            corner.y = cornerSnapTarget.y;
+            placeCorner(corner, cornerSnapTarget);
             redrawAll();
             showAngleIndicators(corner);
             return;
@@ -4155,8 +4189,7 @@ const FloorPlanEditor = (() => {
             showWallSnapIndicator(wallSnap.point);
             
             // Move corner to the snap position (visual feedback)
-            corner.x = wallSnap.point.x;
-            corner.y = wallSnap.point.y;
+            placeCorner(corner, wallSnap.point);
             redrawAll();
             showAngleIndicators(corner);
             return;
@@ -4167,8 +4200,7 @@ const FloorPlanEditor = (() => {
         const angleSnapPos = getAngleSnapPositionForCorner(corner, newPos);
         if (angleSnapPos) finalPos = angleSnapPos;
         
-        corner.x = finalPos.x;
-        corner.y = finalPos.y;
+        placeCorner(corner, finalPos);
         redrawAll();
         showAngleIndicators(corner);
     }
@@ -7511,24 +7543,30 @@ const FloorPlanEditor = (() => {
         let uniScale = Math.max(0.1, (Math.abs(sx) + Math.abs(sy)) / 2);
         // An image keeps its shape, and at least a foot of its shorter side
         for (const o of Object.values(scaleStartPositions.referenceImages)) uniScale = Math.max(uniScale, Math.min(1, scale / Math.min(o.width, o.height)));
+        const { whole, ends } = selectedWalls(), was = scaleStartPositions;
+        const scaleWalls = (by) => {
+            for (const wall of whole) {
+                const bend = was.controls[wall.id];
+                if (bend) wall.control = { x: anchorX + (bend.x - anchorX) * by, y: anchorY + (bend.y - anchorY) * by };
+            }
+            for (const c of ends) {
+                const from = was.corners[c.id];
+                if (from) { c.x = anchorX + (from.x - anchorX) * by; c.y = anchorY + (from.y - anchorY) * by; }
+            }
+        };
+        if (ends.length) {
+            const wanted = uniScale;
+            uniScale = 1 + (wanted - 1) * holdWalls(ends, null, share => scaleWalls(1 + (wanted - 1) * share));
+        }
         // Always keep the scale factor positive so geometry stays on the same side
         const finalSx = uniScale;
         const finalSy = uniScale;
         
         const snap = scaleStartPositions;
         
-        // Scale wall corners (not furniture size)
+        // Walls are done; furniture keeps its size
         for (const sel of selectedElements) {
-            if (sel.type === 'wall') {
-                const bend = snap.controls[sel.element.id];
-                if (bend) sel.element.control = { x: anchorX + (bend.x - anchorX) * finalSx, y: anchorY + (bend.y - anchorY) * finalSy };
-                for (const c of [sel.element.start, sel.element.end]) {
-                    if (snap.corners[c.id]) {
-                        c.x = anchorX + (snap.corners[c.id].x - anchorX) * finalSx;
-                        c.y = anchorY + (snap.corners[c.id].y - anchorY) * finalSy;
-                    }
-                }
-            } else if (sel.type === 'furniture') {
+            if (sel.type === 'furniture') {
                 // Move furniture position proportionally but don't change its size
                 if (snap.furniture[sel.element.id]) {
                     sel.element.x = anchorX + (snap.furniture[sel.element.id].x - anchorX) * finalSx;
@@ -7814,7 +7852,17 @@ const FloorPlanEditor = (() => {
         const cx = fixedCenter ? fixedCenter.x : bbox.x + bbox.width / 2;
         const cy = fixedCenter ? fixedCenter.y : bbox.y + bbox.height / 2;
         
-        if (!skipHistory) addToHistory();
+        if (!skipHistory) { addToHistory(); wallHold = null; }
+        const { whole, ends } = selectedWalls();
+        if (ends.length) {
+            const wanted = (wallHold?.wanted || 0) + degrees, done = wallHold?.done || 0, now = ends.map(({ x, y }) => ({ x, y }));
+            const share = holdWalls(ends, whole, t => {
+                for (const c of ends) { const from = wallHold.from.get(c); Object.assign(c, rotatePointAround(from.x, from.y, cx, cy, wanted * t)); }
+            });
+            ends.forEach((c, i) => Object.assign(c, now[i]));
+            if (wallHold.held.length) degrees = wanted * share - done;
+            Object.assign(wallHold, { wanted, done: done + degrees });
+        }
         
         const movedCornerIds = new Set();
         for (const sel of selectedElements) {
@@ -7845,11 +7893,30 @@ const FloorPlanEditor = (() => {
             }
             // imported: rotation would require consistent position storage; skip for now
         }
+        if (!skipHistory) wallHold = null;
         redrawAll();
         showScaleHandles();
     }
     
+    /** The walls that are selected, and their corners. */
+    function selectedWalls() {
+        const whole = new Set(selectedElements.filter(s => s.type === 'wall').map(s => s.element));
+        return { whole, ends: [...new Set([...whole].flatMap(w => [w.start, w.end]))] };
+    }
+
     function moveSelectedElements(dx, dy) {
+        const { whole, ends } = selectedWalls();
+        if (ends.length) {
+            // What a stopped wall hasn't moved is kept, so that it's back under the pointer when there's room
+            const wanted = { x: (wallHold?.wanted?.x || 0) + dx, y: (wallHold?.wanted?.y || 0) + dy }, done = wallHold?.done || { x: 0, y: 0 }, now = ends.map(({ x, y }) => ({ x, y }));
+            const share = holdWalls(ends, whole, t => {
+                for (const c of ends) { const from = wallHold.from.get(c); c.x = from.x + wanted.x * t; c.y = from.y + wanted.y * t; }
+            });
+            ends.forEach((c, i) => Object.assign(c, now[i]));
+            if (share < 1) { dx = wanted.x * share - done.x; dy = wanted.y * share - done.y; }
+            else if (wallHold.held.length) { dx = wanted.x - done.x; dy = wanted.y - done.y; }
+            Object.assign(wallHold, { wanted, done: { x: done.x + dx, y: done.y + dy } });
+        }
         // Track corners already moved so shared corners aren't moved twice
         const movedCornerIds = new Set();
         
@@ -7900,7 +7967,10 @@ const FloorPlanEditor = (() => {
         }
         
         // Those on a wall that's moving go with it
-        slideWallOpenings(selectedElements.filter(s => s.type === 'opening' && !s.element.freeform && !selectedElements.some(w => w.type === 'wall' && w.element === s.element.wall)).map(s => s.element), dx, dy);
+        const sliding = selectedElements.filter(s => s.type === 'opening' && !s.element.freeform && !whole.has(s.element.wall)).map(s => s.element);
+        slideWallOpenings(sliding, dx, dy);
+        // They aren't where they began any more
+        if (sliding.some(({ wall }) => wallHold?.held?.some(h => h.wall === wall))) wallHold = { stopped: wallHold.stopped, unsay: wallHold.unsay };
 
         // A curve bends round a point of its own, which goes along when both its ends do
         for (const w of walls) {
@@ -8131,7 +8201,9 @@ const FloorPlanEditor = (() => {
             nudge = { step: undoStack.at(-1) };
         }
         nudge.at = performance.now();
+        wallHold = null; // each press is a move of its own
         moveSelectedElements(way[0] * feet * scale, way[1] * feet * scale);
+        wallHold = null;
         markChanged();
         reapplySelectionHighlights();
         return true;
@@ -8991,11 +9063,13 @@ const FloorPlanEditor = (() => {
 
     function beginGesture() {
         gestureStart = snapshot();
+        wallHold = null;
     }
 
     function commitGesture() {
         const before = gestureStart;
         gestureStart = null;
+        wallHold = null;
         if (before && !sameState(before, saveState())) pushHistory(before);
     }
 

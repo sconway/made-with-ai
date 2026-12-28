@@ -717,6 +717,14 @@ const curved = (() => {
       // Slid to a place, made so many feet wide, and dragged out from one place to another: each stops at the next.
       slid: editor('walls.flatMap((w) => w.openings.map((o) => [0, 0.2, 0.9, 1].map((t) => slideOpening(w, o, t))))'),
       widened: editor('walls.flatMap((w) => w.openings.map((o) => [0.5, 2, 5, 9, 40].map((feet) => { const n = widenOpening(w, o, Math.max(1, feet) * scale, scale); return [n.position, n.width]; })))'),
+      // Its far end moved to a share of the way along it, a little aside: how far it got, and where they are.
+      shortened: editor(`walls.filter((w) => w.openings.length).flatMap((w) => [0.9, 0.7, 0.45, 0.1, 1.4].map((to) => {
+        const { x, y } = w.end, dx = x - w.start.x, dy = y - w.start.y, held = holdOpenings(w), were = w.openings.map((o) => o.position);
+        const share = moveWithin([held], (t) => { w.end.x = x + (dx * (to - 1) - dy * 0.05) * t; w.end.y = y + (dy * (to - 1) + dx * 0.05) * t; });
+        const out = [share, ...w.openings.map((o) => o.position)];
+        w.end.x = x; w.end.y = y; w.openings.forEach((o, i) => { o.position = were[i]; });
+        return out;
+      }))`),
       between: editor('walls.flatMap((w) => [[0, 0.3], [0.35, 0.9], [0.8, 0.1], [0.5, 0.505], [1, 0.6]].map(([a, b]) => { const n = openingBetween(w, a, b, scale); return n ? [n.position, n.width] : []; }))'),
       // What a tap would put there, each kind, in feet and in metres.
       standard: ['ft', 'm'].map((u) => editor(`{ unit = arg; const r = walls.flatMap((w) => ['door', 'window', 'garage'].flatMap((type) => [0, 0.2, 0.5, 0.83, 1].map((t) => { const s = standardOpening(w, { t }, type); return s ? [(s.start.t + s.end.t) / 2, s.width] : []; }))); unit = 'ft'; r; }`, u)),

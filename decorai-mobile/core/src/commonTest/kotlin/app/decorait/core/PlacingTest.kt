@@ -96,4 +96,57 @@ class PlacingTest {
             }
         }
     }
+
+    /** A finger from one place on the plan to others, in feet. */
+    private fun PlanEditor.finger(vararg at: Pair<Double, Double>) {
+        val on = at.map { (x, y) -> x * 50 * zoom + panX to y * 50 * zoom + panY }
+        on.first().let { press(it.first, it.second) }
+        on.zipWithNext { a, b -> for (i in 1..5) moveTo(a.first + (b.first - a.first) * i / 5, a.second + (b.second - a.second) * i / 5) }
+        on.last().let { lift(it.first, it.second) }
+    }
+    private fun PlanEditor.long() = distance(top.start, top.end)
+    private fun PlanEditor.between() = at("b").from - at("a").to
+
+    @Test fun aWallMadeShorterKeepsItsDoorsAndWindowsApart() {
+        val e = editor(200.0 to 150.0, 600.0 to 200.0)
+        val state = e.plan.save()
+        // The wall at the right, dragged in
+        e.finger(20.0 to 6.0, 14.0 to 6.0)
+        assertEquals(700.0, e.long(), 0.01); assertEquals(225.0, e.between(), 0.01); assertNull(e.toSay())
+        e.undo(); assertEquals(state, e.plan.save())
+        e.finger(20.0 to 6.0, 3.0 to 6.0)
+        assertEquals(350.0, e.long(), 1.0); assertTrue(e.clear())
+        assertEquals("The wall can’t get any shorter: its doors and windows wouldn’t fit.", e.toSay())
+        e.undo()
+        // Past there and back, it's under the finger again
+        e.finger(20.0 to 6.0, 2.0 to 6.0, 15.0 to 6.0)
+        assertEquals(750.0, e.long(), 0.01); assertEquals(225.0, e.between(), 0.01)
+        e.undo(); assertEquals(state, e.plan.save(), "one step")
+        // By its corner
+        e.letGo()
+        e.finger(20.0 to 0.0, 2.0 to 0.5)
+        assertTrue(e.clear() && e.long() in 349.0..352.0, "${e.long()}")
+        e.undo()
+        // All of it made smaller, by the frame's corner
+        e.selectAll()
+        val corner = e.frame()!!.corners.maxBy { it.x + it.y }
+        e.finger(corner.x / 50 to corner.y / 50, 1.0 to 1.0)
+        assertTrue(e.clear() && e.long() in 349.0..352.0, "${e.long()}")
+        e.undo(); assertEquals(state, e.plan.save())
+    }
+
+    @Test fun turningAWallStopsWhereTheNextIsTooShort() {
+        val e = editor(200.0 to 150.0, 600.0 to 200.0)
+        for (degrees in listOf(30.0, 60.0, 90.0, -90.0, 180.0)) {
+            e.pick("r"); e.turnBy(degrees)
+            assertTrue(e.clear(), "$degrees")
+            e.undo()
+        }
+    }
+
+    @Test fun onesInTheWayBeforeDoNotStopAWall() {
+        val e = editor(300.0 to 200.0, 400.0 to 200.0)
+        e.finger(20.0 to 6.0, 4.0 to 6.0)
+        assertEquals(200.0, e.long(), 0.01); assertNull(e.toSay())
+    }
 }

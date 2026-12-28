@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingBetween, openingSpot, slideOpening, widenOpening, scaleByDoors, scaleImageTo, standardOpeningFeet,
+    CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, holdOpenings, moveWithin, openingBetween, openingSpot, slideOpening, widenOpening, scaleByDoors, scaleImageTo, standardOpeningFeet,
   alongWall, bendOf, bendWall, boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, findSolids, formatArea, formatLength, interiorPoint, joinWalls, nearestOnWall, openingOn, outerWalls, pieceInBox, planIn3D, roundCorner, wallPieces, roomTextSpot, stairsOver, stairsShape, wallEdges,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
@@ -768,4 +768,60 @@ test('nothing on a wall overlaps however it’s slid and widened, straight or cu
       assert.ok(spots[0].from > -0.5 && spots[0].to <= spots[1].from + 0.5 && spots[1].to <= spots[2].from + 0.5 && spots[2].to < alongWall(wall).long + 0.5, JSON.stringify([deep, k, i, spots.map((p) => [p.from, p.to])]));
     }
   }
+});
+
+const taken = (wall) => wall.openings.map((o) => openingOn(wall, o)).map(({ from, to }) => [from, to].map((v) => +v.toFixed(2)));
+
+test('doors on a wall made shorter keep apart, then close up, then stop it', () => {
+  const wall = fullWall([[200, 100], [500, 200], [900, 100]]), held = holdOpenings(wall), to = (x) => { wall.end.x = x; return held.refit(); };
+  // Bare wall at the ends goes first: 150 and 50 of it, with 150 and 250 between them
+  assert.ok(to(900));
+  assert.deepEqual(taken(wall), [[75, 175], [325, 525], [775, 875]]);
+  assert.ok(to(800));
+  assert.deepEqual(taken(wall), [[0, 100], [250, 450], [700, 800]]);
+  assert.ok(to(600));
+  assert.deepEqual(taken(wall), [[0, 100], [175, 375], [500, 600]]);
+  assert.ok(to(400));
+  assert.deepEqual(taken(wall), [[0, 100], [100, 300], [300, 400]]);
+  assert.ok(!to(390));
+  // Back out again, they're where they were; longer, they keep their share of it
+  assert.ok(to(1000));
+  assert.deepEqual(taken(wall), [[150, 250], [400, 600], [850, 950]]);
+  assert.ok(to(2000));
+  assert.deepEqual(wall.openings.map((o) => o.position), [0.2, 0.5, 0.9]);
+});
+
+test('a wall is moved as far as what is on it fits', () => {
+  const wall = fullWall([[200, 100], [500, 200], [900, 100]]), held = [holdOpenings(wall)], place = (share) => { wall.end.x = 1000 - 900 * share; };
+  const share = moveWithin(held, place);
+  assert.ok(Math.abs(1000 - 900 * share - 400) < 1, `${share}`);
+  assert.ok(Math.abs(wall.end.x - 400) < 1);
+  assert.equal(moveWithin(held, (s) => { wall.end.x = 1000 - 500 * s; }), 1);
+  assert.equal(wall.end.x, 500);
+});
+
+test('doors that overlapped before don’t stop a wall', () => {
+  const wall = fullWall([[300, 200], [400, 200]]), held = holdOpenings(wall);
+  wall.end.x = 100;
+  assert.ok(held.refit());
+  assert.deepEqual(wall.openings.map((o) => o.position), [0.3, 0.4]);
+});
+
+test('on a curve they keep apart too, however its end is moved', () => {
+  for (const deep of [-300, 250, -900]) for (const [x, y] of [[900, 0], [700, 200], [500, -100], [200, 0], [1300, 0]]) {
+    const wall = fullWall([[150, 100], [450, 200], [850, 100]], { x: 500, y: deep });
+    moveWithin([holdOpenings(wall)], (share) => { wall.end = { x: 1000 + (x - 1000) * share, y: y * share }; });
+    const spots = wall.openings.map((o) => openingOn(wall, o));
+    assert.ok(spots[0].from > -0.5 && spots[0].to < spots[1].from + 0.5 && spots[1].to < spots[2].from + 0.5 && spots[2].to < alongWall(wall).long + 0.5 && spots.every((s, i) => s.width > wall.openings[i].width - 1), `${deep} ${x} ${JSON.stringify(taken(wall))}`);
+  }
+});
+
+test('a typed length pushes doors back from the end that moves, and any they meet', () => {
+  const p = plan([[0, 0], [1000, 0], [1000, 600], [0, 600]], [[0, 1], [1, 2], [2, 3], [3, 0]]), [top] = p.walls;
+  top.openings = [{ id: 'a', position: 0.2, width: 100 }, { id: 'b', position: 0.6, width: 200 }, { id: 'c', position: 0.9, width: 100 }];
+  assert.ok(resizeWall(top, 650));
+  assert.deepEqual(taken(top), [[150, 250], [350, 550], [550, 650]]);
+  assert.ok(resizeWall(top, 400));
+  assert.deepEqual(taken(top), [[0, 100], [100, 300], [300, 400]]);
+  assert.ok(!resizeWall(top, 390));
 });
