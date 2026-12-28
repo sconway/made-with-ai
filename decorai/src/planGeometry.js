@@ -327,6 +327,64 @@ export function buildingSize(walls, rooms) {
     return { left, right, top, bottom, across: !said(right - left, 'x', 'y'), down: !said(bottom - top, 'y', 'x') };
 }
 
+/** The walls as straight pieces { a, b, half }, `half` being half how thick each is. */
+export const wallEdges = (walls, thicknessOf = (w) => w.thickness || 0) => walls.flatMap((w) => {
+    const points = wallPoints(w), half = thicknessOf(w) / 2;
+    return points.slice(1).map((b, i) => ({ a: points[i], b, half }));
+});
+
+export const boxesMeet = (p, q) => p.left < q.right && p.right > q.left && p.top < q.bottom && p.bottom > q.top;
+
+/** Whether a piece of wall, as thick as it's drawn, goes through a box { left, right, top, bottom }. */
+export function edgeCrosses({ a, b, half }, box) {
+    let from = 0, to = 1;
+    for (const [start, along, low, high] of [[a.x, b.x - a.x, box.left - half, box.right + half], [a.y, b.y - a.y, box.top - half, box.bottom + half]]) {
+        if (!along) {
+            if (start <= low || start >= high) return false;
+            continue;
+        }
+        const [enter, leave] = [(low - start) / along, (high - start) / along].sort((p, q) => p - q);
+        from = Math.max(from, enter);
+        to = Math.min(to, leave);
+    }
+    return from < to;
+}
+
+const SPOTS = 24; // places to try each way across a room
+
+/**
+ * Where in a room to put the middle of its text, `w` by `h`: as near the room's own middle as it's clear of the walls
+ * and everything in `things`; if nowhere is, clear of `doors` at least; or else the middle.
+ * @param {{ points: Array<{x,y}> }} room
+ * @param {{ rooms: Array<{ points: Array<{x,y}> }>, edges: Array, things: Array, doors: Array }} plan
+ *   `edges` from wallEdges; `things` (the doors too) and `doors` as boxes { left, right, top, bottom }
+ * @returns {{ x: number, y: number, clear: boolean }} `clear` is whether it's clear of all of them
+ */
+export function roomTextSpot(room, { rooms, edges, things, doors }, w, h) {
+    const middle = interiorPoint(room.points), xs = room.points.map((p) => p.x), ys = room.points.map((p) => p.y);
+    const all = { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+    const near = (list) => list.filter((t) => boxesMeet(t, all));
+    const walls = edges.filter((e) => edgeCrosses(e, all)), size = Math.abs(signedArea(room.points));
+    // A room within this one has its own text
+    const within = rooms.filter((r) => r !== room && Math.abs(signedArea(r.points)) < size && r.points.some((p) => pointInPolygon(p.x, p.y, room.points)));
+    const boxAt = ({ x, y }) => ({ left: x - w / 2, right: x + w / 2, top: y - h / 2, bottom: y + h / 2 });
+    const fits = (at) => {
+        const box = boxAt(at);
+        return box.left >= all.left && box.right <= all.right && box.top >= all.top && box.bottom <= all.bottom && !walls.some((e) => edgeCrosses(e, box))
+            && pointInPolygon(at.x, at.y, room.points) && !within.some((r) => pointInPolygon(at.x, at.y, r.points));
+    };
+    const clearOf = (list) => (at) => { const box = boxAt(at); return !list.some((t) => boxesMeet(t, box)); };
+    const [inWay, swings] = [near(things), near(doors)];
+    if (fits(middle) && clearOf(inWay)(middle)) return { ...middle, clear: true };
+    const across = (all.right - all.left) / SPOTS, down = (all.bottom - all.top) / SPOTS, spots = [{ ...middle }];
+    for (let i = 1; i < SPOTS; i++) for (let j = 1; j < SPOTS; j++) spots.push({ x: all.left + i * across, y: all.top + j * down });
+    for (const p of spots) p.far = (p.x - middle.x) ** 2 + (p.y - middle.y) ** 2;
+    spots.sort((p, q) => p.far - q.far);
+    const nearest = (list) => { const clear = clearOf(list); return spots.find((p) => clear(p) && fits(p)); };
+    const best = nearest(inWay), { x, y } = best || nearest(swings) || middle;
+    return { x, y, clear: !!best };
+}
+
 /** The key a room's name is saved under: its middle, rounded. */
 export function roomKey(points) {
     const mean = (axis) => Math.round(points.reduce((sum, p) => sum + p[axis], 0) / points.length);

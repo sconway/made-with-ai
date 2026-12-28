@@ -89,7 +89,7 @@ export function presentationPdf({ title, style = '', floors, swatches = new Map(
         const under = ink.ops.splice(0), furniture = drawShapes(ink, floor.shapes, on);
         // A long name may be wider than its room, but not run off the page
         const named = floor.rooms.map((r) => { const xs = r.points.map((p) => p.x * k); return { ...r, name: r.name && shortened(ink, r.name, 9, true, Math.max(90, Math.max(...xs) - Math.min(...xs))) }; });
-        drawRooms(ink, { rooms: named, labels: floor.labels.filter((l) => !floor.rooms.some((r) => r.name === l.text)) }, on);
+        drawRooms(ink, { ...floor, rooms: named, labels: floor.labels.filter((l) => !floor.rooms.some((r) => r.name === l.text)) }, on);
         return [...under, ...furniture];
     };
     const foot = (ink) => {

@@ -4,9 +4,9 @@ import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { filterLibraryItems } from './library.js';
 import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
-    fromFeet, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
+    boxesMeet, edgeCrosses, fromFeet, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
-    standardOpeningFeet, toFeet, wallPoints,
+    roomTextSpot, standardOpeningFeet, toFeet, wallEdges, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
@@ -6009,10 +6009,10 @@ const FloorPlanEditor = (() => {
         if (showDimensions) drawLengths([LENGTH_PX / zoom], dimensionsLayer, roomsLayer);
     }
 
-    /** Wall lengths go around furniture and doors, so they're placed again once any of those has changed. */
+    /** Wall lengths and rooms' names go around furniture and doors, so they're placed again once any of those has changed. */
     function followDimensions() {
         let due = 0;
-        const watch = new MutationObserver(() => { due ||= requestAnimationFrame(() => { due = 0; redrawDimensions(); }); });
+        const watch = new MutationObserver(() => { due ||= requestAnimationFrame(() => { due = 0; sizeRoomText(roomsLayer, zoom); redrawDimensions(); }); });
         for (const layer of [wallsLayer, furnitureLayer, labelsLayer]) watch.observe(layer, { childList: true, subtree: true, attributes: true, attributeFilter: ['transform', 'x', 'y'] });
     }
 
@@ -6020,14 +6020,13 @@ const FloorPlanEditor = (() => {
     function drawLengths(sizes, layer, rooms) {
         const taken = [...rooms.querySelectorAll('.room-name-label, .room-area-label')].map(text => (
             textBox({ x: +text.getAttribute('x'), y: +text.getAttribute('y'), text: text.textContent }, parseFloat(text.style.fontSize))));
-        const things = [...doorBoxes(), ...furniture.map(furnitureBox), ...labels.map(l => textBox(l, 14))], lengths = [];
-        const over = (box, t) => box.left < t.right && box.right > t.left && box.top < t.bottom && box.bottom > t.top;
+        const things = thingBoxes(), lengths = [], edges = new Map(walls.map(w => [w, wallEdges([w], thicknessOf)]));
         const lengthOf = (wall) => Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
         for (const wall of walls.filter(w => !w.control).sort((a, b) => lengthOf(b) - lengthOf(a))) {
             for (const size of sizes) {
                 const spot = wallLengthSpots(wall, size).find(s => {
-                    const box = textBox(s, size), hit = (t) => over(box, t);
-                    return !taken.some(hit) && !lengths.some(hit) && !things.some(hit) && !walls.some(w => w !== wall && wallCrosses(w, box));
+                    const box = textBox(s, size), hit = (t) => boxesMeet(box, t);
+                    return !taken.some(hit) && !lengths.some(hit) && !things.some(hit) && !walls.some(w => w !== wall && edges.get(w).some(e => edgeCrosses(e, box)));
                 });
                 if (!spot) continue;
                 lengths.push(textBox(spot, size));
@@ -6038,17 +6037,20 @@ const FloorPlanEditor = (() => {
         drawOverall(sizes[0], layer, [...lengths, ...things]);
     }
 
-    /** What each door takes up when it's open, those in walls and those drawn on their own. */
+    /** What text has to keep off. A rug can be written on. */
+    const thingBoxes = () => [...doorBoxes(), ...furniture.filter(f => !isRug(f.typeId)).map(furnitureBox), ...labels.map(l => textBox(l, 14))];
+
+    /** What each door takes up when it's open, those in walls and those drawn on their own, which have a bar for a wall. */
     function doorBoxes() {
         const inWalls = walls.flatMap(w => (w.openings || []).map(o => {
             const long = Math.hypot(w.end.x - w.start.x, w.end.y - w.start.y), at = (t) => ({ x: w.start.x + (w.end.x - w.start.x) * t, y: w.start.y + (w.end.y - w.start.y) * t });
             return { door: o, a: at(o.position - o.width / 2 / long), b: at(o.position + o.width / 2 / long) };
         }));
-        return [...inWalls, ...freeformOpenings.map(o => ({ door: o, a: o.start, b: o.end }))].filter(({ door }) => door.type === 'door').map(({ door, a, b }) => {
+        return [...inWalls, ...freeformOpenings.map(o => ({ door: o, a: o.start, b: o.end, bar: wallThickness / 2 }))].filter(({ door }) => door.type === 'door').map(({ door, a, b, bar = 0 }) => {
             const long = Math.hypot(b.x - a.x, b.y - a.y) || 1, out = doorShape(door, long, 0, scale).out * (door.swingInvert ? -1 : 1) / long;
             const off = { x: (b.y - a.y) * out, y: (a.x - b.x) * out };
             const xs = [a.x, b.x, a.x + off.x, b.x + off.x], ys = [a.y, b.y, a.y + off.y, b.y + off.y];
-            return { left: Math.min(...xs), right: Math.max(...xs), top: Math.min(...ys), bottom: Math.max(...ys) };
+            return { left: Math.min(...xs) - bar, right: Math.max(...xs) + bar, top: Math.min(...ys) - bar, bottom: Math.max(...ys) + bar };
         });
     }
 
@@ -6096,25 +6098,6 @@ const FloorPlanEditor = (() => {
     function textBox({ x, y, text }, size) {
         const w = text.length * size * 0.28, h = size * 0.55;
         return { left: x - w, right: x + w, top: y - h, bottom: y + h };
-    }
-
-    /** Whether a wall, as thick as it's drawn, goes through a box. */
-    function wallCrosses(wall, box) {
-        const half = thicknessOf(wall) / 2, points = wallPoints(wall);
-        return points.slice(1).some((b, i) => {
-            const a = points[i];
-            let from = 0, to = 1;
-            for (const [start, along, low, high] of [[a.x, b.x - a.x, box.left - half, box.right + half], [a.y, b.y - a.y, box.top - half, box.bottom + half]]) {
-                if (!along) {
-                    if (start <= low || start >= high) return false;
-                    continue;
-                }
-                const [enter, leave] = [(low - start) / along, (high - start) / along].sort((p, q) => p - q);
-                from = Math.max(from, enter);
-                to = Math.min(to, leave);
-            }
-            return from < to;
-        });
     }
 
     /**
@@ -9571,21 +9554,37 @@ const FloorPlanEditor = (() => {
 
     const ROOM_TEXT_PX = 12;
     let building = null; // see buildingSize
+    let roomFaces = []; // the rooms on the canvas
 
-    /** Keep room names and areas the same readable size on screen at any zoom, unless the room is too small for it. */
+    let roomTextZoom = 0; // what the canvas's is placed for
+
+    /**
+     * Keep room names and areas the same readable size on screen at any zoom, unless the room is too small for it, and
+     * clear of doors and furniture: near the room's middle, and a little smaller if that's what it takes.
+     */
     function sizeRoomText(layer, atZoom) {
-        layer.querySelectorAll('.room-name-label, .room-area-label').forEach(text => {
-            const { middle, line, largest } = text.dataset;
-            const size = Math.min(ROOM_TEXT_PX / atZoom, +largest);
-            text.style.fontSize = `${size}px`;
-            text.setAttribute('y', +middle + line * size * 1.25);
-        });
+        if (layer === roomsLayer) roomTextZoom = atZoom;
+        const texts = [...layer.querySelectorAll('.room-name-label, .room-area-label')];
+        const plan = { rooms: roomFaces, edges: wallEdges(walls, thicknessOf), things: thingBoxes(), doors: doorBoxes() };
+        for (const face of roomFaces) {
+            const lines = texts.filter(text => text.dataset.roomKey === face.key);
+            if (!lines.length) continue;
+            const letters = Math.max(...lines.map(t => t.textContent.length)), full = Math.min(ROOM_TEXT_PX / atZoom, +lines[0].dataset.largest);
+            const at = (size) => ({ size, ...roomTextSpot(face, plan, letters * size * 0.6, lines.length * size * 1.25) });
+            let spot = at(full);
+            if (!spot.clear) { const smaller = at(full * 0.8); if (smaller.clear) spot = smaller; }
+            lines.forEach((text, i) => {
+                text.style.fontSize = `${spot.size}px`;
+                text.setAttribute('x', spot.x);
+                text.setAttribute('y', spot.y + (i - (lines.length - 1) / 2) * spot.size * 1.25);
+            });
+        }
     }
 
     function renderRoomFills() {
         if (!roomsLayer) return;
         roomsLayer.innerHTML = '';
-        const faces = findEnclosedRoomFaces();
+        const faces = roomFaces = findEnclosedRoomFaces();
         building = buildingSize(walls, faces);
         roomNames = carryRoomNames(roomNames, lastRooms, faces);
         roomFinishes = carryRoomFinishes(roomFinishes, lastRooms, faces);
@@ -9595,7 +9594,6 @@ const FloorPlanEditor = (() => {
         if (chosenRoom && !shown.has(chosenRoom)) closeRoomPanel();
         faces.forEach((face, index) => {
             const faceKey = face.key;
-            const { x: cx, y: cy } = interiorPoint(face.points);
             const roomName = roomNames[faceKey];
 
             const polygon = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
@@ -9611,7 +9609,6 @@ const FloorPlanEditor = (() => {
 
             if (roomName) {
                 const nameLabel = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-                nameLabel.setAttribute('x', cx);
                 nameLabel.setAttribute('text-anchor', 'middle');
                 nameLabel.setAttribute('dominant-baseline', 'middle');
                 nameLabel.setAttribute('class', 'room-name-label');
@@ -9621,7 +9618,6 @@ const FloorPlanEditor = (() => {
             }
 
             const areaLabel = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-            areaLabel.setAttribute('x', cx);
             areaLabel.setAttribute('text-anchor', 'middle');
             areaLabel.setAttribute('dominant-baseline', 'middle');
             areaLabel.setAttribute('class', 'room-area-label');
@@ -9634,7 +9630,7 @@ const FloorPlanEditor = (() => {
             const texts = [...roomsLayer.querySelectorAll('text')].filter(t => t.dataset.roomKey === faceKey);
             const letters = Math.max(...texts.map(t => t.textContent.length));
             const largest = Math.min(span('x') * 0.9 / (letters * 0.6), span('y') * 0.35);
-            texts.forEach((t, i) => Object.assign(t.dataset, { middle: cy, line: i - (texts.length - 1) / 2, largest }));
+            texts.forEach(t => { t.dataset.largest = largest; });
         });
         sizeRoomText(roomsLayer, zoom);
         updateRoomFillInteraction();
@@ -9874,7 +9870,7 @@ const FloorPlanEditor = (() => {
             gridBg.setAttribute('height', h);
         }
         updateRulers();
-        sizeRoomText(roomsLayer, zoom);
+        if (roomTextZoom !== zoom) sizeRoomText(roomsLayer, zoom);
         redrawDimensions(); // around the rooms' names
     }
     
@@ -10381,7 +10377,7 @@ const FloorPlanEditor = (() => {
         holder.remove();
         const named = new Map(buildRenderPlan(nameRoom).rooms.map(r => [r.key, r.name]));
         return {
-            name: currentFloor().name, ceiling: ceilingFt(), shapes, labels: labels.map(l => ({ ...l })),
+            name: currentFloor().name, ceiling: ceilingFt(), shapes, labels: labels.map(l => ({ ...l })), doors: doorBoxes(), things: furniture.filter(f => !isRug(f.typeId)).map(furnitureBox),
             walls: walls.map(w => ({ ...w, thickness: thicknessOf(w) })),
             freeOpenings: freeformOpenings.map(o => ({ ...o, thickness: wallThickness })),
             rooms: findEnclosedRoomFaces().map(r => ({ key: r.key, finish: roomFinishes[r.key], name: named.get(r.key) || '', points: r.points, areaPx: r.areaPx })),

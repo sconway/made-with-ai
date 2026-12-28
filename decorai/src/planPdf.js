@@ -9,7 +9,7 @@
  * test/unit/planPdf.test.mjs.
  */
 import { pdfFile } from './designSheet.js';
-import { DOOR_KINDS, buildingSize, doorKind, doorShape, formatArea, formatLength, interiorPoint, openingHeights, outerWalls, pointInPolygon } from './planGeometry.js';
+import { DOOR_KINDS, buildingSize, doorKind, doorShape, formatArea, formatLength, openingHeights, outerWalls, pointInPolygon, roomTextSpot, wallEdges } from './planGeometry.js';
 
 /** Portrait sizes in points (1/72 inch). */
 export const PAPERS = { letter: [612, 792], tabloid: [792, 1224], a4: [595.28, 841.89], a3: [841.89, 1190.55] };
@@ -385,26 +385,33 @@ function drawLengths(ink, { walls, rooms }, { spot, k, perFoot, unit, sizes }) {
 }
 
 /** Each room's name, size and area in the middle of it. */
-export function drawRooms(ink, { rooms, labels }, { spot, k, perFoot, unit }) {
+export function drawRooms(ink, { rooms, labels, walls = [], things = [], doors = [] }, { spot, k, perFoot, unit }) {
+    // One that names its room is there already
+    const said = labels.filter((l) => !rooms.some((r) => r.name === l.text && pointInPolygon(l.x, l.y, r.points)));
+    // What's drawn already, and will be, as boxes on the plan
+    const [x0, y0] = spot(0, 0), drawn = ink.taken.map(([l, t, r, b]) => ({ left: (l - x0) / k, right: (r - x0) / k, top: (t - y0) / k, bottom: (b - y0) / k }));
+    const written = said.map((l) => { const w = ink.width(String(l.text || ''), 8) / 2 / k, h = 5 / k; return { left: l.x - w, right: l.x + w, top: l.y - h, bottom: l.y + h }; });
+    const plan = { rooms, edges: wallEdges(walls), things: [...things, ...doors, ...drawn, ...written], doors };
     for (const room of rooms) {
-        const sides = roomSides(room.points), middle = interiorPoint(room.points), [x, y] = spot(middle.x, middle.y);
+        const sides = roomSides(room.points);
         const lines = [
             room.name && [room.name, 9, true],
             sides && [sides.map((s) => formatLength(s / perFoot, unit)).join(' × '), 7.5, false],
             [formatArea(room.areaPx / (perFoot * perFoot), unit), 7.5, false],
         ].filter(Boolean);
         const span = (axis) => (Math.max(...room.points.map((p) => p[axis])) - Math.min(...room.points.map((p) => p[axis]))) * k;
-        const fit = Math.max(0.55, Math.min(1, span('x') * 0.88 / Math.max(...lines.map(([text, size, bold]) => ink.width(text, size, bold))), span('y') * 0.7 / (lines.length * 10)));
+        const largest = Math.max(0.55, Math.min(1, span('x') * 0.88 / Math.max(...lines.map(([text, size, bold]) => ink.width(text, size, bold))), span('y') * 0.7 / (lines.length * 10)));
+        const long = Math.max(...lines.map(([text, size, bold]) => ink.width(text, size, bold))) / 2 + 3, high = lines.length * 5 + 1.5;
+        const at = (fit) => ({ fit, ...roomTextSpot(room, plan, long * 2 * fit / k, high * 2 * fit / k) });
+        // Clear of furniture and doors, a little smaller if that's what it takes
+        const full = at(largest), smaller = full.clear ? null : at(Math.max(0.55, largest * 0.8));
+        const { fit, x: px, y: py } = smaller?.clear ? smaller : full, [x, y] = spot(px, py);
         // One clear patch behind all of it, over any furniture
-        const w = (Math.max(...lines.map(([text, size, bold]) => ink.width(text, size, bold))) / 2 + 3) * fit, h = (lines.length * 5 + 1.5) * fit;
+        const w = long * fit, h = high * fit;
         ink.patch([[x - w, y - h], [x + w, y - h], [x + w, y + h], [x - w, y + h]]);
         lines.forEach(([text, size, bold], i) => ink.text(text, x, y + (i - (lines.length - 1) / 2) * 10 * fit, { size: size * fit, bold, anchor: 'middle', fill: bold ? INK : SOFT }));
     }
-    for (const label of labels) {
-        // One that names its room is there already
-        if (rooms.some((r) => r.name === label.text && pointInPolygon(label.x, label.y, r.points))) continue;
-        ink.text(String(label.text || ''), ...spot(label.x, label.y), { size: 8, paper: true });
-    }
+    for (const label of said) ink.text(String(label.text || ''), ...spot(label.x, label.y), { size: 8, paper: true });
 }
 
 // ── Doors and windows ─────────────────────────────────────────────────────

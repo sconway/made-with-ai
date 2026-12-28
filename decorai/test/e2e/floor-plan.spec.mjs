@@ -6623,7 +6623,7 @@ test('exported pictures with dimensions have the whole width and depth, and thos
 
 /** Lengths over a door's swing, furniture or a label. */
 const lengthsOverThings = (page) => page.evaluate(() => {
-  const things = [...document.querySelectorAll('.door-swing, .furniture-element, .room-label')].map((el) => el.getBoundingClientRect());
+  const things = [...document.querySelectorAll('.door-swing, .freeform-opening line, .furniture-element, .room-label')].map((el) => el.getBoundingClientRect());
   return [...document.querySelectorAll('#dimensions-layer text')].filter((t) => {
     const a = t.getBoundingClientRect(), trim = t.hasAttribute('transform') ? 0 : a.height * 0.2;
     return things.some((b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top + trim < b.bottom - 1 && a.bottom - trim > b.top + 1);
@@ -6698,4 +6698,75 @@ test('exported pictures keep wall lengths off rooms’ sizes, doors, furniture a
   expect(count).toBeGreaterThanOrEqual(CLOSETS.walls.length + 2 - 3);
   await load(page, CLOSETS);
   expect(String(await file('#export-svg-btn')).match(/class="dimension-text/g), 'every one, with nothing in the way').toHaveLength(CLOSETS.walls.length + 2);
+});
+
+/** Room names and sizes over a door's swing, furniture, a label, a wall's length or outside their room. */
+const roomTextOver = (page, inside = '#layout-canvas-wrapper') => page.evaluate((where) => {
+  const root = document.querySelector(where), box = (el) => el.getBoundingClientRect();
+  // A bar is as thick as its line, which its box leaves out
+  const bar = (el) => (el.matches('.freeform-opening line') ? parseFloat(getComputedStyle(el).strokeWidth) * el.getScreenCTM().a / 2 : 0);
+  const things = [...root.querySelectorAll('.door-swing, .freeform-opening line, .furniture-element:not([data-furniture-id="r"]), .room-label, .dimension-text')]; // r is a rug: fine to write on
+  return [...root.querySelectorAll('.room-name-label, .room-area-label')].flatMap((t) => {
+    const a = box(t), room = box(root.querySelector(`polygon[data-room-key="${t.dataset.roomKey}"]`));
+    if (a.left < room.left || a.right > room.right || a.top < room.top - 2 || a.bottom > room.bottom + 2) return [`${t.textContent} is outside its room`];
+    return things.filter((el) => { const b = box(el), trim = el.matches('.dimension-text') ? b.height * 0.2 : -Math.abs(bar(el)); return a.left < b.right - 1 && a.right > b.left + 1 && a.top + 1 < b.bottom - 1 - trim && a.bottom - 1 > b.top + 1 + trim; })
+      .map((el) => `${t.textContent} is over ${el.textContent || el.getAttribute('class')}`);
+  });
+}, inside);
+/** HOME with a big table in the middle of one room, and a door opening into the middle of the other. */
+const FURNISHED = {
+  ...HOME, roomNames: undefined,
+  furniture: [{ id: 't', typeId: 'dining-table', name: 'Dining Table', x: 700, y: 750, width: 400, height: 200, rotation: 0 }, { id: 'r', typeId: 'area-rug', name: 'Area Rug', x: 1450, y: 550, width: 500, height: 420, rotation: 0 }],
+  freeformOpenings: [{ id: 'free', type: 'door', start: { x: 1650, y: 850 }, end: { x: 1800, y: 850 } }],
+};
+const nameRoom = async (page, x, y, name) => { page.once('dialog', (d) => d.accept(name)); await page.mouse.dblclick(...await at(page, x, y)); };
+
+test('room names and sizes keep off doors and furniture, and move when those do', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, FURNISHED);
+  await nameRoom(page, 12, 12, 'Dining room');
+  await nameRoom(page, 30, 22, 'Guest bedroom');
+  await expect(page.locator('.room-name-label')).toHaveText(['Dining room', 'Guest bedroom']);
+  await shot(page, 'room-names');
+  for (const percent of [40, 60, 100, 160]) {
+    await zoomTo(page, percent);
+    expect(await roomTextOver(page), `${percent}%`).toEqual([]);
+    expect(await badLengths(page), `${percent}%`).toEqual([]);
+  }
+  await page.locator('#zoom-fit-btn').click();
+  const place = async () => { const b = await page.locator('.room-name-label', { hasText: 'Dining' }).boundingBox(); return [Math.round(b.x), Math.round(b.y)]; };
+  const before = await place(), saved = await state(page);
+  // The table moved away: back to the middle of the room
+  await drag(page, 18, 17, 18, 21.5);
+  await expect.poll(place).not.toEqual(before);
+  await expect.poll(() => roomTextOver(page)).toEqual([]);
+  await undo(page);
+  await expect.poll(place).toEqual(before);
+  expect((await state(page)).roomNames).toEqual(saved.roomNames);
+  // Panning doesn't move it in its room
+  const [cx] = await at(page, 10, 10), [px] = await place();
+  await page.mouse.wheel(60, 0);
+  await expect.poll(async () => (await at(page, 10, 10))[0]).not.toBe(cx);
+  expect(Math.abs((await place())[0] - px - ((await at(page, 10, 10))[0] - cx))).toBeLessThanOrEqual(1);
+  expect(seen.errors).toEqual([]);
+});
+
+test('room names keep off doors and furniture in exported pictures and in the PDF', async ({ page }) => {
+  await openEditor(page);
+  await load(page, FURNISHED);
+  await nameRoom(page, 12, 12, 'Dining room');
+  await nameRoom(page, 30, 22, 'Guest bedroom');
+  await page.locator('#export-include-dimensions').evaluate((el) => { el.checked = true; });
+  const download = page.waitForEvent('download');
+  await page.locator('#export-svg-btn').evaluate((el) => el.click());
+  const svg = await readFile(await (await download).path(), 'utf8');
+  await page.evaluate((text) => { const box = Object.assign(document.createElement('div'), { id: 'exported', innerHTML: text }); box.style.cssText = 'position:fixed;left:0;top:0;z-index:99999;background:#fff'; document.body.append(box); }, svg);
+  expect(await roomTextOver(page, '#exported')).toEqual([]);
+  await page.evaluate(() => document.getElementById('exported').remove());
+  // On paper, the name isn't where it would be with nothing in the way
+  const where = async () => { const { pages: [sheet] } = await exportPdf(page); return ['Dining room', 'Guest bedroom'].map((name) => sheet.spots.find((spot) => spot.text === name)); };
+  const [dining, guest] = await where();
+  await load(page, { ...await state(page), furniture: [], freeformOpenings: [] });
+  const [diningAlone, guestAlone] = await where();
+  for (const [a, b] of [[dining, diningAlone], [guest, guestAlone]]) expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThan(8);
 });

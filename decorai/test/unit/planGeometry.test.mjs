@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
-  buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls,
+  boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls, roomTextSpot, wallEdges,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
 
@@ -363,4 +363,32 @@ test('the building’s whole width and depth are given when no one wall already 
   const b = size(bowed);
   assert.equal(b.right, 700);
   assert.deepEqual([b.across, b.down], [true, false]);
+});
+
+test('a room’s text goes as near its middle as it is clear of walls, doors and furniture', () => {
+  const ring = (points, id = 'w') => { const c = points.map(([x, y]) => ({ x, y })); return c.map((start, i) => ({ id: `${id}${i}`, start, end: c[(i + 1) % c.length], openings: [], thickness: 20 })); };
+  const box = (left, top, right, bottom) => ({ left, top, right, bottom });
+  const place = (walls, things = [], doors = [], w = 100, h = 40) => {
+    const rooms = findRooms(walls), room = rooms.reduce((a, b) => (b.areaPx > a.areaPx ? b : a));
+    const at = roomTextSpot(room, { rooms, edges: wallEdges(walls), things: [...things, ...doors], doors }, w, h);
+    return { ...at, box: box(at.x - w / 2, at.y - h / 2, at.x + w / 2, at.y + h / 2) };
+  };
+  const square = ring([[0, 0], [600, 0], [600, 400], [0, 400]]);
+  assert.deepEqual([place(square).x, place(square).y, place(square).clear], [300, 200, true]);
+  // A table in the middle: just past it, the short way
+  const table = box(200, 150, 400, 250), past = place(square, [table]);
+  assert.ok(past.clear && !boxesMeet(past.box, table) && past.box.top >= 10 && past.box.bottom <= 390, JSON.stringify(past));
+  assert.ok(Math.hypot(past.x - 300, past.y - 200) < 100);
+  // Furniture everywhere: over that, but not over the door
+  const carpet = box(0, 0, 600, 400), swing = box(240, 100, 360, 300), over = place(square, [carpet], [swing]);
+  assert.equal(over.clear, false);
+  assert.ok(!boxesMeet(over.box, swing));
+  // No space at all: the middle
+  assert.deepEqual([place(square, [], [carpet]).x, place(square, [], [carpet]).y], [300, 200]);
+  assert.deepEqual([place(square, [], [], 900).x, place(square, [], [], 900).clear], [300, false]);
+  // Not over a wall standing in the room, nor in a room within it
+  const stub = [...square, { id: 's', start: { x: 300, y: 100 }, end: { x: 300, y: 300 }, openings: [], thickness: 20 }];
+  assert.ok(Math.abs(place(stub).x - 300) >= 60 || Math.abs(place(stub).y - 200) >= 120);
+  const inner = place([...square, ...ring([[200, 100], [420, 100], [420, 300], [200, 300]], 'i')]);
+  assert.ok(inner.clear && !boxesMeet(inner.box, box(190, 90, 430, 310)), JSON.stringify(inner));
 });
