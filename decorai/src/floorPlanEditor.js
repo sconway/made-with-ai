@@ -5009,7 +5009,7 @@ const FloorPlanEditor = (() => {
         
         // Show dimension near cursor end point
         const length = Math.sqrt((end.x - start.x) ** 2 + (end.y - start.y) ** 2) / scale;
-        const fontSize = 33 / zoom;
+        const fontSize = LENGTH_PX / zoom;
         const pad = 8 / zoom;
         
         const goingRight = end.x >= start.x;
@@ -5054,7 +5054,7 @@ const FloorPlanEditor = (() => {
         // Show dimensions near the cursor (end point)
         const widthFt = width / scale;
         const heightFt = height / scale;
-        const fontSize = 33 / zoom;
+        const fontSize = LENGTH_PX / zoom;
         const pad = 8 / zoom;
         
         // Position relative to the end point (cursor)
@@ -6000,57 +6000,83 @@ const FloorPlanEditor = (() => {
     }
     
     // Dimensions
+    const LENGTH_PX = 15; // on screen, at any zoom
+    const EXPORT_LENGTH = 33; // on the plan, in exports
+
+    /** Every wall's length that has space for it; the longest walls choose first. */
     function redrawDimensions() {
         dimensionsLayer.innerHTML = '';
-        
+
         if (!showDimensions) return;
-        
-        for (const wall of walls) {
-            renderWallDimension(wall);
+
+        const size = LENGTH_PX / zoom;
+        const taken = [...roomsLayer.querySelectorAll('text')].map(text => {
+            const high = parseFloat(text.style.fontSize);
+            return textBox({ x: +text.getAttribute('x'), y: +text.getAttribute('y'), text: text.textContent }, high);
+        });
+        const lengthOf = (wall) => Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
+        for (const wall of walls.filter(w => !w.control).sort((a, b) => lengthOf(b) - lengthOf(a))) {
+            // Outside if there's space, or else on the wall's other side
+            const spot = wallLengthSpots(wall, size).find(s => {
+                const box = textBox(s, size);
+                return !taken.some(t => box.left < t.right && box.right > t.left && box.top < t.bottom && box.bottom > t.top)
+                    && !walls.some(w => w !== wall && wallCrosses(w, box));
+            });
+            if (!spot) continue;
+            taken.push(textBox(spot, size));
+            drawLength(spot, size, dimensionsLayer);
         }
     }
-    
-    function renderWallDimension(wall, layer = dimensionsLayer, atZoom = zoom) {
-        if (wall.control) return; // dimensions on curved walls not yet supported
-        const length = Math.sqrt((wall.end.x - wall.start.x) ** 2 + (wall.end.y - wall.start.y) ** 2) / scale;
-        const midX = (wall.start.x + wall.end.x) / 2;
-        const midY = (wall.start.y + wall.end.y) / 2;
-        
-        const dx = wall.end.x - wall.start.x;
-        const dy = wall.end.y - wall.start.y;
-        const len = Math.sqrt(dx * dx + dy * dy);
-        
-        let perpX = -dy / len;
-        let perpY = dx / len;
-        
-        const allWallsCenter = getWallsCenter();
-        const testPointX = midX + perpX * 10;
-        const testPointY = midY + perpY * 10;
-        const distToCenter = Math.sqrt((testPointX - allWallsCenter.x) ** 2 + (testPointY - allWallsCenter.y) ** 2);
-        const oppDistToCenter = Math.sqrt((midX - perpX * 10 - allWallsCenter.x) ** 2 + (midY - perpY * 10 - allWallsCenter.y) ** 2);
-        
-        if (distToCenter < oppDistToCenter) {
-            perpX = -perpX;
-            perpY = -perpY;
-        }
-        
-        // Scale offset so it stays visually consistent regardless of zoom
-        const dimensionOffset = 20 / atZoom;
-        const fontSize = 33 / atZoom;
-        
-        // Zoomed in, 20px isn't enough to clear the wall: leave room for half the text beside or above it
-        const label = formatDimension(length);
-        const textX = midX + perpX * Math.max(dimensionOffset, 8 + thicknessOf(wall) / 2 + label.length * 9);
-        const textY = midY + perpY * Math.max(dimensionOffset, 24 + thicknessOf(wall) / 2);
-        
+
+    /** About where text centered on a point is (a letter is a bit over half as wide as it's tall). */
+    function textBox({ x, y, text }, size) {
+        const w = text.length * size * 0.28, h = size * 0.55;
+        return { left: x - w, right: x + w, top: y - h, bottom: y + h };
+    }
+
+    /** Whether a wall, as thick as it's drawn, goes through a box. */
+    function wallCrosses(wall, box) {
+        const half = thicknessOf(wall) / 2, points = wallPoints(wall);
+        return points.slice(1).some((b, i) => {
+            const a = points[i];
+            let from = 0, to = 1;
+            for (const [start, along, low, high] of [[a.x, b.x - a.x, box.left - half, box.right + half], [a.y, b.y - a.y, box.top - half, box.bottom + half]]) {
+                if (!along) {
+                    if (start <= low || start >= high) return false;
+                    continue;
+                }
+                const [enter, leave] = [(low - start) / along, (high - start) / along].sort((p, q) => p - q);
+                from = Math.max(from, enter);
+                to = Math.min(to, leave);
+            }
+            return from < to;
+        });
+    }
+
+    /** A straight wall's length and the two places for it, clear of the wall: away from the middle of the plan first. */
+    function wallLengthSpots(wall, size) {
+        const dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y, long = Math.hypot(dx, dy);
+        if (!long) return [];
+        const mid = { x: (wall.start.x + wall.end.x) / 2, y: (wall.start.y + wall.end.y) / 2 }, center = getWallsCenter();
+        const text = formatDimension(long / scale), half = thicknessOf(wall) / 2;
+        const inward = -dy * (center.x - mid.x) + dx * (center.y - mid.y) > 0;
+        return (inward ? [-1, 1] : [1, -1]).map(side => ({
+            text,
+            x: mid.x - side * dy / long * (half + size * (8 + text.length * 9) / 33),
+            y: mid.y + side * dx / long * (half + size * 24 / 33),
+        }));
+    }
+
+    function drawLength(spot, size, layer) {
+        if (!spot) return;
         const text = document.createElementNS('http://www.w3.org/2000/svg', 'text');
-        text.setAttribute('x', textX);
-        text.setAttribute('y', textY);
+        text.setAttribute('x', spot.x);
+        text.setAttribute('y', spot.y);
         text.setAttribute('text-anchor', 'middle');
         text.setAttribute('dominant-baseline', 'middle');
-        text.setAttribute('font-size', fontSize);
+        text.setAttribute('font-size', size);
         text.classList.add('dimension-text');
-        text.textContent = label;
+        text.textContent = spot.text;
         layer.appendChild(text);
     }
     
@@ -9472,6 +9498,7 @@ const FloorPlanEditor = (() => {
         }
         markChanged();
         renderRoomFills();
+        redrawDimensions();
         updateRoomFillInteraction();
     }
 
@@ -9716,8 +9743,9 @@ const FloorPlanEditor = (() => {
     
     function getZoomLimits() {
         const wrapper = document.getElementById('layout-canvas-wrapper');
-        if (!wrapper) return { min: 0.05, max: 20 };
-        const dim = Math.min(wrapper.clientWidth, wrapper.clientHeight);
+        const dim = wrapper ? Math.min(wrapper.clientWidth, wrapper.clientHeight) : 0;
+        // No size yet, or squeezed to nothing for a moment: a zoom of 0 would have the rulers count forever
+        if (!dim) return { min: 0.05, max: 20 };
         return {
             min: dim / (200 * scale), // 200 feet visible
             max: dim / (1 * scale)    // 1 foot visible
@@ -9777,8 +9805,8 @@ const FloorPlanEditor = (() => {
             gridBg.setAttribute('height', h);
         }
         updateRulers();
-        redrawDimensions();
         sizeRoomText(roomsLayer, zoom);
+        redrawDimensions(); // around the rooms' names
     }
     
     function resetPan() {
@@ -9937,7 +9965,7 @@ const FloorPlanEditor = (() => {
         }
         if (dimensions) {
             const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-            for (const wall of walls) renderWallDimension(wall, group, 1);
+            for (const wall of walls) if (!wall.control) drawLength(wallLengthSpots(wall, EXPORT_LENGTH)[0], EXPORT_LENGTH, group);
             content.appendChild(group);
         }
         applyInlineStylesToSVG(exportSvg);
@@ -10051,7 +10079,7 @@ const FloorPlanEditor = (() => {
         // Apply inline styles to dimension text
         svgElement.querySelectorAll('.dimension-text').forEach(el => {
             el.setAttribute('font-family', 'Arial, sans-serif');
-            el.setAttribute('font-size', '33');
+            el.setAttribute('font-size', EXPORT_LENGTH);
             el.setAttribute('fill', canvas().inkMuted);
         });
         

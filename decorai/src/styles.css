@@ -6922,7 +6922,6 @@ svg.furniture-in-hand { width: 96px; height: 64px; }
 }
 
 .dimension-text {
-  font-size: 33px;
   fill: var(--color-text-tertiary);
   font-family: 'Inter', sans-serif;
   pointer-events: none;

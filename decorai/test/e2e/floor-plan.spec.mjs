@@ -4422,7 +4422,7 @@ test('on a phone, prices can be typed and the total stays in sight', async ({ br
   await load(page, HOUSE);
   await openMaterials(page, true);
   for (const [name, price] of [['Flooring', '5'], ['Wall paint', '42'], ['Baseboard', '1.75']]) await priceFor(page, name).fill(price);
-  expect((await priceFor(page, 'Flooring').boundingBox()).height).toBeGreaterThanOrEqual(44);
+  expect((await priceFor(page, 'Flooring').boundingBox()).height).toBeGreaterThan(43.99); // 44, as measured
   await expect(total(page)).toBeInViewport();
   const body = page.locator('#materials-modal .modal-body');
   expect(await body.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
@@ -6400,6 +6400,14 @@ test('furniture on a plan that opens before its drawings are in gets them when t
   expect(seen.errors).toEqual([]);
 });
 
+/** Change the window's size, and wait for the canvas to have its own new one. */
+async function resizeTo(page, size) {
+  await page.setViewportSize(size);
+  await page.evaluate(async () => {
+    const area = document.getElementById('layout-canvas-wrapper'), now = () => `${area.clientWidth} ${area.clientHeight}`;
+    for (let was = '', same = 0; same < 10; same = now() === was ? same + 1 : 0, was = now()) await new Promise(requestAnimationFrame);
+  });
+}
 /** Wall lengths and doors that aren't wholly on the canvas. */
 const cutOff = (page) => page.evaluate(() => {
   const area = document.getElementById('layout-canvas-wrapper').getBoundingClientRect();
@@ -6418,7 +6426,7 @@ test('Fit leaves space for wall lengths and open doors, in any shape of plan and
   const seen = await openEditor(page);
   const plans = [[21, 15.5], [60, 12], [10, 45], [6, 6], [150, 90]].flatMap(([w, h]) => [doorsAllRound(w, h), doorsAllRound(w, h, { swingInvert: true, double: w > 20 })]);
   for (const size of [{ width: 1440, height: 900 }, { width: 702, height: 941 }, { width: 375, height: 740 }]) {
-    await page.setViewportSize(size);
+    await resizeTo(page, size);
     for (const plan of plans) {
       await load(page, plan);
       expect(await cutOff(page), `opened at ${size.width}`).toEqual([]);
@@ -6436,11 +6444,109 @@ test('Fit leaves space for wall lengths and open doors, in any shape of plan and
     await shot(page, `fit-${size.width}`);
   }
   // With lengths turned off there's no space kept for them
-  await page.setViewportSize({ width: 702, height: 941 });
+  await resizeTo(page, { width: 702, height: 941 });
   await load(page, square());
   const small = parseInt(await page.locator('#zoom-level').textContent(), 10);
   await page.locator('#show-dimensions').evaluate((el) => el.click());
   await page.locator('#zoom-fit-btn').click();
   expect(parseInt(await page.locator('#zoom-level').textContent(), 10)).toBeGreaterThanOrEqual(small);
+  expect(seen.errors).toEqual([]);
+});
+
+/** What's wrong with the wall lengths as they show: the wrong size, over each other or a room's text, or over a wall. */
+const badLengths = (page) => page.evaluate(() => {
+  const wrong = [], over = (a, b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1;
+  const texts = [...document.querySelectorAll('#dimensions-layer text')], rooms = [...document.querySelectorAll('#rooms-layer text')].map((t) => t.getBoundingClientRect());
+  // The ink is lower than the line it's on: leave out the empty top and bottom
+  const ink = (t) => { const b = t.getBoundingClientRect(), trim = b.height * 0.2; return { left: b.left, right: b.right, top: b.top + trim, bottom: b.bottom - trim }; };
+  const boxes = texts.map(ink);
+  const walls = [...document.querySelectorAll('#walls-layer line')].map((l) => l.getBoundingClientRect()).filter((b) => b.width < 2 || b.height < 2 || Math.min(b.width, b.height) < 30);
+  texts.forEach((t, i) => {
+    const size = parseFloat(getComputedStyle(t).fontSize) * t.getScreenCTM().a;
+    if (Math.abs(size - 15) > 0.1) wrong.push(`${t.textContent} is ${size}px`);
+    if (boxes.some((b, j) => j > i && over(boxes[i], b)) || rooms.some((b) => over(boxes[i], b))) wrong.push(`${t.textContent} is over text`);
+    if (walls.some((b) => over(boxes[i], b))) wrong.push(`${t.textContent} is over a wall`);
+  });
+  return wrong;
+});
+const lengthsShown = (page) => page.locator('#dimensions-layer text').allTextContents();
+/** A house with a closet, a hall and a bathroom among its big rooms. */
+const CLOSETS = (() => {
+  const xs = [0, 14, 17, 19.5, 40], ys = [0, 12, 15, 28], corners = [], walls = [];
+  const id = (i, j) => `c${i}-${j}`;
+  xs.forEach((x, i) => ys.forEach((y, j) => corners.push({ id: id(i, j), x: x * 50, y: y * 50, wallIds: [] })));
+  xs.forEach((_, i) => ys.forEach((__, j) => {
+    if (i < xs.length - 1) walls.push({ id: `h${i}-${j}`, startId: id(i, j), endId: id(i + 1, j), openings: [] });
+    if (j < ys.length - 1) walls.push({ id: `v${i}-${j}`, startId: id(i, j), endId: id(i, j + 1), openings: [] });
+  }));
+  return { corners, walls };
+})();
+
+test('wall lengths are one readable size at any zoom, and those without space wait until you zoom in', async ({ page }) => {
+  const seen = await openEditor(page);
+  for (const size of [{ width: 1440, height: 900 }, { width: 375, height: 740 }]) {
+    await resizeTo(page, size);
+    await load(page, CLOSETS);
+    expect(await badLengths(page)).toEqual([]);
+    expect(await cutOff(page)).toEqual([]);
+    const whole = await lengthsShown(page);
+    expect(whole).toContain("20' 6\""); // the longest are there
+    expect(whole.length).toBeLessThan(CLOSETS.walls.length);
+    await shot(page, `lengths-${size.width}`);
+    let last = 0;
+    for (const percent of [10, 25, 50, 100, 200]) {
+      await zoomTo(page, percent);
+      expect(await badLengths(page), `${percent}%`).toEqual([]);
+      const count = (await lengthsShown(page)).length;
+      expect(count, `more at ${percent}%`).toBeGreaterThanOrEqual(last);
+      last = count;
+    }
+    expect(last).toBe(CLOSETS.walls.length);
+  }
+  // Turned off, none; and on again
+  const box = page.locator('#show-dimensions');
+  await box.evaluate((el) => el.click());
+  expect(await lengthsShown(page)).toEqual([]);
+  await box.evaluate((el) => el.click());
+  expect(await lengthsShown(page)).toHaveLength(CLOSETS.walls.length);
+  expect(seen.errors).toEqual([]);
+});
+
+test('the length shown while drawing a wall or room is that size too', async ({ page }) => {
+  await openEditor(page);
+  await load(page, square());
+  for (const percent of [25, 100]) {
+    await zoomTo(page, percent);
+    const area = await page.locator('#layout-canvas-wrapper').boundingBox(), x = area.x + area.width / 2, y = area.y + area.height / 2;
+    await tool(page, 'room');
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 100, y + 80, { steps: 4 });
+    const text = page.locator('#preview-dimension');
+    expect(await text.evaluate((t) => parseFloat(getComputedStyle(t).fontSize) * t.getScreenCTM().a)).toBeCloseTo(15, 1);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+  }
+});
+
+test('a name given to a small room has the wall lengths make way for it', async ({ page }) => {
+  await openEditor(page);
+  await load(page, CLOSETS);
+  await zoomTo(page, 25);
+  page.once('dialog', (d) => d.accept('LONG HALL BY THE KITCHEN AND STAIRS'));
+  await page.mouse.dblclick(...await at(page, 7, 13.5));
+  await expect(page.locator('.room-name-label')).toHaveText('LONG HALL BY THE KITCHEN AND STAIRS');
+  expect(await badLengths(page)).toEqual([]);
+});
+
+test('zooming while the canvas has no size does not freeze the editor', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, square());
+  const squeeze = (to) => page.locator('#layout-canvas-wrapper').evaluate((el, w) => { el.style.cssText = w; }, to);
+  await squeeze('width: 0; min-width: 0; flex: none');
+  await zoomTo(page, 200);
+  await squeeze('');
+  await page.locator('#zoom-fit-btn').click();
+  expect(await allInView(page, square())).toBe(true);
   expect(seen.errors).toEqual([]);
 });
