@@ -32,7 +32,7 @@ for (const starter of STARTERS) {
         }
       });
       // Nothing upstairs stands where the stairs come up
-      if (n) for (const s of floors[n - 1].furniture.filter((f) => f.typeId === 'stairs')) for (const p of boxes(s)) for (const f of things) for (const q of boxes(f)) assert.ok(p[0] >= q[2] || q[0] >= p[2] || p[1] >= q[3] || q[1] >= p[3], `${f.name} is over the stairs`);
+      if (n) for (const s of floors[n - 1].furniture.filter((f) => f.typeId === 'stairs')) for (const p of boxes(s)) for (const f of things.filter((t) => t.direction !== 'down')) for (const q of boxes(f)) assert.ok(p[0] >= q[2] || q[0] >= p[2] || p[1] >= q[3] || q[1] >= p[3], `${f.name} is over the stairs`);
     });
     const area = floors.reduce((sum, f) => sum + f.in3D.rooms.reduce((s, r) => s + r.points.reduce((a, p, i) => { const q = r.points[(i + 1) % r.points.length]; return a + (p.x * q.y - q.x * p.y) / 2; }, 0), 0), 0);
     assert.ok(Math.abs(Math.abs(area) - starterFacts(starter).areaFt) < 1, 'the size it says is the size it is');

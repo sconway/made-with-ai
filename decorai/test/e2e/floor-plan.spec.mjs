@@ -4643,8 +4643,8 @@ test('a blocked door is picked out, and the marks stay out of exports', async ({
   await openEditor(page);
   await load(page, HOUSE);
   await checkBtn(page).click();
-  await expect(problems(page)).toHaveCount(2);
-  expect(await problemTitles(page)).toEqual(['A door in Living room is blocked', 'The door between Bedroom and Living room is blocked']);
+  await expect(problems(page)).toHaveCount(3);
+  expect(await problemTitles(page)).toEqual(['A door in Living room is blocked', 'The door between Bedroom and Living room is blocked', 'The stairs up have no top on 2nd floor']);
   await problems(page).first().click();
   await expect(page.locator('.door-element.selected')).toHaveCount(1);
   await page.waitForTimeout(300);
@@ -4666,7 +4666,7 @@ for (const [width, height] of [[375, 740], [320, 568], [844, 390]]) test(`the pl
   expect(button.x).toBeGreaterThanOrEqual(floors.x + floors.width);
   expect(button.x + button.width).toBeLessThanOrEqual(width);
   await checkBtn(page).tap();
-  await expect(problems(page)).toHaveCount(2);
+  await expect(problems(page)).toHaveCount(3);
   await problems(page).nth(1).tap();
   await page.waitForTimeout(300);
   await shot(page, `check-phone-${width}`);
@@ -7069,4 +7069,36 @@ test('stairs drawn over the flight from the floor below go down it, and elsewher
   await tool(page, 'stairs');
   await drag(page, 30, 17, 36, 20);
   expect((await flights('1st floor')).at(-1).direction).toBe('up');
+});
+
+test('the plan check follows stairs from floor to floor, until they meet', async ({ page }) => {
+  await openEditor(page);
+  // Clear of the doors and of the bed upstairs, and with no top yet
+  await load(page, { ...HOUSE, furniture: HOUSE.furniture.map((f) => (f.typeId === 'stairs' ? { ...f, x: 900, y: 750 } : f)).filter((f) => ['stairs', 'queen-bed'].includes(f.typeId)) });
+  await checkBtn(page).click();
+  await expect(problems(page)).toHaveCount(1);
+  expect(await problemTitles(page)).toEqual(['The stairs up have no top on 2nd floor']);
+  await expect(page.locator('.plan-check-floor')).toHaveText('1st floor');
+  await problems(page).click();
+  await expect(page.locator('.furniture-element.selected text')).toHaveText('UP');
+  await page.waitForTimeout(300);
+  await shot(page, 'check-stairs');
+
+  await page.getByRole('button', { name: 'Close the plan check' }).click();
+  await goTo(page, '2nd floor');
+  await tool(page, 'stairs');
+  await drag(page, 18, 15, 24, 18); // as it says to
+  await checkBtn(page).click();
+  await expect(page.locator('.plan-check-said')).toHaveText('No problems found.');
+  // Moved off, and turned round
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+ArrowRight');
+  await expect(problems(page)).toHaveCount(1);
+  expect(await problemTitles(page)).toEqual(['The stairs down don’t line up with 1st floor']);
+  await expect(problems(page)).toContainText("about 4'");
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+ArrowLeft');
+  await expect(page.locator('.plan-check-said')).toHaveText('No problems found.');
+  await page.locator('#prop-rotation').fill('0');
+  await page.locator('#prop-rotation').press('Enter');
+  await expect(problems(page)).toHaveCount(1);
+  expect(await problemTitles(page)).toEqual(['The stairs down point the wrong way']);
 });

@@ -439,6 +439,12 @@ export function stairsShape(w, h, perFoot, { direction, rotation = 0 } = {}) {
     };
 }
 
+/** Which way the arrow on stairs points: before they're turned, right if they're wide, and up the plan if they're tall. */
+export function stairsWay({ width, height, rotation = 0 }) {
+    const turn = (rotation - (width >= height ? 0 : 90)) * Math.PI / 180;
+    return { x: Math.cos(turn), y: Math.sin(turn) };
+}
+
 const sharedArea = (p, q) => Math.max(0, Math.min(p.right, q.right) - Math.max(p.left, q.left)) * Math.max(0, Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top));
 const areaOfBox = (b) => (b.right - b.left) * (b.bottom - b.top);
 
@@ -458,10 +464,8 @@ export function stairsOver(drawn, below, here) {
     if (!flight) return null;
     const { f, at } = flight, shared = sharedArea(at, box), back = ((f.rotation || 0) + 180) % 360;
     if (shared / (areaOfBox(at) + areaOfBox(box) - shared) >= 0.5) return { direction: 'down', x: f.x, y: f.y, width: f.width, height: f.height, rotation: back };
-    // Which way the arrow points before it's turned: right if they're wide, and up the plan if they're tall
-    const way = ({ width, height }, turn) => { const a = (turn - (width >= height ? 0 : 90)) * Math.PI / 180; return [Math.cos(a), Math.sin(a)]; };
-    const [a, b] = way(drawn, 0), [c, d] = way(f, back);
-    return { direction: 'down', rotation: a * c + b * d < -0.01 ? 180 : 0 };
+    const a = stairsWay({ ...drawn, rotation: 0 }), b = stairsWay(f);
+    return { direction: 'down', rotation: a.x * b.x + a.y * b.y > 0.01 ? 180 : 0 };
 }
 
 const SPOTS = 24; // places to try each way across a room

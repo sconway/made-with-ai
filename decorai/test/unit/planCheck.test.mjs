@@ -111,3 +111,31 @@ test('a room reached by stairs has a way in, whether they go up or down', () => 
   const said = (stairs) => checkPlan(readPlan({ ...closed, furniture: stairs ? [{ id: 's', typeId: 'stairs', name: 'Stairs', x: 1000, y: 200, width: 300, height: 150, rotation: 0, ...stairs }] : [] })).filter((i) => /no door/.test(i.title)).length;
   assert.deepEqual([said(null), said({ direction: 'up' }), said({ direction: 'down' })], [1, 0, 0]);
 });
+
+test('stairs are checked against the floor above and the floor below', () => {
+  const size = { w: 40, h: 30 }, up = (x, y, turn = 0) => ['stairs', x, y, 9, 3, turn];
+  const build = (furniture, downs = []) => { const p = plan({ ...size, furniture }); p.furniture.forEach((f, i) => { if (f.typeId === 'stairs') f.direction = downs.includes(i) ? 'down' : 'up'; }); return p; };
+  const said = (first, second) => checkPlan(readPlan({ ...first, floors: [{ id: 'a', name: '1st floor' }, { id: 'b', name: '2nd floor', plan: second }] })).map((i) => [i.floorId, i.title, i.pieceId]);
+  const top = (x, y, turn = 180) => build([up(x, y, turn)], [0]);
+  // A flight and its top, and one with a bit of the bottom left out of the drawing
+  assert.deepEqual(said(build([up(20, 15)]), top(20, 15)), []);
+  assert.deepEqual(said(build([up(20, 15)]), build([['stairs', 21.5, 15, 6, 3, 180]], [0])), []);
+  // One floor only, and stairs on past the highest floor or down from the lowest, may just not be drawn yet
+  assert.deepEqual(check({ ...size, furniture: [up(20, 15)] }), []);
+  assert.deepEqual(said(build([]), build([up(20, 15)])), []);
+  assert.deepEqual(said(build([up(20, 15)], [0]), build([])), []);
+
+  assert.deepEqual(said(build([up(20, 15)]), build([])), [['a', 'The stairs up have no top on 2nd floor', 'f0']]);
+  assert.deepEqual(said(build([]), top(20, 15)), [['b', 'The stairs down have nothing below them on 1st floor', 'f0']]);
+  assert.deepEqual(said(build([up(20, 15)]), top(24, 15)), [['b', 'The stairs down don’t line up with 1st floor', 'f0']]);
+  assert.deepEqual(said(build([up(20, 15)]), top(20, 15, 0)), [['b', 'The stairs down point the wrong way', 'f0']]);
+  // Two flights each have their own top, and the third has none
+  assert.deepEqual(said(build([up(12, 8), up(12, 20), up(30, 14, 90)]), build([up(12, 20, 180), up(12, 8, 180)], [0, 1])), [['a', 'The stairs up have no top on 2nd floor', 'f2']]);
+  // Going on up from the same place is how stairs are stacked
+  assert.deepEqual(said(build([up(20, 15)]), build([up(20, 15, 180), up(20, 15)], [0])), []);
+
+  // Over the opening: said once, whether the top is drawn there or not. A rug can go either way
+  assert.deepEqual(said(build([up(20, 15)]), build([['desk', 20, 15.5, 5, 2.5]])), [['a', 'The stairs up have no top on 2nd floor', 'f0'], ['b', 'Desk is over the stairs', 'f0']]);
+  assert.deepEqual(said(build([up(20, 15)]), build([['desk', 20, 15.5, 5, 2.5], up(20, 15, 180)], [1])).map(([, title]) => title), ['Desk overlaps the stairs']);
+  assert.deepEqual(said(build([up(20, 15)]), build([['area-rug', 20, 18, 8, 5], up(20, 15, 180), ['desk', 20, 19, 5, 2.5]], [1])), []);
+});

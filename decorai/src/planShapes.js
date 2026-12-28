@@ -1,6 +1,6 @@
 // The shapes of what's on a floor, in feet, and what gets in the way of what: for the
 // plan check (planCheck.js) and for finding a piece a place (placeFurniture.js).
-import { doorKind, furnitureFootprint, isOutOfTheWay, isRug, pointInPolygon, signedArea } from './planGeometry.js';
+import { doorKind, furnitureFootprint, isDownStairs, isOutOfTheWay, isRug, pointInPolygon, signedArea, stairsWay } from './planGeometry.js';
 
 export const FOOT = 50; // a saved plan's units to a foot
 /** How far into a wall a piece can be drawn before it's worth saying. */
@@ -63,7 +63,7 @@ function fromBox(x, y, box) {
 export const piecesOf = (floor, labelOf = (id) => id.replace(/-/g, ' ')) => floor.furniture.filter((f) => !isOutOfTheWay(f.typeId) && !isRug(f.typeId)).map((f) => {
     const x = (f.x + f.width / 2) / FOOT, y = (f.y + f.height / 2) / FOOT, turn = (f.rotation || 0) * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
     return {
-        id: f.id, typeId: f.typeId, name: f.name || (f.typeId === 'stairs' ? 'Stairs' : labelOf(f.typeId)), x, y, light: LIGHT.has(f.typeId),
+        id: f.id, typeId: f.typeId, name: f.name || (f.typeId === 'stairs' ? 'Stairs' : labelOf(f.typeId)), x, y, light: LIGHT.has(f.typeId), ...(f.typeId === 'stairs' && { way: stairsWay(f), down: isDownStairs(f) }),
         boxes: furnitureFootprint(f.typeId, f.width / FOOT, f.height / FOOT).map((r) => ({ x: x + r.x * cos - r.y * sin, y: y + r.x * sin + r.y * cos, cos, sin, w: r.width / 2, h: r.height / 2 })),
     };
 });
@@ -104,6 +104,7 @@ export function overlaps(pieces) {
     standing.forEach((a, i) => {
         for (const b of standing.slice(i + 1)) {
             if (together(a.typeId, b.typeId)) continue;
+            if (a.way && b.way && a.down !== b.down) continue; // one flight carrying on up over another
             let worst = null;
             for (const p of a.boxes) for (const q of b.boxes) { const d = depth(p, q); if (d > INTO_EACH_OTHER && (!worst || d > worst.d)) worst = { d, at: middleOf(common(cornersOf(p), cornersOf(q))) }; }
             if (worst) found.push({ pair: [a, b], ...worst });
@@ -118,6 +119,39 @@ export function overlaps(pieces) {
         for (const f of own) found.splice(found.indexOf(f), 1);
     }
     return out;
+}
+
+// ── Stairs ──────────────────────────────────────────────────────────────────
+/** Stairs on both floors are the same flight if this much of the smaller lies over the other. */
+const SAME_FLIGHT = 0.8;
+
+/**
+ * How the stairs on one floor meet those on the next, from the pieces on each.
+ * @returns {{ noTop: Array, noBottom: Array, apart: Array<{ up, down, by: number }>, sameWay: Array, over: Array<{ piece, at }> }}
+ *   flights up with nothing at the top, and down with nothing below; pairs that aren't over each other, and how far
+ *   apart their middles are; stairs down with their arrow the same way as the ones below; and what stands over the opening
+ */
+export function flightsBetween(lower, upper) {
+    const ups = lower.filter((p) => p.way && !p.down), downs = upper.filter((p) => p.down), size = ({ boxes: [b] }) => b.w * b.h * 4;
+    const far = (a, b) => Math.hypot(a.x - b.x, a.y - b.y), covered = (a, b) => areaOf(common(cornersOf(a.boxes[0]), cornersOf(b.boxes[0]))) / Math.min(size(a), size(b));
+    const left = { ups: new Set(ups), downs: new Set(downs) }, sameWay = [], apart = [];
+    /** The nearest first, so that two flights beside each other each get their own. */
+    const pairUp = (fits, found) => {
+        for (const { up, down } of ups.flatMap((up) => downs.map((down) => ({ up, down, d: far(up, down) }))).sort((a, b) => a.d - b.d)) {
+            if (!left.ups.has(up) || !left.downs.has(down) || !fits(up, down)) continue;
+            left.ups.delete(up);
+            left.downs.delete(down);
+            found(up, down);
+        }
+    };
+    pairUp((up, down) => covered(up, down) >= SAME_FLIGHT, (up, down) => { if (up.way.x * down.way.x + up.way.y * down.way.y > 0.7) sameWay.push(down); });
+    pairUp(() => true, (up, down) => apart.push({ up, down, by: far(up, down) }));
+    const over = upper.filter((p) => !p.way && !ON_WALL.has(p.typeId)).flatMap((piece) => {
+        const inAny = (flights) => flights.flatMap((f) => piece.boxes.filter((b) => depth(b, f.boxes[0]) > INTO_EACH_OTHER).map((b) => middleOf(common(cornersOf(b), cornersOf(f.boxes[0])))));
+        const [at] = inAny(ups);
+        return at && !inAny(downs).length ? [{ piece, at }] : []; // in the stairs on its own floor, it's found there
+    });
+    return { noTop: [...left.ups], noBottom: [...left.downs], apart, sameWay, over };
 }
 
 // ── Doors ───────────────────────────────────────────────────────────────────

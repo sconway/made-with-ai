@@ -132,6 +132,7 @@ export const STARTERS = [
                 ['twin-bed', 27.9, 3.5, 0], ['nightstand', 25, 1.3, 0], ['desk', 21.4, 4.5, 270, 4, 2], ['office-chair', 23.4, 4.5, 270, 1.6, 1.6], ['bookshelf', 26.5, 13.3, 180],
                 ['full-bed', 26.5, 17.5, 0], ['nightstand', 23, 15.3, 0], ['dresser', 28.8, 23.5, 90, 4],
                 ['queen-bed', 6, 22.5, 180], ['nightstand', 2.4, 24.7, 180], ['nightstand', 9.6, 24.7, 180], ['dresser', 4.5, 13.3, 0],
+                ['stairs', 18.2, 18.5, 90, 9, 3, 'down'],
             ],
         }],
     },
@@ -185,11 +186,11 @@ function buildFloor({ rooms, openings, furniture }, library, tag) {
     });
     const floor = {
         corners: [...corners.values()], walls: built, freeformOpenings: [], labels: [], referenceImages: [],
-        furniture: furniture.map(([typeId, x, y, rotation, w, h], i) => {
+        furniture: furniture.map(([typeId, x, y, rotation, w, h, direction = 'up'], i) => {
             const kind = library.find((f) => f.id === typeId) || { name: 'Stairs' }, width = w || kind.width, height = h || kind.height;
             return {
                 id: `${tag}-furniture-${i + 1}`, typeId, name: kind.name, x: units(x - width / 2), y: units(y - height / 2), width: width * FOOT, height: height * FOOT, rotation,
-                ...(typeId === 'stairs' ? { direction: 'up' } : { color: kind.color }),
+                ...(typeId === 'stairs' ? { direction } : { color: kind.color }),
             };
         }),
     };
