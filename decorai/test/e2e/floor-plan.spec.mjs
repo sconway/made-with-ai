@@ -7165,3 +7165,15 @@ test('a furniture search looks in every room, and picking a room ends it', async
   await btn('living').click(); // and with no search they add up, as ever
   await expect.poll(async () => (await types()).filter((t) => ['sofa', 'dining-table'].includes(t)).length).toBe(2);
 });
+
+test('furniture is found by its other names', async ({ page }) => {
+  await openEditor(page);
+  const types = () => page.locator('.furniture-item').evaluateAll((els) => els.map((e) => e.dataset.furnitureType));
+  await page.locator('#furniture-search').fill('couch');
+  await expect.poll(types).toEqual(['sofa', 'loveseat', 'sectional', 'set-seating', 'set-tv']);
+  await shot(page, 'search-couch');
+  await page.locator('.furniture-item[data-furniture-type="sofa"]').click();
+  expect((await state(page)).furniture.map((f) => f.name)).toEqual(['Sofa']); // by its own name on the plan
+  await page.locator('#furniture-search').fill('Fridge');
+  await expect.poll(types).toEqual(['fridge', 'set-kitchen']);
+});

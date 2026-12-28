@@ -1,7 +1,7 @@
 import feather from 'feather-icons';
 import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
-import { filterLibraryItems } from './library.js';
+import { searchFurniture } from './furnitureSearch.js';
 import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
     boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
@@ -13,7 +13,7 @@ import { planDrafts } from './drafts.js';
 import { loadRenders, moveRenders, planKeyOf, removeRenders, renderKeyOf, rendersFor } from './room3d/renders.js';
 import { mirroredPiece, turnPlan } from './planTurn.js';
 import { boxOf, gapsFor, lineUp, linesFor } from './lineUp.js';
-import { FURNITURE_SETS, layOut, setPicture, setWords } from './furnitureSets.js';
+import { FURNITURE_SETS, layOut, setPicture } from './furnitureSets.js';
 import { findPlace } from './placeFurniture.js';
 import { ROOM_KINDS, furnishRoom, guessKind, kindsOf } from './furnishRoom.js';
 import { finishesFor, styleOf } from './homeStyles.js';
@@ -6148,11 +6148,9 @@ const FloorPlanEditor = (() => {
         const searching = !!searchTerm.trim(), showAll = searching || !categories?.length;
         document.querySelector('.furniture-categories').classList.toggle('is-searching', searching);
         
-        // Every word, any order, accents ignored: "lamp floor" finds "Floor Lamp".
-        const matching = filterLibraryItems(furnitureLibrary, searchTerm, (item) => `${item.name} ${item.category}`);
-        const matchingSets = filterLibraryItems(FURNITURE_SETS, searchTerm, (set) => setWords(set, furnitureLibrary));
+        const found = searchFurniture(searchTerm, furnitureLibrary, FURNITURE_SETS);
         const shown = (item) => showAll || categories.includes(item.category);
-        const pieces = matching.filter(shown), sets = matchingSets.filter(shown);
+        const pieces = found.pieces.filter(shown), sets = found.sets.filter(shown);
         // Looking for a chair, a chair comes before the sets with chairs in them
         const filteredItems = searching ? [...pieces, ...sets] : [...sets, ...pieces];
 

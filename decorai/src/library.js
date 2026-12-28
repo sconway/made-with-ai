@@ -23,7 +23,7 @@ export function shouldShowSearch(count) {
 }
 
 /** Lower-case, accents off, so "Cafe" finds "Café". */
-function fold(text) {
+export function fold(text) {
     return String(text || '')
         .normalize('NFD')
         .replace(/[̀-ͯ]/g, '')
