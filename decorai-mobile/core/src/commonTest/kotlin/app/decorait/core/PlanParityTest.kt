@@ -77,12 +77,7 @@ class PlanParityTest {
         val about = plan.furniture.joinToString { it.name }
         assertEquals(row.getValue("advice").jsonArray.map { it.strings() }, got.advice.map { listOf(it.name, it.principle, it.text, it.priority) }, about)
         assertEquals(row.int("score") to row.str("summary"), got.score to got.summary, about)
-        for (m in row.getValue("moved").jsonArray.map { it.jsonObject }) {
-            val want = (m.getValue("out") as? JsonArray)?.map { it.jsonArray }?.sortedBy { it[0].jsonPrimitive.content }
-            val places = rules.rearranged(m.int("n"))?.sortedBy { it.id }
-            assertEquals(want?.map { it[0].jsonPrimitive.content }, places?.map { it.id }, about)
-            want?.zip(places!!) { w, p -> listOf(p.x, p.y, p.rotation).forEachIndexed { i, v -> assertEquals(w[i + 1].jsonPrimitive.double, v, 1e-6, "$about: ${p.id}") } }
-        }
+        sameBetter(row.getValue("better"), rules.better(), about)
     }
 
     @Test fun numbersAreRoundedAlike() = rows("planFixed").forEach { row ->
@@ -164,5 +159,15 @@ class PlanParityTest {
         assertEquals(want.map { it.str("name") }.sortedBy { it }, floor.rooms.map { it.name }.sorted())
         val views = floor.rooms.flatMap { r -> RoomViews.views(floor, r).map { v -> "${RoomViews.brief(floor, r, v)} ${v.label} ${listOf(v.at.x, v.at.y, v.look.x, v.look.y, v.fov).map { Measure.fixed(it, 4) }}" } }
         assertEquals(want.flatMap { r -> r.getValue("views").jsonArray.map { it.jsonObject }.map { v -> "${v.str("brief")} ${v.str("label")} ${listOf("x", "y", "lx", "ly", "fov").map { Measure.fixed(v.num(it), 4) }}" } }.sorted(), views.sorted())
+    }
+}
+
+/** The same furniture in the same places with the same score, or neither has a better way. */
+internal fun sameBetter(want: JsonElement, got: BetterPlan?, about: String) {
+    if (want is JsonNull) return assertNull(got, about)
+    assertEquals(want.jsonObject.getValue("score").jsonPrimitive.int, got?.score, about)
+    want.jsonObject.getValue("places").jsonArray.map { it.jsonArray }.zip(got!!.places) { w, p ->
+        assertEquals(w[0].jsonPrimitive.content, p.id, about)
+        listOf(p.x, p.y, p.rotation).forEachIndexed { i, v -> assertEquals(w[i + 1].jsonPrimitive.double, v, 1e-5, "$about: ${p.id}") }
     }
 }

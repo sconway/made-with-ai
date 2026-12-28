@@ -517,7 +517,7 @@ if (!editorBody) throw new Error('Could not read the editor out of floorPlanEdit
 let snapPixels;
 const drawingPage = () => ({ width: 0, height: 0, getContext: () => ({ fillRect() {}, drawImage() {}, getImageData: () => ({ data: snapPixels }) }) });
 const fakeDocument = new Proxy({}, { get: (_, k) => (k === 'createElement' ? (tag) => (tag === 'canvas' ? Object.assign(() => ({}), drawingPage()) : nowhere) : nowhere) });
-const geometry = await web('planGeometry.js');
+const geometry = { ...await web('planGeometry.js'), ...await web('arrangeRoom.js') };
 /** Runs code among the editor's own variables. */
 const editor = new Function('geometry', 'feather', 'showToast', 'furnitureEmpty', 'emptyStateElement', 'filterLibraryItems', 'document', 'window', 'localStorage', 'Image', 'requestAnimationFrame', 'console', `const { ${Object.keys(geometry).join(', ')} } = geometry;
   const FURNITURE_BASE = '/';
@@ -621,11 +621,12 @@ const looselyFurnished = [
   box(700, 600, undefined, { free, furniture: [piece('sofa', 250, 60), piece('desk', 40, 240, 90), piece('floor-plant', 330, 480)] }),
 ]);
 const planFixed = [2.05, 1.005, 0.125, 0.375, 2.5, 1.45, 8.345, 1.15, 0.45, 0.05, 12.35, 0.9999, 99.95, 20.5, -2.05, 0, ...Array.from({ length: 60 }, (_, i) => ((i * 7919) % 20000) / 200)].map((v) => ({ v, out: [0, 1, 2, 3].map((n) => v.toFixed(n)) }));
+const betterLayout = () => { const b = editor('suggestLayout()'); return b && { score: b.score, places: b.items.map((i) => [i.id, i.x, i.y, i.rotation]) }; };
 const planFeng = [...furnished, ...looselyFurnished].map((state) => {
   openPlan(state);
   const { overallScore, summary, suggestions } = editor('analyzeFengShui()');
   return { state, score: overallScore, summary, advice: suggestions.map((a) => [a.furnitureName, a.principle, a.description, a.priority]),
-    moved: [0, 3, 11].map((n) => ({ n, out: editor('generateAlternativeLayout(arg)', n)?.map((i) => [i.id, i.x, i.y, i.rotation]) ?? null })) };
+    better: betterLayout() };
 });
 const planSizes = [0, 0.5, -0.5, 12, 12.5, 12.99, 7.04, 11.9999, 3.456, 313.4].map((v) => ({ v, ...Object.fromEntries(['ft', 'm'].map((u) => [u, editor('{ unit = arg.u; const r = [formatDimension(arg.v), formatArea(Math.abs(arg.v), unit)]; unit = "ft"; r; }', { u, v })])) }));
 // A drawing to trace: two rooms in double lines, one dashed, and specks.
@@ -779,23 +780,23 @@ const pieceRows = (() => {
     });
     const state = { ...base, furniture };
     openPlan(state);
-    const report = editor('analyzeFengShui()'), moved = [0, 5].map((n) => {
+    const report = editor('analyzeFengShui()'), better = (() => {
       // What fits mustn't hang on how numbers round, so it's the same wherever the plan is.
-      const by = (dx, dy) => {
+      const [out, ...others] = [[0, 0], [37.3, -12.9], [-250.1, 411.7], [1003.7, 77.7]].map(([dx, dy]) => {
         openPlan({ ...state, corners: state.corners.map((c) => ({ ...c, x: c.x + dx, y: c.y + dy })), furniture: furniture.map((f) => ({ ...f, x: f.x + dx, y: f.y + dy })) });
-        return editor('generateAlternativeLayout(arg)', n).map((i) => [i.id, i.x - dx, i.y - dy, i.rotation]);
-      };
-      const [out, ...others] = [[0, 0], [37.3, -12.9], [-250.1, 411.7], [1003.7, 77.7]].map(([dx, dy]) => by(dx, dy));
-      if (!others.every((o) => o.every((f, i) => f.every((v, k) => (k ? Math.abs(v - out[i][k]) < 1e-6 : v === out[i][k]))))) throw new Error('A layout feng shui suggests changes with where the plan is');
+        const b = betterLayout();
+        return b && { score: b.score, places: b.places.map(([id, x, y, turned]) => [id, x - dx, y - dy, turned]) };
+      });
+      if (!others.every((o) => o?.score === out?.score && (!o || o.places.every((f, i) => f.every((v, k) => (k ? Math.abs(v - out.places[i][k]) < 1e-6 : v === out.places[i][k])))))) throw new Error('The layout feng shui suggests changes with where the plan is');
       return out;
-    });
+    })();
     // Seen without what stands in something else: which of two tops at one height shows is anyone's guess.
     const over = (f) => (geometry.isOutOfTheWay(f.typeId) ? f.typeId : 'floor'), shown = [];
     for (const f of furniture) if (!shown.some((g) => over(f) === over(g) && editor('rectsOverlap(...arg)', [f, g].map((p) => ({ ...p, width: p.width * 1.25, height: p.height * 1.25, x: p.x - p.width / 8, y: p.y - p.height / 8 }))))) shown.push(f);
     openPlan({ ...base, furniture: shown });
     const built = editor('buildRenderPlan(arg)', (p, r) => room3d.inferRoomName(p, r) || '');
     return {
-      state, shown: shown.map((f) => f.id), moved, score: report.overallScore, advice: report.suggestions.map((a) => [a.furnitureName, a.principle, a.description, a.priority]),
+      state, shown: shown.map((f) => f.id), better, score: report.overallScore, advice: report.suggestions.map((a) => [a.furnitureName, a.principle, a.description, a.priority]),
       views: built.rooms.flatMap((r) => room3d.viewpointsFor(built, r).map((v) => `${v.label}: ${room3d.roomBrief(built, r, v)}`)),
     };
   });

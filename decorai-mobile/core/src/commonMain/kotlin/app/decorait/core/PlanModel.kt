@@ -610,10 +610,9 @@ class PlanModel internal constructor(
                 val copy = copy(state)
                 val rules = PlanFengShui(copy, wall)
                 val report = rules.report()
-                val best = if (report.score >= GOOD) null else (0 until PlanFengShui.ATTEMPTS).mapNotNull { rules.rearranged(it) }
-                    .map { it to PlanFengShui(copy, wall, PlanFengShui.with(copy.furniture, it)).report().score }.maxByOrNull { it.second }?.takeIf { it.second >= GOOD }
+                val best = rules.better()
                 fun drawn(items: List<Item>) = copy.bounds().let { PlanDrawing(PlanDrawer(copy, wall, unit).plan(items), it.x, it.y, it.width, it.height) }
-                PlanFeng(report.score, report.summary, report.advice.map { it.tip() }, drawn(copy.furniture), best?.let { drawn(PlanFengShui.with(copy.furniture, it.first)) }, best?.second) to best?.first
+                PlanFeng(report.score, report.summary, report.advice.map { it.tip() }, drawn(copy.furniture), best?.let { drawn(PlanFengShui.with(copy.furniture, it.places)) }, best?.score) to best?.places
             }
             better = best
             _state.update { it.copy(feng = found) }
@@ -771,7 +770,6 @@ class PlanModel internal constructor(
         val FORMATS = setOf(FORMAT, "decorai-layout")
         const val PREVIEW = 120
         const val TRACED = 2000
-        const val GOOD = 8
         const val SETTLE = 600L
         /** 4000 × 4000, about 64 MB while it's drawn. */
         const val MOST_PIXELS = 16_000_000.0

@@ -2396,6 +2396,33 @@ test('feng shui suggests the same layout wherever the plan is on the canvas', as
   for (const [dx, dy] of [[37.3, 12.9], [250.1, 411.7]]) expect(await suggested(dx, dy)).toBe(here);
 });
 
+test('feng shui offers a clearly better layout even when it isn’t a perfect one, and moves what belongs together', async ({ page }) => {
+  await openEditor(page);
+  const at = (typeId, x, y, w, h, rotation = 0) => ({ id: typeId, typeId, name: typeId, x, y, width: w * 50, height: h * 50, rotation });
+  await load(page, {
+    corners: [[0, 0], [700, 0], [700, 600], [0, 600]].map(([x, y], i) => ({ id: `c${i}`, x, y })),
+    walls: [[{ id: 'd', type: 'door', position: 0.2, width: 150 }], [{ id: 'w', type: 'window', position: 0.5, width: 200 }], [], []].map((openings, i) => ({ id: `r${i}`, startId: `c${i}`, endId: `c${(i + 1) % 4}`, openings })),
+    labels: [], furniture: [at('queen-bed', 200, 140, 5, 6.5), at('nightstand', 500, 450, 2, 2), at('dresser', 300, 480, 5, 2), at('desk', 30, 300, 5, 2.5), at('office-chair', 80, 420, 2, 2), at('area-rug', 250, 250, 8, 5)],
+  });
+  const before = (await state(page)).furniture;
+  await page.locator('#feng-shui-btn').click();
+  const scores = (await page.locator('.fs-layout-score').allInnerTexts()).map((t) => parseInt(t, 10));
+  expect(scores).toHaveLength(2);
+  expect(scores[1]).toBeGreaterThanOrEqual(scores[0] + 2);
+  expect(scores[1]).toBeLessThan(8);
+  await page.locator('.fs-apply-btn').click();
+  const now = Object.fromEntries((await state(page)).furniture.map((f) => [f.id, f])), middle = (f) => [f.x + f.width / 2, f.y + f.height / 2];
+  // The bed's head is to a wall with the nightstand by it, and the chair is at the desk
+  const bed = now['queen-bed'], turn = (bed.rotation * Math.PI) / 180, [x, y] = middle(bed), head = [x + Math.sin(turn) * bed.height / 2, y - Math.cos(turn) * bed.height / 2];
+  expect(Math.min(head[0], head[1], 700 - head[0], 600 - head[1])).toBeLessThan(40);
+  const apart = (a, b) => Math.hypot(middle(a)[0] - middle(b)[0], middle(a)[1] - middle(b)[1]);
+  expect(apart(now.nightstand, bed)).toBeLessThan(260);
+  expect(apart(now['office-chair'], now.desk)).toBeLessThan(130);
+  expect(now['area-rug']).toEqual(before.find((f) => f.id === 'area-rug'));
+  await undo(page);
+  expect((await state(page)).furniture).toEqual(before);
+});
+
 const lengthInput = (page) => page.locator('#wall-length-input');
 /** Each wall's length in feet, in the order drawn. */
 const wallLengths = async (page) => {

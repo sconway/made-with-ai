@@ -10,13 +10,14 @@ import kotlin.math.sign
 import kotlin.math.sin
 
 internal class PlanAdvice(val item: String, val name: String, val principle: String, val text: String, val priority: String)
-internal class PlanReport(val score: Int, val summary: String, val advice: List<PlanAdvice>)
+internal class PlanReport(val score: Int, val summary: String, val advice: List<PlanAdvice>, /** How much is wrong. */ val weight: Double = 0.0)
+/** The furniture stood better. */
+internal class BetterPlan(val places: List<Placed>, val score: Int)
 internal class Placed(val id: String, val x: Double, val y: Double, val rotation: Double)
 
 /**
  * Feng shui on a plan: the web editor's rules (analyzeFengShui and
- * generateAlternativeLayout in src/floorPlanEditor.js), worked out on the
- * phone. [furniture] is what to judge, where it is or where it might go.
+ * suggestLayout in src/floorPlanEditor.js), worked out on the phone. [furniture] is what to judge, where it is or where it might go.
  */
 internal class PlanFengShui(private val plan: Plan, private val usualWall: Double, furniture: List<Item> = plan.furniture) {
     /** Not large rugs or ceiling lights, which block nothing. */
@@ -61,7 +62,8 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         val bottom = b.bottom - p.y
         val left = p.x - b.x
         val right = b.right - p.x
-        return when (minOf(top, bottom, left, right)) { top -> "top"; bottom -> "bottom"; left -> "left"; else -> "right" }
+        val least = minOf(top, bottom, left, right) + EVEN
+        return if (top <= least) "top" else if (bottom <= least) "bottom" else if (left <= least) "left" else "right"
     }
     private fun opposite(side: String) = when (side) { "top" -> "bottom"; "left" -> "right"; "right" -> "left"; else -> "top" }
     private fun Item.around(by: Double = 1.0) = Box.around(cornersAround(by))!!
@@ -166,26 +168,26 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         for (i in items.indices) for (j in i + 1 until items.size) {
             val a = items[i]
             val b = items[j]
-            if (gaps.getValue(a) < SCALE && gaps.getValue(b) < SCALE || parts.getValue(a).none { p -> parts.getValue(b).any { overlap(p, it) } }) continue
+            if (gaps.getValue(a) < SCALE && gaps.getValue(b) < SCALE || tucksUnder(a.typeId, b.typeId) || parts.getValue(a).none { p -> parts.getValue(b).any { overlap(p, it) } }) continue
             val (small, large) = if (size(a) <= size(b)) a to b else b to a
             add(small, 3.0, "Overlapping furniture", "${small.name} overlaps with ${large.name}. Overlapping items block energy flow.", "high")
         }
         for (f in items) if (inWall(f, false)) add(f, 3.0, "Wall obstruction", "${f.name} is clipping through a wall. Move it fully inside the room.", "high")
-        for (f in items) f.around().let { if (it.x < room.x || it.right > room.right || it.y < room.y || it.bottom > room.bottom) add(f, 3.0, "Outside room", "${f.name} is outside the room boundaries.", "high") }
+        for (f in items) f.around().let { if (it.x < room.x - EVEN || it.right > room.right + EVEN || it.y < room.y - EVEN || it.bottom > room.bottom + EVEN) add(f, 3.0, "Outside room", "${f.name} is outside the room boundaries.", "high") }
         for (f in items) {
             val c = f.cornersAround()
-            val near = doors.map { d -> c.indices.minOf { toLine(Pt(d.x, d.y), c[it], c[(it + 1) % 4]) } }.find { it / SCALE < 3 } ?: continue
+            val near = doors.map { d -> c.indices.minOf { toLine(Pt(d.x, d.y), c[it], c[(it + 1) % 4]) } }.find { it < 3 * SCALE - EVEN } ?: continue
             add(f, 2.5, "Door clearance", "${f.name} is ${feet(near)} ft from a door (clearance). Keep at least 3 ft clear for chi to enter.", "high")
         }
-        for (f in items) if (f.typeId in ANCHORED && gaps.getValue(f) > 1.5 * SCALE)
+        for (f in items) if (f.typeId in ANCHORED && gaps.getValue(f) > 1.5 * SCALE + EVEN)
             add(f, 2.0, "Wall anchoring", "${f.name} is floating ${feet(gaps.getValue(f))} ft from the nearest wall. Large furniture should be placed against a wall for grounding and stability.", "medium")
         for (f in items) {
             if (f.typeId !in BEDS) continue
-            val near = min(room.width, room.height) * 0.2
+            val near = min(room.width, room.height) * 0.2 - EVEN
             if (doors.any { d -> if (abs(cos(d.angle)) > 0.7) abs(f.middle.x - d.x) < near else abs(f.middle.y - d.y) < near })
                 add(f, 2.5, "Coffin position", "${f.name} is directly in line with a door — the \"coffin position\" in feng shui. Move to a side wall where you can see the door diagonally.", "high")
         }
-        for (f in items) if (f.typeId in BEDS && windows.any { distance(headboard(f), it) < 2 * SCALE })
+        for (f in items) if (f.typeId in BEDS && windows.any { distance(headboard(f), it) < 2 * SCALE - EVEN })
             add(f, 1.5, "Bed near window", "${f.name} is too close to a window. Place the headboard against a solid wall for restful sleep.", "medium")
         for (f in items) {
             if (f.typeId !in SOFAS && f.typeId != "desk") continue
@@ -197,10 +199,11 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         }
         val crowded = HashSet<String>()
         for (i in items.indices) for (j in i + 1 until items.size) {
+            if (belongTogether(items[i].typeId, items[j].typeId)) continue
             val gap = parts.getValue(items[i]).minOf { p -> parts.getValue(items[j]).minOf { gap(p, it) } }
-            if (gap < 0 || gap >= SCALE * 0.5) continue
+            if (gap < -EVEN || gap >= SCALE * 0.5 - EVEN) continue
             val small = if (size(items[i]) <= size(items[j])) items[i] else items[j]
-            if (crowded.add(small.id)) add(small, 0.75, "Crowding", "${small.name} is too close to adjacent furniture (${feet(gap)} ft gap). Allow at least 1.5–2 ft between pieces for chi to circulate.", "low")
+            if (crowded.add(small.id)) add(small, 0.75, "Crowding", "${small.name} is too close to adjacent furniture (${feet(max(0.0, gap))} ft gap). Allow at least 1.5–2 ft between pieces for chi to circulate.", "low")
         }
         if (items.size >= 3) {
             fun balance(sides: Pair<List<Item>, List<Item>>, names: Pair<String, String>, onlyNew: Boolean, text: (String, Item, String) -> String) {
@@ -212,8 +215,8 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
                 val f = (if (first > second) sides.first else sides.second).maxByOrNull(::size) ?: return
                 if (!onlyNew || f.id !in issues) add(f, if (even < 0.1) 2.5 else 1.5, "Room balance", text(heavy, f, opposite(heavy)), "medium")
             }
-            balance(items.partition { it.middle.x < room.middle.x }, "left" to "right", false) { heavy, f, light -> "Furniture is heavily concentrated on the $heavy side. Move ${f.name} toward the $light to create visual and energetic balance." }
-            balance(items.partition { it.middle.y < room.middle.y }, "top" to "bottom", true) { heavy, f, light -> "Furniture is concentrated toward the $heavy. Move ${f.name} toward the $light for better balance." }
+            balance(items.partition { it.middle.x < room.middle.x - EVEN }, "left" to "right", false) { heavy, f, light -> "Furniture is heavily concentrated on the $heavy side. Move ${f.name} toward the $light to create visual and energetic balance." }
+            balance(items.partition { it.middle.y < room.middle.y - EVEN }, "top" to "bottom", true) { heavy, f, light -> "Furniture is concentrated toward the $heavy. Move ${f.name} toward the $light for better balance." }
         }
         val center = Box(room.x + room.width * 0.3, room.y + room.height * 0.3, room.width * 0.4, room.height * 0.4)
         val central = items.mapNotNull { f ->
@@ -228,15 +231,15 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         for (d in doors) {
             val length = max(room.width, room.height) * 0.6
             val path = if (abs(cos(d.angle)) > 0.7) Box(d.x - SCALE, min(d.y, d.y + d.ny * length), 2 * SCALE, abs(d.ny * length)) else Box(min(d.x, d.x + d.nx * length), d.y - SCALE, abs(d.nx * length), 2 * SCALE)
-            for (f in items) f.around().let { if (it.x < path.right && it.right > path.x && it.y < path.bottom && it.bottom > path.y) add(f, 1.5, "Pathway blocked", "${f.name} is blocking the pathway from a door. Keep a clear 2 ft path from every entrance so chi can flow freely into the room.", "high") }
+            for (f in items) f.around().let { if (it.x < path.right - EVEN && it.right > path.x + EVEN && it.y < path.bottom - EVEN && it.bottom > path.y + EVEN) add(f, 1.5, "Pathway blocked", "${f.name} is blocking the pathway from a door. Keep a clear 2 ft path from every entrance so chi can flow freely into the room.", "high") }
         }
         for (f in items) {
-            if (f.typeId != "desk" && f.typeId !in SOFAS || gaps.getValue(f) > 1.5 * SCALE || doors.isEmpty()) continue
+            if (f.typeId != "desk" && f.typeId !in SOFAS || gaps.getValue(f) > 1.5 * SCALE + EVEN || doors.isEmpty()) continue
             val (x, y) = facing(f)
             val faces = if (y < -0.3) "top" else if (y > 0.3) "bottom" else if (x < -0.3) "left" else if (x > 0.3) "right" else null
             if (side(f.middle, room) == faces) add(f, 1.5, "Facing wall", "${f.name} faces the wall. Rotate so it faces into the room for better awareness and energy flow.", "medium")
         }
-        for (f in items) if (f.typeId == "nightstand" && items.none { it.typeId in BEDS && distance(f.middle, it.middle) < 4 * SCALE })
+        for (f in items) if (f.typeId == "nightstand" && items.none { it.typeId in BEDS && (distance(f.middle, it.middle) < 4 * SCALE || gapToPartner(f, it) != null) })
             add(f, 1.0, "Nightstand placement", "${f.name} is far from any bed. Place nightstands adjacent to the bed for balanced energy on both sides.", "low")
         for (f in items) {
             if (f.typeId !in BEDS || f.id in issues) continue
@@ -254,7 +257,7 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
             score >= 4 -> "Several feng shui issues found — applying the suggestions will improve energy flow and harmony."
             else -> "Major feng shui problems detected. The furniture arrangement significantly blocks energy flow."
         }
-        return PlanReport(score, summary, advice)
+        return PlanReport(score, summary, advice, weight)
     }
 
     private fun headboard(f: Item): Pt {
@@ -262,91 +265,37 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         val half = max(f.width, f.height) / 2
         return Pt(f.middle.x + half * sin(a), f.middle.y + half * -cos(a))
     }
-    private fun facing(f: Item) = (f.rotation * PI / 180).let { cos(it) to sin(it) }
+    private fun facing(f: Item) = (f.rotation * PI / 180).let { -sin(it) to cos(it) } // its back is at the top as it's drawn
 
-    /** One other way to stand the furniture; [attempt] from 0 gives different ones. */
-    fun rearranged(attempt: Int): List<Placed>? {
+    /** The furniture stood better, or null if there's no clearly better way. */
+    fun better(): BetterPlan? {
         val room = room ?: return null
-        val margin = usualWall + 12
-        val order = ALIGNS[attempt % ALIGNS.size]
-        val placed = mutableListOf<Item>()
-        fun fits(x: Double, y: Double, f: Item, rotation: Double): Boolean {
-            val there = Item(f.id, f.typeId, f.name, x, y, f.width, f.height, rotation)
-            val b = there.around()
-            val edge = margin - HAIR
-            if (b.x < room.x + edge || b.right > room.right - edge || b.y < room.y + edge || b.bottom > room.bottom - edge) return false
-            if (inWall(there, true)) return false
-            if (placed.any { p -> p.around().let { b.x < it.right + GAP && b.right > it.x - GAP && b.y < it.bottom + GAP && b.bottom > it.y - GAP } }) return false
-            return doors.none { distance(x + f.width / 2, y + f.height / 2, it.x, it.y) < 3 * SCALE - HAIR }
+        val now = report().score
+        if (now >= GOOD) return null
+        val points = plan.rooms().firstOrNull()?.points?.map { Pt(it.x, it.y) } ?: listOf(Pt(room.x, room.y), Pt(room.right, room.y), Pt(room.right, room.bottom), Pt(room.x, room.bottom))
+        val sides = plan.walls.filter { it.control == null }.flatMap { w ->
+            val long = distance(w.start, w.end)
+            if (long < 2 * SCALE) return@flatMap emptyList()
+            val u = Pt((w.end.x - w.start.x) / long, (w.end.y - w.start.y) / long)
+            listOf(1, -1).map { RoomArranger.Side(Pt(w.start.x, w.start.y), u, Pt(-u.y * it, u.x * it), long) }
+                .filter { inside(Pt((w.start.x + w.end.x) / 2 + it.n.x * SCALE / 2, (w.start.y + w.end.y) / 2 + it.n.y * SCALE / 2), points) }
         }
-        fun spot(f: Item, rotation: Double, wall: String, align: Double): Pt? {
-            val b = Item(f.id, f.typeId, f.name, 0.0, 0.0, f.width, f.height, rotation).around()
-            val aligns = listOf(align) + order.filter { abs(it - align) > 0.05 }
-            for (side in listOf(wall) + SIDES.filter { it != wall }) for (a in aligns) {
-                val across = room.x + margin + a * (room.width - b.width - 2 * margin) - b.x
-                val down = room.y + margin + a * (room.height - b.height - 2 * margin) - b.y
-                val at = when (side) {
-                    "top" -> Pt(across, room.y + margin - b.y)
-                    "bottom" -> Pt(across, room.bottom - margin - b.bottom)
-                    "left" -> Pt(room.x + margin - b.x, down)
-                    else -> Pt(room.right - margin - b.right, down)
-                }
-                if (fits(at.x, at.y, f, rotation)) return at
-            }
-            var y = room.y + margin - b.y
-            while (y <= room.bottom - margin - b.bottom + HAIR) {
-                var x = room.x + margin - b.x
-                while (x <= room.right - margin - b.right + HAIR) { if (fits(x, y, f, rotation)) return Pt(x, y); x += SCALE * 0.5 }
-                y += SCALE * 0.5
-            }
-            return null
-        }
-        val doorSides = doors.map { side(Pt(it.x, it.y), room) }
-        val avoid = doorSides + windows.map { side(it, room) }
-        val bedWall = SIDES.find { s -> s !in avoid && opposite(s) !in doorSides } ?: SIDES.find { it !in doorSides } ?: "top"
-        val seatWall = doorSides.firstOrNull()?.let(::opposite) ?: "bottom"
-        fun facing(wall: String) = when (wall) { "bottom" -> 180.0; "left" -> 90.0; "right" -> 270.0; else -> 0.0 }
-
-        for (f in items.sortedWith(compareBy<Item> { if (it.typeId in BEDS) 0 else 1 }.thenByDescending { it.width * it.height })) {
-            fun put(x: Double, y: Double, rotation: Double) { placed += Item(f.id, f.typeId, f.name, x, y, f.width, f.height, rotation) }
-            var wall = "right"
-            var align = 0.5
-            var rotation = f.rotation
-            when (f.typeId) {
-                in BEDS -> { wall = bedWall; rotation = facing(wall) }
-                in SOFAS, "desk" -> { wall = seatWall; rotation = facing(wall) }
-                "nightstand" -> {
-                    val beside = placed.find { it.typeId in BEDS }?.let { bed -> listOf(bed.x - f.width - 4, bed.x + bed.width + 4).map { Pt(it, bed.y) }.find { fits(it.x, it.y, f, f.rotation) } }
-                    if (beside != null) { put(beside.x, beside.y, f.rotation); continue }
-                    wall = "left"
-                    align = 0.3
-                }
-                "tv-stand" -> placed.find { it.typeId in SOFAS }.let { sofa -> wall = sofa?.let { opposite(side(it.middle, room)) } ?: "top"; if (sofa != null) align = (sofa.middle.x - room.x) / room.width }
-                "dresser", "wardrobe", "bookshelf" -> { doorSides.firstOrNull()?.let { wall = opposite(it) }; align = 0.7 }
-            }
-            val at = spot(f, rotation, wall, align)
-            if (at != null) put(at.x, at.y, rotation) else put(f.x, f.y, f.rotation)
-        }
-        return placed.map { Placed(it.id, it.x, it.y, it.rotation) }
+        val best = RoomArranger(items, sides, points, doors.map { Pt(it.x, it.y) }, windows, usualWall + 12, { PlanFengShui(plan, usualWall, it).report().weight }, { inWall(it, true) }).arrange()
+        val score = PlanFengShui(plan, usualWall, best).report().score
+        return if (score >= now + CLEARLY || score >= GOOD && score > now) BetterPlan(best.map { Placed(it.id, it.x, it.y, it.rotation) }, score) else null
     }
 
     companion object {
         /** Drawings have space around them: what counts is this much of the box. */
         const val DRAWN = 0.85
-        /** What just fits does, however its numbers round. */
-        private const val HAIR = 0.001
-        private const val GAP = 2 - HAIR
-        private val SIDES = listOf("top", "bottom", "left", "right")
+        /** The points a better layout has over how it is now to be worth showing, unless it's a good one. */
+        private const val CLEARLY = 2
+        private const val GOOD = 8
+        /** Right at a limit is one side of it, however the numbers round. */
+        private const val EVEN = 0.001
         private val BEDS = setOf("queen-bed", "king-bed", "twin-bed", "full-bed", "bunk-bed")
         private val SOFAS = setOf("sofa", "loveseat", "sectional")
         private val ANCHORED = BEDS + SOFAS + setOf("desk", "dresser", "wardrobe", "bookshelf", "tv-stand", "buffet", "dining-table", "corner-desk", "china-cabinet", "piano")
-        private val ALIGNS = listOf(
-            listOf(0.5, 0.3, 0.7, 0.2, 0.8, 0.15, 0.85, 0.1, 0.9), listOf(0.3, 0.7, 0.5, 0.2, 0.8, 0.4, 0.6, 0.1, 0.9),
-            listOf(0.7, 0.3, 0.5, 0.8, 0.2, 0.6, 0.4, 0.9, 0.1), listOf(0.2, 0.8, 0.5, 0.4, 0.6, 0.3, 0.7, 0.15, 0.85),
-            listOf(0.8, 0.2, 0.5, 0.6, 0.4, 0.7, 0.3, 0.85, 0.15), listOf(0.4, 0.6, 0.5, 0.25, 0.75, 0.1, 0.9, 0.35, 0.65),
-            listOf(0.6, 0.4, 0.5, 0.75, 0.25, 0.9, 0.1, 0.65, 0.35), listOf(0.25, 0.75, 0.5, 0.35, 0.65, 0.2, 0.8, 0.4, 0.6),
-        )
-        const val ATTEMPTS = 16
 
         fun with(furniture: List<Item>, placed: List<Placed>) = placed.associateBy { it.id }.let { to -> furniture.map { f -> to[f.id]?.let { Item(f.id, f.typeId, f.name, it.x, it.y, f.width, f.height, it.rotation) } ?: f } }
     }

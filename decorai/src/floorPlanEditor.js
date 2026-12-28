@@ -1,3 +1,4 @@
+import { arrangeRoom, belongTogether, gapToPartner, tucksUnder } from './arrangeRoom.js';
 import feather from 'feather-icons';
 import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
@@ -10724,15 +10725,18 @@ const FloorPlanEditor = (() => {
         return Math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2);
     }
 
+    /** Right at a limit is one side of it, however the numbers round. */
+    const EVEN = 0.001;
+
     function nearestWallSide(fx, fy, bounds) {
         const dTop = fy - bounds.minY;
         const dBot = bounds.maxY - fy;
         const dLeft = fx - bounds.minX;
         const dRight = bounds.maxX - fx;
-        const min = Math.min(dTop, dBot, dLeft, dRight);
-        if (min === dTop) return 'top';
-        if (min === dBot) return 'bottom';
-        if (min === dLeft) return 'left';
+        const min = Math.min(dTop, dBot, dLeft, dRight) + EVEN;
+        if (dTop <= min) return 'top';
+        if (dBot <= min) return 'bottom';
+        if (dLeft <= min) return 'left';
         return 'right';
     }
 
@@ -10744,7 +10748,7 @@ const FloorPlanEditor = (() => {
         const fc = furnitureCenter(f);
         const roomW = bounds.maxX - bounds.minX;
         const roomH = bounds.maxY - bounds.minY;
-        const threshold = Math.min(roomW, roomH) * 0.2;
+        const threshold = Math.min(roomW, roomH) * 0.2 - EVEN;
         const isHorizontalWall = Math.abs(Math.cos(door.wallAngle)) > 0.7;
         if (isHorizontalWall) {
             return Math.abs(fc.x - door.cx) < threshold;
@@ -11078,7 +11082,7 @@ const FloorPlanEditor = (() => {
 
     function getFacingVector(f) {
         const rot = (f.rotation || 0) * Math.PI / 180;
-        return { x: Math.cos(rot), y: Math.sin(rot) };
+        return { x: -Math.sin(rot), y: Math.cos(rot) }; // its back is at the top as it's drawn
     }
 
     function getWallSideFromDirection(dx, dy) {
@@ -11089,10 +11093,11 @@ const FloorPlanEditor = (() => {
         return null;
     }
 
-    function analyzeFengShui() {
-        const furniture = standingFurniture();
+    /** What feng shui makes of the furniture where it is, or of `list`, the same pieces somewhere else. `weight` is how much is wrong. */
+    function analyzeFengShui(list = standingFurniture()) {
+        const furniture = list;
         const bounds = getRoomBounds();
-        if (!bounds) return { overallScore: 5, summary: 'Unable to determine room bounds.', suggestions: [] };
+        if (!bounds) return { overallScore: 5, weight: 0, issueBreakdown: [], summary: 'Unable to determine room bounds.', suggestions: [] };
 
         const doors = getAllDoorPositions();
         const windows = getAllWindowPositions();
@@ -11115,7 +11120,7 @@ const FloorPlanEditor = (() => {
             for (let j = i + 1; j < furniture.length; j++) {
                 const a = furniture[i], b = furniture[j];
                 const aSnapped = isFurnitureSnappedToWall(a), bSnapped = isFurnitureSnappedToWall(b);
-                if (aSnapped && bSnapped) continue;
+                if ((aSnapped && bSnapped) || tucksUnder(a.typeId, b.typeId)) continue;
                 if (piecesOverlap(a, b)) {
                     const smaller = (a.width * a.height <= b.width * b.height) ? a : b;
                     const larger = smaller === a ? b : a;
@@ -11137,7 +11142,7 @@ const FloorPlanEditor = (() => {
         // ---------- RULE: Furniture outside room ----------
         for (const f of furniture) {
             const aabb = getRotatedAABB(f);
-            if (aabb.minX < bounds.minX || aabb.maxX > bounds.maxX || aabb.minY < bounds.minY || aabb.maxY > bounds.maxY) {
+            if (aabb.minX < bounds.minX - EVEN || aabb.maxX > bounds.maxX + EVEN || aabb.minY < bounds.minY - EVEN || aabb.maxY > bounds.maxY + EVEN) {
                 addIssue(f, 3, 'Outside room',
                     `${f.name} is outside the room boundaries.`, 'high');
             }
@@ -11148,7 +11153,7 @@ const FloorPlanEditor = (() => {
             for (const door of doors) {
                 const clearancePx = minDistancePointToRotatedRect(door.cx, door.cy, f);
                 const clearanceFt = clearancePx / ft;
-                if (clearanceFt < 3) {
+                if (clearancePx < 3 * ft - EVEN) {
                     addIssue(f, 2.5, 'Door clearance',
                         `${f.name} is ${clearanceFt.toFixed(1)} ft from a door (clearance). Keep at least 3 ft clear for chi to enter.`, 'high');
                     break;
@@ -11162,7 +11167,7 @@ const FloorPlanEditor = (() => {
         for (const f of furniture) {
             if (!anchorTypes.has(f.typeId)) continue;
             const edgeDist = minEdgeToWallDistance(f);
-            if (edgeDist > 1.5 * ft) {
+            if (edgeDist > 1.5 * ft + EVEN) {
                 addIssue(f, 2, 'Wall anchoring',
                     `${f.name} is floating ${(edgeDist / ft).toFixed(1)} ft from the nearest wall. Large furniture should be placed against a wall for grounding and stability.`, 'medium');
             }
@@ -11191,7 +11196,7 @@ const FloorPlanEditor = (() => {
             const headboardCenter = { x: cx + (length / 2) * headDx, y: cy + (length / 2) * headDy };
             for (const win of windows) {
                 const d = dist(headboardCenter.x, headboardCenter.y, win.cx, win.cy);
-                if (d < 2 * ft) {
+                if (d < 2 * ft - EVEN) {
                     addIssue(f, 1.5, 'Bed near window',
                         `${f.name} is too close to a window. Place the headboard against a solid wall for restful sleep.`, 'medium');
                     break;
@@ -11225,13 +11230,14 @@ const FloorPlanEditor = (() => {
         const crowded = new Set();
         for (let i = 0; i < furniture.length; i++) {
             for (let j = i + 1; j < furniture.length; j++) {
+                if (belongTogether(furniture[i].typeId, furniture[j].typeId)) continue;
                 const gap = pieceGap(furniture[i], furniture[j]);
-                if (gap >= 0 && gap < ft * 0.5) {
+                if (gap >= -EVEN && gap < ft * 0.5 - EVEN) {
                     const smaller = (furniture[i].width * furniture[i].height <= furniture[j].width * furniture[j].height) ? furniture[i] : furniture[j];
                     if (!crowded.has(smaller.id)) {
                         crowded.add(smaller.id);
                         addIssue(smaller, 0.75, 'Crowding',
-                            `${smaller.name} is too close to adjacent furniture (${(gap / ft).toFixed(1)} ft gap). Allow at least 1.5–2 ft between pieces for chi to circulate.`, 'low');
+                            `${smaller.name} is too close to adjacent furniture (${(Math.max(0, gap) / ft).toFixed(1)} ft gap). Allow at least 1.5–2 ft between pieces for chi to circulate.`, 'low');
                     }
                 }
             }
@@ -11246,8 +11252,8 @@ const FloorPlanEditor = (() => {
             for (const f of furniture) {
                 const fc = furnitureCenter(f);
                 const w = f.width * f.height;
-                if (fc.x < roomCx) { leftW += w; leftItems.push(f); } else { rightW += w; rightItems.push(f); }
-                if (fc.y < roomCy) { topW += w; topItems.push(f); } else { bottomW += w; bottomItems.push(f); }
+                if (fc.x < roomCx - EVEN) { leftW += w; leftItems.push(f); } else { rightW += w; rightItems.push(f); }
+                if (fc.y < roomCy - EVEN) { topW += w; topItems.push(f); } else { bottomW += w; bottomItems.push(f); }
             }
             const hBal = Math.min(leftW, rightW) / Math.max(leftW, rightW, 1);
             const vBal = Math.min(topW, bottomW) / Math.max(topW, bottomW, 1);
@@ -11314,13 +11320,13 @@ const FloorPlanEditor = (() => {
                     const pathMaxX = door.cx + pathWidth / 2;
                     const pathMinY = Math.min(door.cy, door.cy + door.normalY * pathLength);
                     const pathMaxY = Math.max(door.cy, door.cy + door.normalY * pathLength);
-                    blocks = aabb.minX < pathMaxX && aabb.maxX > pathMinX && aabb.minY < pathMaxY && aabb.maxY > pathMinY;
+                    blocks = aabb.minX < pathMaxX - EVEN && aabb.maxX > pathMinX + EVEN && aabb.minY < pathMaxY - EVEN && aabb.maxY > pathMinY + EVEN;
                 } else {
                     const pathMinY = door.cy - pathWidth / 2;
                     const pathMaxY = door.cy + pathWidth / 2;
                     const pathMinX = Math.min(door.cx, door.cx + door.normalX * pathLength);
                     const pathMaxX = Math.max(door.cx, door.cx + door.normalX * pathLength);
-                    blocks = aabb.minX < pathMaxX && aabb.maxX > pathMinX && aabb.minY < pathMaxY && aabb.maxY > pathMinY;
+                    blocks = aabb.minX < pathMaxX - EVEN && aabb.maxX > pathMinX + EVEN && aabb.minY < pathMaxY - EVEN && aabb.maxY > pathMinY + EVEN;
                 }
                 if (blocks) {
                     addIssue(f, 1.5, 'Pathway blocked',
@@ -11334,7 +11340,7 @@ const FloorPlanEditor = (() => {
             if (!facesTheRoom.has(f.typeId)) continue;
             const fc = furnitureCenter(f);
             const edgeDist = minEdgeToWallDistance(f);
-            if (edgeDist > 1.5 * ft) continue;
+            if (edgeDist > 1.5 * ft + EVEN) continue;
             const side = nearestWallSide(fc.x, fc.y, bounds);
             const facing = getFacingVector(f);
             const facingWall = getWallSideFromDirection(facing.x, facing.y);
@@ -11349,7 +11355,7 @@ const FloorPlanEditor = (() => {
         for (const f of furniture) {
             if (f.typeId !== 'nightstand') continue;
             const fc = furnitureCenter(f);
-            const nearBed = furniture.some(b => bedTypes.has(b.typeId) && dist(fc.x, fc.y, furnitureCenter(b).x, furnitureCenter(b).y) < 4 * ft);
+            const nearBed = furniture.some(b => bedTypes.has(b.typeId) && (dist(fc.x, fc.y, furnitureCenter(b).x, furnitureCenter(b).y) < 4 * ft || gapToPartner(f, b, ft) !== null));
             if (!nearBed) {
                 addIssue(f, 1, 'Nightstand placement',
                     `${f.name} is far from any bed. Place nightstands adjacent to the bed for balanced energy on both sides.`, 'low');
@@ -11388,7 +11394,6 @@ const FloorPlanEditor = (() => {
         const denom = Math.max(furniture.length * 1.5, 4);
         const rawScore = 10 - (totalWeight / denom) * 9;
         const score = Math.max(1, Math.min(10, Math.round(rawScore)));
-        console.log('[Feng Shui]', { totalWeight, denom, rawScore, score, issueBreakdown });
 
         // Collect one suggestion per item (highest priority first)
         const priorityOrder = { high: 0, medium: 1, low: 2 };
@@ -11416,182 +11421,31 @@ const FloorPlanEditor = (() => {
             summary = 'Major feng shui problems detected. The furniture arrangement significantly blocks energy flow.';
         }
 
-        return { overallScore: score, summary, suggestions: dedupedSuggestions };
+        return { overallScore: score, weight: totalWeight, issueBreakdown, summary, suggestions: dedupedSuggestions };
     }
 
-    const ALIGN_ORDERS = [
-        [0.5, 0.3, 0.7, 0.2, 0.8, 0.15, 0.85, 0.1, 0.9],
-        [0.3, 0.7, 0.5, 0.2, 0.8, 0.4, 0.6, 0.1, 0.9],
-        [0.7, 0.3, 0.5, 0.8, 0.2, 0.6, 0.4, 0.9, 0.1],
-        [0.2, 0.8, 0.5, 0.4, 0.6, 0.3, 0.7, 0.15, 0.85],
-        [0.8, 0.2, 0.5, 0.6, 0.4, 0.7, 0.3, 0.85, 0.15],
-        [0.4, 0.6, 0.5, 0.25, 0.75, 0.1, 0.9, 0.35, 0.65],
-        [0.6, 0.4, 0.5, 0.75, 0.25, 0.9, 0.1, 0.65, 0.35],
-        [0.25, 0.75, 0.5, 0.35, 0.65, 0.2, 0.8, 0.4, 0.6]
-    ];
+    /** The points a better layout has over how it is now to be worth showing, unless it's a good one. */
+    const CLEARLY_BETTER = 2, GOOD_SCORE = 8;
 
-    function generateAlternativeLayout(tryIndex) {
-        tryIndex = tryIndex || 0;
-        const bounds = getRoomBounds();
-        if (!bounds) return null;
-        const ft = scale;
-        const margin = wallThickness + 12;
-        const doors = getAllDoorPositions();
-        const windows = getAllWindowPositions();
-        const alignOrder = ALIGN_ORDERS[tryIndex % ALIGN_ORDERS.length] || ALIGN_ORDERS[0];
-
-        const items = standingFurniture().map(f => ({
-            id: f.id, typeId: f.typeId, name: f.name,
-            width: f.width, height: f.height,
-            x: f.x, y: f.y, rotation: f.rotation || 0
-        }));
-
-        const placed = [];
-        const gap = 2;
-        const hair = 0.001; // what just fits does, however its numbers round
-
-        function aabbOverlap(a, b) {
-            const near = gap - hair;
-            return a.minX < b.maxX + near && a.maxX > b.minX - near && a.minY < b.maxY + near && a.maxY > b.minY - near;
-        }
-        function overlapsAny(rx, ry, rw, rh, rot) {
-            const candidate = { x: rx, y: ry, width: rw, height: rh, rotation: rot };
-            const aabb = getRotatedAABB(candidate);
-            for (const p of placed) {
-                const pAabb = getRotatedAABB(p);
-                if (aabbOverlap(aabb, pAabb)) return true;
-            }
-            return false;
-        }
-        function inBoundsRotated(rx, ry, rw, rh, rot) {
-            const candidate = { x: rx, y: ry, width: rw, height: rh, rotation: rot };
-            const aabb = getRotatedAABB(candidate);
-            const edge = margin - hair;
-            return aabb.minX >= bounds.minX + edge && aabb.maxX <= bounds.maxX - edge &&
-                   aabb.minY >= bounds.minY + edge && aabb.maxY <= bounds.maxY - edge;
-        }
-        function tooNearDoor(rx, ry, rw, rh) {
-            const cx = rx + rw / 2, cy = ry + rh / 2;
-            for (const d of doors) {
-                if (dist(cx, cy, d.cx, d.cy) < 3 * ft - hair) return true;
-            }
-            return false;
-        }
-        function tryPlace(rx, ry, rw, rh, rot) {
-            if (!inBoundsRotated(rx, ry, rw, rh, rot)) return false;
-            if (rectOverlapsWallRotated({ x: rx, y: ry, width: rw, height: rh, rotation: rot }, true)) return false;
-            if (overlapsAny(rx, ry, rw, rh, rot)) return false;
-            if (tooNearDoor(rx, ry, rw, rh)) return false;
-            return true;
-        }
-        function findSpot(rw, rh, rot, preferWall, preferAlign) {
-            const aabbAtOrigin = getRotatedAABB({ x: 0, y: 0, width: rw, height: rh, rotation: rot });
-            const aabbW = aabbAtOrigin.maxX - aabbAtOrigin.minX;
-            const aabbH = aabbAtOrigin.maxY - aabbAtOrigin.minY;
-            const roomW = bounds.maxX - bounds.minX;
-            const roomH = bounds.maxY - bounds.minY;
-            const aligns = [preferAlign, ...alignOrder.filter(a => Math.abs(a - preferAlign) > 0.05)];
-            const wallOrder = [preferWall, ...['top', 'bottom', 'left', 'right'].filter(w => w !== preferWall)];
-            for (const wall of wallOrder) {
-                for (const a of aligns) {
-                    let x, y;
-                    if (wall === 'top') {
-                        y = bounds.minY + margin - aabbAtOrigin.minY;
-                        x = bounds.minX + margin + a * (roomW - aabbW - 2 * margin) - aabbAtOrigin.minX;
-                    } else if (wall === 'bottom') {
-                        y = bounds.maxY - margin - aabbAtOrigin.maxY;
-                        x = bounds.minX + margin + a * (roomW - aabbW - 2 * margin) - aabbAtOrigin.minX;
-                    } else if (wall === 'left') {
-                        x = bounds.minX + margin - aabbAtOrigin.minX;
-                        y = bounds.minY + margin + a * (roomH - aabbH - 2 * margin) - aabbAtOrigin.minY;
-                    } else {
-                        x = bounds.maxX - margin - aabbAtOrigin.maxX;
-                        y = bounds.minY + margin + a * (roomH - aabbH - 2 * margin) - aabbAtOrigin.minY;
-                    }
-                    if (tryPlace(x, y, rw, rh, rot)) return { x, y };
-                }
-            }
-            const step = ft * 0.5;
-            for (let y = bounds.minY + margin - aabbAtOrigin.minY; y <= bounds.maxY - margin - aabbAtOrigin.maxY + hair; y += step) {
-                for (let x = bounds.minX + margin - aabbAtOrigin.minX; x <= bounds.maxX - margin - aabbAtOrigin.maxX + hair; x += step) {
-                    if (tryPlace(x, y, rw, rh, rot)) return { x, y };
-                }
-            }
-            return null;
-        }
-
-        const bedTypes = new Set(['queen-bed', 'king-bed', 'twin-bed', 'full-bed', 'bunk-bed']);
-        const sofaTypes = new Set(['sofa', 'loveseat', 'sectional']);
-        const doorSides = doors.length ? doors.map(d => nearestWallSide(d.cx, d.cy, bounds)) : [];
-        const windowSides = windows.length ? windows.map(w => nearestWallSide(w.cx, w.cy, bounds)) : [];
-
-        function bestBedWall() {
-            const sides = ['top', 'bottom', 'left', 'right'];
-            const avoid = new Set([...doorSides, ...windowSides]);
-            const perp = sides.filter(s => !avoid.has(s) && !doorSides.some(ds => ds === oppositeWall(s)));
-            return perp[0] || sides.find(s => !doorSides.includes(s)) || 'top';
-        }
-        function wallToRotation(wall) {
-            return { top: 0, bottom: 180, left: 90, right: 270 }[wall] || 0;
-        }
-        function bestSeatWall() {
-            if (!doorSides.length) return 'bottom';
-            return oppositeWall(doorSides[0]);
-        }
-
-        const sortedItems = [...items].sort((a, b) => {
-            const areaA = a.width * a.height, areaB = b.width * b.height;
-            const bedA = bedTypes.has(a.typeId) ? 0 : 1;
-            const bedB = bedTypes.has(b.typeId) ? 0 : 1;
-            if (bedA !== bedB) return bedA - bedB;
-            return areaB - areaA;
+    /** The furniture stood better, with its `score`, or null if there's no clearly better way. */
+    function suggestLayout() {
+        const now = analyzeFengShui().overallScore, bounds = getRoomBounds();
+        if (!bounds || now >= GOOD_SCORE) return null;
+        const points = findEnclosedRoomFaces()[0]?.points || [{ x: bounds.minX, y: bounds.minY }, { x: bounds.maxX, y: bounds.minY }, { x: bounds.maxX, y: bounds.maxY }, { x: bounds.minX, y: bounds.maxY }];
+        const sides = walls.filter(w => !w.control).flatMap(w => {
+            const long = dist(w.start.x, w.start.y, w.end.x, w.end.y);
+            if (long < 2 * scale) return [];
+            const u = { x: (w.end.x - w.start.x) / long, y: (w.end.y - w.start.y) / long };
+            return [1, -1].map(s => ({ a: { x: w.start.x, y: w.start.y }, u, n: { x: -u.y * s, y: u.x * s }, long }))
+                .filter(({ n }) => pointInPolygon((w.start.x + w.end.x) / 2 + n.x * scale / 2, (w.start.y + w.end.y) / 2 + n.y * scale / 2, points));
         });
-
-        for (const item of sortedItems) {
-            let wall, align, rot = item.rotation;
-            if (bedTypes.has(item.typeId)) {
-                wall = bestBedWall();
-                align = 0.5;
-                rot = wallToRotation(wall);
-            } else if (sofaTypes.has(item.typeId) || item.typeId === 'desk') {
-                wall = bestSeatWall();
-                align = 0.5;
-                rot = wallToRotation(wall);
-            } else if (item.typeId === 'nightstand') {
-                const bed = placed.find(p => bedTypes.has(p.typeId));
-                if (bed) {
-                    const leftOfBed = { x: bed.x - item.width - 4, y: bed.y };
-                    const rightOfBed = { x: bed.x + bed.width + 4, y: bed.y };
-                    if (tryPlace(leftOfBed.x, leftOfBed.y, item.width, item.height, item.rotation)) {
-                        item.x = leftOfBed.x; item.y = leftOfBed.y;
-                        placed.push(item); continue;
-                    }
-                    if (tryPlace(rightOfBed.x, rightOfBed.y, item.width, item.height, item.rotation)) {
-                        item.x = rightOfBed.x; item.y = rightOfBed.y;
-                        placed.push(item); continue;
-                    }
-                }
-                wall = 'left'; align = 0.3;
-            } else if (item.typeId === 'tv-stand') {
-                const sofa = placed.find(p => sofaTypes.has(p.typeId));
-                wall = sofa ? oppositeWall(nearestWallSide(sofa.x + sofa.width / 2, sofa.y + sofa.height / 2, bounds)) : 'top';
-                align = sofa ? (sofa.x + sofa.width / 2 - bounds.minX) / (bounds.maxX - bounds.minX) : 0.5;
-            } else if (item.typeId === 'dresser' || item.typeId === 'wardrobe' || item.typeId === 'bookshelf') {
-                wall = doorSides[0] ? oppositeWall(doorSides[0]) : 'right';
-                align = 0.7;
-            } else {
-                wall = 'right'; align = 0.5;
-            }
-            const spot = findSpot(item.width, item.height, rot, wall, align);
-            if (spot) {
-                item.x = spot.x;
-                item.y = spot.y;
-                item.rotation = rot;
-            }
-            placed.push(item);
-        }
-
-        return items;
+        const items = arrangeRoom(standingFurniture().map(({ id, typeId, name, x, y, width, height, rotation }) => ({ id, typeId, name, x, y, width, height, rotation: rotation || 0 })), {
+            sides, points, foot: scale, margin: wallThickness + 12,
+            doors: getAllDoorPositions().map(d => ({ x: d.cx, y: d.cy })), windows: getAllWindowPositions().map(w => ({ x: w.cx, y: w.cy })),
+            judge: list => analyzeFengShui(list).weight, inWall: f => rectOverlapsWallRotated(f, true),
+        });
+        const score = analyzeFengShui(items).overallScore;
+        return score >= now + CLEARLY_BETTER || (score >= GOOD_SCORE && score > now) ? { items, score } : null;
     }
 
     function renderLayoutThumbnail(layoutItems, maxSize) {
@@ -11625,15 +11479,17 @@ const FloorPlanEditor = (() => {
             }
         }
 
-        for (const item of layoutItems) {
+        // Rugs lie under the rest, as outlines, and what's on the ceiling is left out
+        const rugs = layoutItems.filter(i => isRug(i.typeId));
+        for (const item of [...rugs, ...layoutItems.filter(i => !isRug(i.typeId) && !isOutOfTheWay(i.typeId))]) {
             const cx = item.x + item.width / 2, cy = item.y + item.height / 2;
             const rw = item.width * OVERLAP_BOUNDS_SCALE, rh = item.height * OVERLAP_BOUNDS_SCALE;
             const rot = item.rotation || 0;
             svg += `<g transform="translate(${cx},${cy}) rotate(${rot})">`;
             svg += `<g transform="translate(${-rw/2},${-rh/2})">`;
-            svg += `<rect x="0" y="0" width="${rw}" height="${rh}" rx="2" fill="${c.selectionSoft}" stroke="${c.selectionAlt}" stroke-width="1"/>`;
-            const fontSize = Math.min(rw * 0.3, rh * 0.4, 10);
-            if (fontSize > 4) {
+            svg += `<rect x="0" y="0" width="${rw}" height="${rh}" rx="2" ${rugs.includes(item) ? `fill="none" stroke-dasharray="${4 / sc}"` : `fill="${c.selectionSoft}"`} stroke="${c.selectionAlt}" stroke-width="${1 / sc}"/>`;
+            const fontSize = Math.min(rw * 0.4, rh * 0.5, 11 / sc);
+            if (!rugs.includes(item)) {
                 const label = (item.name || item.typeId || '').split(' ').map(w => w[0] || '').join('').toUpperCase().slice(0, 3);
                 svg += `<text x="${rw / 2}" y="${rh / 2}" text-anchor="middle" dominant-baseline="central" font-size="${fontSize}" fill="${c.selection}" font-family="sans-serif" font-weight="600">${label}</text>`;
             }
@@ -11664,6 +11520,7 @@ const FloorPlanEditor = (() => {
         
         showFengShuiPanel();
         const result = analyzeFengShui();
+        console.log('[Feng Shui]', { totalWeight: result.weight, score: result.overallScore, issueBreakdown: result.issueBreakdown });
         displayFengShuiResults(result);
     }
     
@@ -11708,41 +11565,8 @@ const FloorPlanEditor = (() => {
         const currentItems = furniture.map(f => ({ id: f.id, typeId: f.typeId, name: f.name, width: f.width, height: f.height, x: f.x, y: f.y, rotation: f.rotation }));
         const currentThumb = renderLayoutThumbnail(currentItems, 280);
 
-        let altItems = null;
-        let altScore = null;
-        let altThumb = null;
-        const currentScore = result.overallScore;
-        if (currentScore < 8) {
-            const origPositions = furniture.map(f => ({ id: f.id, x: f.x, y: f.y, rotation: f.rotation }));
-            let bestScore = currentScore;
-            let bestLayout = null;
-            // Try multiple alternative layouts and keep the best-scoring one
-            const numTries = 16;
-            for (let tryIndex = 0; tryIndex < numTries; tryIndex++) {
-                const candidate = generateAlternativeLayout(tryIndex);
-                if (!candidate) continue;
-                for (const ai of candidate) {
-                    const f = furniture.find(fi => fi.id === ai.id);
-                    if (f) { f.x = ai.x; f.y = ai.y; f.rotation = ai.rotation; }
-                }
-                const r = analyzeFengShui();
-                for (const op of origPositions) {
-                    const f = furniture.find(fi => fi.id === op.id);
-                    if (f) { f.x = op.x; f.y = op.y; f.rotation = op.rotation; }
-                }
-                if (r.overallScore > bestScore) {
-                    bestScore = r.overallScore;
-                    bestLayout = candidate.map(it => ({ ...it }));
-                }
-            }
-            // Only surface a suggested layout if it actually improves the score
-            // and reaches at least 8/10 overall
-            if (bestLayout && bestScore > currentScore && bestScore >= 8) {
-                altItems = bestLayout;
-                altScore = bestScore;
-                altThumb = renderLayoutThumbnail(altItems, 280);
-            }
-        }
+        const better = suggestLayout(), altItems = better?.items, altScore = better?.score;
+        const altThumb = better && renderLayoutThumbnail(currentItems.map(f => altItems.find(i => i.id === f.id) || f), 280);
         const altScoreColor = altScore != null && altScore >= 7 ? canvas().snapOk : altScore != null && altScore >= 4 ? canvas().snapWarn : canvas().snapError;
 
         let html = `
@@ -11799,7 +11623,7 @@ const FloorPlanEditor = (() => {
 
         body.innerHTML = html;
 
-        // Apply button: only enabled when suggested layout scores higher (altItems is set only when altScore > currentScore)
+        // Only there with a suggested layout
         const applyBtn = body.querySelector('#feng-shui-apply-btn');
         if (applyBtn && altItems) {
             applyBtn.addEventListener('click', () => {
