@@ -195,6 +195,8 @@ export function openRenderWindow(spec) {
         if (state.running || !queue.length) return;
         Object.assign(state, { running: true, stopping: false, failures: 0, done: 0, of: queue.length, more: false });
         say();
+        // They've gone to the top, side by side
+        if (spec.board) { draw(); modal.querySelector('.rg-body').scrollTop = 0; }
         const work = async () => { while (queue.length && !state.stopping && !state.closed) await renderOne(...queue.shift()); };
         await Promise.all(Array.from({ length: AT_ONCE }, work));
         Object.assign(state, { running: false, stopping: false });

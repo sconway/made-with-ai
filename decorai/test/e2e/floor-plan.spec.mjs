@@ -5984,6 +5984,7 @@ test('one room is compared in several styles, side by side, and the one liked is
   const midCentury = asked.find((a) => /walnut/i.test(a.prompt));
   expect(midCentury).toBeTruthy();
   await expect(together(page)).toHaveCount(2);
+  for (const card of await together(page).all()) await expect(card.locator('.rg-picture')).toBeInViewport({ ratio: 0.9 }); // without being scrolled to
   await expect(page.locator('#rc-room')).toBeDisabled();
   for (const a of asked) await a.done();
   await expect(doneCards(page)).toHaveCount(2);
@@ -5991,7 +5992,6 @@ test('one room is compared in several styles, side by side, and the one liked is
   const [a, b] = [await together(page).nth(0).boundingBox(), await together(page).nth(1).boundingBox()];
   expect(Math.abs(a.y - b.y)).toBeLessThan(2);
   expect(b.x).toBeGreaterThan(a.x + a.width);
-  await gallery(page).locator('.rg-body').evaluate((el) => { el.scrollTop = 0; });
   await shot(page, 'compare-done');
 
   // Big, one after the other
@@ -6098,10 +6098,10 @@ test('styles are compared on a phone, one under the other, with nothing off the 
   await tickStyles(page, 'Farmhouse', 'Coastal');
   await shot(page, 'compare-phone-pick');
   await galleryGo(page).tap();
+  await expect(together(page).first().locator('.rg-picture')).toBeInViewport({ ratio: 0.9 });
   await expect.poll(() => asked.length).toBe(2);
   for (const a of asked) await a.done();
   await expect(doneCards(page)).toHaveCount(2);
-  await gallery(page).locator('.rg-body').evaluate((el) => { el.scrollTop = 0; });
   await shot(page, 'compare-phone');
   const wide = page.viewportSize().width;
   for (const box of await gallery(page).locator('button:visible, select:visible').evaluateAll((all) => all.map((el) => { const r = el.getBoundingClientRect(); return [r.left, r.right, r.height]; }))) {
