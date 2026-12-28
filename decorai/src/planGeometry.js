@@ -810,10 +810,11 @@ export function joinWalls(plan, added, newId) {
 /**
  * Round the corner where two straight walls meet, from a point on one to a point on the other. The walls stay, cut
  * short, with a curved one between them as thick as they are (the thicker, if they differ). Doors and windows stay
- * where they are, or go around the curve with the part of the wall they were on.
+ * where they are, or go around the curve with the part of the wall they were on. Any other wall at the corner stays
+ * joined: cut short or carried on in its own line to the curve or an end of it, else with a short wall between.
  * @param {(wall: object) => number} thicknessOf
- * @returns {{ curve: object, narrowed: object[], lost: object[] }} the doors and windows with less space than they
- *   need, and those with nowhere to go
+ * @returns {{ curve: object, curves: object[], narrowed: object[], lost: object[] }} the doors and windows with less space than they
+ *   need, and those with nowhere to go. `curves` is the curve in its pieces, where other walls meet it
  */
 export function roundCorner(plan, corner, [wallA, pointA], [wallB, pointB], newId, thicknessOf) {
     const sides = [[wallA, pointA], [wallB, pointB]].map(([wall, point]) => {
@@ -828,14 +829,88 @@ export function roundCorner(plan, corner, [wallA, pointA], [wallB, pointB], newI
         return { wall, from, end, long, cut, held };
     });
     const thicker = thicknessOf(wallB) > thicknessOf(wallA) ? wallB : wallA;
-    const curve = {
-        id: newId('wall'), start: sides[0].end, end: sides[1].end, openings: [], control: { x: corner.x, y: corner.y },
-        ...(thicker.thickness ? { thickness: thicker.thickness } : {}),
-    };
-    for (const { end } of sides) end.walls.push(curve);
     plan.corners.push(sides[0].end, sides[1].end);
-    plan.walls.push(curve);
-    if (!corner.walls.length) plan.corners = plan.corners.filter((c) => c !== corner);
+    const thick = (wall) => (wall.thickness ? { thickness: wall.thickness } : {});
+    const add = (start, end, more) => {
+        const wall = { id: newId('wall'), start, end, openings: [], ...more };
+        plan.walls.push(wall);
+        start.walls.push(wall);
+        end.walls.push(wall);
+        return wall;
+    };
+
+    // The curve, from the corner: (1 - t)² of the way to one end, and t² of the way to the other
+    const c = { x: corner.x, y: corner.y }, a = { x: pointA.x - c.x, y: pointA.y - c.y }, b = { x: pointB.x - c.x, y: pointB.y - c.y };
+    const pointAt = (t) => ({ x: c.x + (1 - t) ** 2 * a.x + t * t * b.x, y: c.y + (1 - t) ** 2 * a.y + t * t * b.y });
+    const NEAR = 10; // closer than this to a joint is at it
+    const joints = [{ t: 0, at: sides[0].end }, { t: 1, at: sides[1].end }];
+    const jointAt = (t, made) => {
+        const p = pointAt(t), near = joints.find(({ at }) => Math.hypot(at.x - p.x, at.y - p.y) < NEAR);
+        if (near) return near.at;
+        if (!made) plan.corners.push(made = { id: newId('corner'), ...p, walls: [] });
+        joints.push({ t, at: made });
+        return made;
+    };
+    /** Where a line from the corner in the direction `d` (one long) meets the curve: `t`, and how `far`. Null if it doesn't. */
+    const meets = (d) => {
+        const cross = (p, q) => p.x * q.y - p.y * q.x, det = cross(a, b), [longA, longB] = [a, b].map((p) => Math.hypot(p.x, p.y));
+        if (Math.abs(det) < 0.01 * longA * longB) return null;
+        // Within a couple of degrees of one of the walls is along it
+        const toA = cross(d, b) / det, toB = cross(a, d) / det;
+        if (toA * longA < -0.035 || toB * longB < -0.035) return null;
+        const [ra, rb] = [toA, toB].map((v) => Math.sqrt(Math.max(0, v))), t = rb / (ra + rb), p = pointAt(t);
+        return { t, far: Math.hypot(p.x - c.x, p.y - c.y) };
+    };
+    /** Move a wall's end from the corner to `joint`. Gives back its doors and windows, each with how far it is from the other end. */
+    const moveEnd = (wall, joint) => {
+        const from = wall.end === corner, long = lengthOf(wall), held = wall.openings.map((o) => ({ o, at: from ? o.position * long : (1 - o.position) * long }));
+        wall.openings = [];
+        if (from) wall.end = joint; else wall.start = joint;
+        corner.walls = corner.walls.filter((w) => w !== wall);
+        joint.walls.push(wall);
+        return { wall, from, held, cut: lengthOf(wall) };
+    };
+    const shortened = [], through = []; // `through`: straight walls from an end of the curve back past the corner
+    const kept = [];
+    let joined = false;
+    for (const wall of [...corner.walls]) {
+        const far = wall.end === corner ? wall.start : wall.end, long = lengthOf(wall), d = { x: (far.x - c.x) / long, y: (far.y - c.y) / long };
+        const inside = !wall.control && long ? meets(d) : null;
+        if (inside && long > inside.far + NEAR) { shortened.push(moveEnd(wall, jointAt(inside.t))); continue; }
+        kept.push({ wall, d, on: !inside && !wall.control && long ? meets({ x: -d.x, y: -d.y }) : null });
+        if (!inside) continue;
+        // It ends before the curve does: carried on to it
+        const joint = jointAt(inside.t, inside.far - long < NEAR ? far : null);
+        if (joint !== far) add(far, joint, thick(wall));
+        joined = true;
+    }
+    if (kept.length === 1 && kept[0].on) {
+        const { wall, on } = kept[0], joint = jointAt(on.t), { from, held, cut } = moveEnd(wall, joint);
+        wall.openings = held.map(({ o, at }) => ({ ...o, position: from ? at / cut : 1 - at / cut }));
+        through.push(wall);
+    } else {
+        for (const { wall, on } of kept) {
+            if (!on) continue;
+            const joint = jointAt(on.t), side = sides.find(({ end }) => end === joint);
+            if (!corner.walls.some((w) => w.start === joint || w.end === joint)) through.push(add(corner, joint, thick(side?.wall || wall)));
+            joined = true;
+        }
+        if (kept.length && !joined) add(corner, jointAt(0.5), thick(kept[0].wall));
+    }
+    if (!corner.walls.length) plan.corners = plan.corners.filter((o) => o !== corner);
+
+    joints.sort((p, q) => p.t - q.t);
+    const curves = joints.slice(1).map(({ t, at }, i) => {
+        const from = joints[i], [u, v] = [(1 - from.t) * (1 - t), from.t * t];
+        return add(from.at, at, { control: { x: c.x + u * a.x + v * b.x, y: c.y + u * a.y + v * b.y }, ...thick(thicker) });
+    });
+    const longs = curves.map((w) => alongWall(w).long), whole = longs.reduce((sum, long) => sum + long, 0);
+    /** A place `share` of the way around the whole curve, on the piece that's there, then on the others, nearest first. */
+    const onCurve = (o, share, turned) => {
+        let start = 0;
+        return curves.map((wall, i) => { const at = (share * whole - start) / longs[i]; start += longs[i]; return { wall, at, off: Math.max(0, -at, at - 1) * longs[i] }; })
+            .sort((p, q) => p.off - q.off).map(({ wall, at }) => [wall, o, Math.max(0, Math.min(1, at)), turned]);
+    };
 
     /** Put one on a wall near `share` of the way along it, its own width or `narrower`. */
     const put = (wall, o, share, turned, narrower) => {
@@ -863,19 +938,31 @@ export function roundCorner(plan, corner, [wallA, pointA], [wallB, pointB], newI
         return true;
     };
     const narrowed = [], lost = [], waiting = [];
-    sides.forEach(({ wall, from, cut, long, held }, i) => {
+    const back = (wall, from, cut, o, at) => [wall, o, from ? Math.min(1, at / cut) : 1 - Math.min(1, at / cut), false];
+    sides.forEach(({ wall, from, end, cut, long, held }, i) => {
+        // Where another wall carries on in this one's place, its doors and windows stay in it
+        const on = through.find((w) => w.start === end || w.end === end), way = { x: (c.x - end.x) / (long - cut || 1), y: (c.y - end.y) / (long - cut || 1) };
         for (const { o, at } of held) {
-            const stays = () => [wall, o, from ? Math.min(1, at / cut) : 1 - Math.min(1, at / cut), false];
-            const around = () => { const share = Math.max(0, at - cut) / (long - cut || 1) / 2; return [curve, o, i ? 1 - share : share, i ? from : !from]; };
+            const places = [];
+            if (on) {
+                const run = lengthOf(on), away = (at - cut) / run, ahead = on.start === end;
+                places.push([on, o, Math.max(0, Math.min(1, ahead ? away : 1 - away)), ((on.end.x - on.start.x) * way.x + (on.end.y - on.start.y) * way.y > 0) !== from]);
+            }
+            const share = Math.max(0, at - cut) / (long - cut || 1) / 2;
+            places.push(...onCurve(o, i ? 1 - share : share, i ? from : !from));
+            places.splice(at <= cut ? 0 : places.length, 0, back(wall, from, cut, o, at));
             // One that doesn't have to move goes before any that do
-            waiting.push({ o, moves: at + o.width / 2 <= cut ? 0 : Math.abs(at - cut), places: at <= cut ? [stays, around] : [around, stays] });
+            waiting.push({ o, moves: at + o.width / 2 <= cut || (on && at - o.width / 2 >= cut) ? 0 : Math.abs(at - cut), places });
         }
     });
-    for (const { o, places } of waiting.sort((p, q) => p.moves - q.moves)) {
-        if (places.some((place) => put(...place()))) continue;
-        (places.some((place) => put(...place(), true)) ? narrowed : lost).push(o);
+    for (const { wall, from, held, cut } of shortened) {
+        for (const { o, at } of held) waiting.push({ o, moves: Math.max(0, at + o.width / 2 - cut), places: [back(wall, from, cut, o, at)] });
     }
-    return { curve, narrowed, lost };
+    for (const { o, places } of waiting.sort((p, q) => p.moves - q.moves)) {
+        if (places.some((place) => put(...place))) continue;
+        (places.some((place) => put(...place, true)) ? narrowed : lost).push(o);
+    }
+    return { curve: curves[0], curves, narrowed, lost };
 }
 
 /** One wall between two corners: the first drawn stays and takes the other's doors and windows. */

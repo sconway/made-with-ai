@@ -600,3 +600,72 @@ test('a curve doesn’t flatten past where its doors and windows fit', () => {
   assert.ok(bendWall(end, { deep: 0 }));
   assert.equal(end.openings[0].position, 0.075);
 });
+
+/** Walls out from one corner at (0, 0), 600 long, by their angles; the first two are rounded 200 along each. */
+function star(angles, openings = [], turn = []) {
+  const ends = angles.map((deg) => ({ x: Math.round(600 * Math.cos(deg * Math.PI / 180)), y: Math.round(600 * Math.sin(deg * Math.PI / 180)) }));
+  const p = plan([[0, 0], ...ends.map((e) => [e.x, e.y])], angles.map((_, i) => [...(turn.includes(i) ? [i + 1, 0] : [0, i + 1]), { openings: openings[i] || [] }]));
+  const [a, b] = p.walls, along = (e) => ({ x: e.x / 3, y: e.y / 3 });
+  const where = () => Object.fromEntries(p.walls.flatMap((w) => w.openings.map((o) => [o.id, { ...openingOn(w, o), out: o.swingInvert ? 1 : -1, right: !!o.swingRight, on: w }])));
+  const before = where(), made = roundCorner(p, p.corners[0], [a, along(ends[0])], [b, along(ends[1])], newId, (w) => w.thickness || 20);
+  assertLinked(p);
+  // Everything still hangs together
+  const seen = new Set([p.corners[0]]);
+  for (const c of seen) for (const w of c.walls) { seen.add(w.start); seen.add(w.end); }
+  assert.equal(seen.size, p.corners.length, `${angles} came apart`);
+  return { p, made, before, after: where(), other: p.walls[2] };
+}
+
+test('rounding a corner where another wall goes straight on carries it on to the curve, doors in place', () => {
+  for (const turn of [[], [0], [2], [0, 2]]) {
+    const flip = (i, position) => (turn.includes(i) ? 1 - position : position);
+    // One wall left, one down, and one to the right that goes on in line with the first
+    const { p, made, before, after, other } = star([180, 90, 0], [[{ id: 'n', type: 'door', width: 100, position: flip(0, 0.15) }], [], [{ id: 'w', type: 'window', width: 200, position: flip(2, 0.5) }]], turn);
+    assert.deepEqual([p.walls.length, p.corners.length, made.curves.length], [4, 5, 1]);
+    const ends = [other.start, other.end].map((c) => c.x).sort((x, y) => x - y);
+    assert.deepEqual(ends, [-200, 600]);
+    for (const id of ['n', 'w']) { assert.ok(apart(before[id], after[id]) < 0.01, `${id} moved, ${turn}`); assert.equal(after[id].on, other); }
+    assert.ok(apart(hung(before.n).hinge, hung(after.n).hinge) < 0.01 && apart(hung(before.n).way, hung(after.n).way) < 0.01, `${turn} hung the same`);
+  }
+});
+
+test('rounding a corner cuts a wall between the two short, where it meets the curve', () => {
+  const { p, made, other, after } = star([180, 90, 135], [[], [], [{ id: 'd', type: 'door', width: 100, position: 0.5 }]]);
+  assert.deepEqual([made.curves.length, p.walls.length], [2, 5]);
+  const joint = other.start;
+  assert.ok(Math.abs(joint.x + 50) < 1 && Math.abs(joint.y - 50) < 1); // the middle of the curve
+  assert.deepEqual([made.curves[0].end, made.curves[1].start], [joint, joint]);
+  assert.ok(apart(after.d, { x: -212, y: 212 }) < 1);
+  // The two pieces draw the curve that was there
+  const whole = { start: { x: -200, y: 0 }, end: { x: 0, y: 200 }, control: { x: 0, y: 0 }, openings: [] };
+  for (const w of made.curves) for (const q of wallPoints(w)) assert.ok(nearestOnWall(whole, q).away < 0.1);
+  // One too near the corner to stay moves back along its wall
+  const near = star([180, 90, 135], [[], [], [{ id: 'd', type: 'door', width: 100, position: 0.1 }]]);
+  assert.ok(near.after.d.from >= -0.01 && near.after.d.width > 99.9);
+});
+
+test('rounding a corner keeps every other wall joined, whichever way they go', () => {
+  // On past the corner, at an angle: to the curve in its own line
+  const slant = star([180, 90, -45]);
+  assert.ok(Math.abs(slant.other.start.x + 50) < 1 && slant.made.curves.length === 2);
+  // Neither way meets the curve: left where it is, with a short wall to it
+  const aside = star([180, 90, 45]);
+  assert.deepEqual([aside.other.start.x, aside.other.start.y, aside.p.walls.length], [0, 0, 6]);
+  // A crossroads: both others stay straight
+  const cross = star([180, 90, 0, 270]);
+  assert.deepEqual([cross.p.walls.length, cross.made.curves.length], [7, 1]);
+  assert.ok(cross.p.walls.some((w) => w.start.x === 0 && w.end.x === -200 && w.end.y === 0) && cross.p.walls.some((w) => w.start.y === 0 && w.end.y === 200 && w.end.x === 0));
+  // All sorts, five at once
+  for (const angles of [[180, 90, 0, 45], [180, 90, 135, 0], [10, 70, 40, 200, 300], [180, 60, 0, 120, 240], [180, 90, 181], [0, 150, 80, 330]]) star(angles);
+});
+
+test('rounding a corner two rooms share leaves both closed', () => {
+  // Side by side, sharing the wall down the middle
+  const p = plan([[0, 0], [500, 0], [1000, 0], [1000, 500], [500, 500], [0, 500]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0], [1, 4]]);
+  const middle = p.walls[6];
+  roundCorner(p, p.corners[1], [p.walls[0], { x: 300, y: 0 }], [middle, { x: 500, y: 200 }], newId, () => 20);
+  assertLinked(p);
+  const areas = findRooms(p.walls).map((r) => r.areaPx).sort((x, y) => x - y);
+  assert.equal(areas.length, 2);
+  assert.ok(Math.abs(areas[0] + areas[1] - 500000) < 1 && areas[0] < 250000 && areas[1] > 250000);
+});

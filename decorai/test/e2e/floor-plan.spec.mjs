@@ -7513,3 +7513,28 @@ test('a straight wall is bent with a finger, and its dot keeps its size as the p
   await expect.poll(async () => (await state(page)).walls[1].control).toEqual({ x: 1200, y: 750 });
   await context.close();
 });
+
+test('rounding a corner where a third wall meets keeps it joined, and both rooms', async ({ page }) => {
+  const seen = await openEditor(page);
+  const spots = { a: [5, 10], b: [15, 10], c: [25, 10], d: [25, 20], e: [15, 20], f: [5, 20] };
+  const corners = Object.entries(spots).map(([id, [x, y]]) => ({ id, x: x * 50, y: y * 50 }));
+  const wall = (pair, openings = []) => ({ id: pair, startId: pair[0], endId: pair[1], openings });
+  await load(page, { corners, walls: [wall('ab', [{ id: 'n', type: 'window', position: 0.85, width: 100 }]), wall('bc'), wall('cd'), wall('de'), wall('ef'), wall('fa'), wall('be')], labels: [], furniture: [] });
+  await page.locator('#zoom-fit-btn').click();
+  const pick = async (...points) => { await tool(page, 'curve'); for (const [x, y] of points) await page.mouse.click(...await at(page, x, y)); await tool(page, 'select'); };
+  await pick([11, 10], [15, 14]);
+  await expect.poll(async () => (await state(page)).walls.length).toBe(8);
+  await shot(page, 'round-third');
+  const { walls, corners: now } = await state(page), long = walls.find((w) => w.id === 'bc');
+  expect([long.startId, long.endId].map((id) => now.find((c) => c.id === id)).map((c) => [Math.round(c.x / 10) * 10, c.y])).toEqual([[550, 500], [1250, 500]]);
+  expect(long.openings.map((o) => o.id)).toEqual(['n']);
+  expect(now.some((c) => c.id === 'b')).toBe(false);
+  await expect(page.locator('.room-area-label')).toHaveCount(2);
+  await undo(page);
+  expect((await state(page)).walls.length).toBe(7);
+  // Two in a line have no corner between them
+  await pick([11, 10], [19, 10]);
+  await expect(page.locator('.toast')).toContainText('in a straight line');
+  expect((await state(page)).walls.length).toBe(7);
+  expect(seen.errors).toEqual([]);
+});

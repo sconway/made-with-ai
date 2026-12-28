@@ -4757,6 +4757,11 @@ const FloorPlanEditor = (() => {
     }
 
     function applyFillet(wA, pA, wB, pB, sharedCorner) {
+        const [a, b] = [pA, pB].map(p => ({ x: p.x - sharedCorner.x, y: p.y - sharedCorner.y }));
+        if (Math.abs(a.x * b.y - a.y * b.x) < 0.02 * Math.hypot(a.x, a.y) * Math.hypot(b.x, b.y)) {
+            showToast('These two walls are in a straight line, so there\u2019s no corner to round.', 'info');
+            return;
+        }
         addToHistory();
         const kept = { corners, walls }, { narrowed, lost } = roundCorner(kept, sharedCorner, [wA, pA], [wB, pB], newId, thicknessOf);
         ({ corners, walls } = kept);
