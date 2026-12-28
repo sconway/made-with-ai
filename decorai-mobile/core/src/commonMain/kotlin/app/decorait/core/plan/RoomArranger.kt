@@ -27,6 +27,10 @@ private val FIXED = setOf(
 private val TALL = setOf("bookshelf", "wardrobe", "china-cabinet", "bunk-bed", "floor-mirror", "tv-stand")
 private val ALONG = listOf(0.5, 0.0, 1.0, 0.25, 0.75, 0.125, 0.875, 0.375, 0.625)
 private const val HAIR = 1e-6
+/** What a rug is laid for, those it goes with first. */
+private val ON_RUGS = listOf(BEDS + SOFAS + setOf("dining-table", "round-table", "conference-table", "dining-set"), DESKS + setOf("coffee-table", "armchair", "recliner"))
+/** Half feet a rug can be slid by, the shortest way first. */
+private val SLIDES = (0 until 169).map { it % 13 - 6 to it / 13 - 6 }.sortedBy { (x, y) -> x * x + y * y }
 private const val PASSES = 5
 private const val PER_FOOT = 0.02
 
@@ -211,4 +215,50 @@ internal class RoomArranger(
         val anew = improved(items.map { f -> filled.first { it.id == f.id } })
         return if (cost(anew) < cost(kept) - HAIR) anew else kept
     }
+}
+
+/**
+ * Large rugs, moved with what stands on them (the web's moveRugs): each keeps its
+ * place under or by its bed, sofa or table, slid or turned if there's a wall in the
+ * way. One with nothing on it, or nowhere to go, stays.
+ */
+internal fun moveRugs(rugs: List<Item>, before: List<Item>, after: List<Item>, points: List<Pt>, inWall: (Item) -> Boolean): List<Item> {
+    fun hostOf(rug: Item): Item? {
+        for (types in ON_RUGS) {
+            var best: Item? = null
+            var least = SCALE
+            for (f in before) {
+                val gap = if (f.typeId in types) gapOf(rug, f) else continue
+                if (gap < least - HAIR) { best = f; least = gap }
+            }
+            if (best != null) return best
+        }
+        return null
+    }
+    val moves = rugs.associate { rug ->
+        val was = hostOf(rug)
+        val now = was?.let { w -> after.find { it.id == w.id } }
+        rug.id to if (was != null && now != null && (now.x != was.x || now.y != was.y || now.rotation != was.rotation)) was to now else null
+    }
+    val laid = rugs.filter { moves[it.id] == null }.toMutableList()
+    for (rug in rugs) {
+        val (was, now) = moves[rug.id] ?: continue
+        val a = was.rotation * PI / 180
+        val dx = rug.middle.x - was.middle.x
+        val dy = rug.middle.y - was.middle.y
+        val x = dx * cos(a) + dy * sin(a)
+        val y = dy * cos(a) - dx * sin(a)
+        val near = max(0.0, gapOf(rug, was)) + HAIR
+        fun fits(r: Item): Boolean {
+            // Right at a wall is clear of it, however the numbers round.
+            val inner = Item(r.id, r.typeId, r.name, r.x + 0.01, r.y + 0.01, r.width - 0.02, r.height - 0.02, r.rotation)
+            return inner.cornersAround().all { inside(it, points) } && !inWall(inner) && gapOf(r, now) <= near &&
+                laid.all { l -> gapOf(r, l) > -HAIR || gapOf(rug, rugs.first { it.id == l.id }) <= -HAIR }
+        }
+        val there = listOf(0, 90).firstNotNullOfOrNull { turn ->
+            SLIDES.firstNotNullOfOrNull { (i, j) -> rug.standing(now.from(x + i * SCALE / 2, y + j * SCALE / 2), rug.rotation + now.rotation - was.rotation + turn).takeIf(::fits) }
+        }
+        laid += there ?: rug
+    }
+    return rugs.map { r -> laid.first { it.id == r.id } }
 }

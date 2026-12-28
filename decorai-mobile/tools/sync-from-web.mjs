@@ -770,11 +770,18 @@ const pieceRows = (() => {
     return [[1, 1, 0], [0.6, 1.3, 30], [1.7, 0.8, -90]].map(([a, b, rotation]) => { const f = { typeId: id, cx: 4, cy: -3, w: width * a, h: height * b, rotation }; return { ...f, name: room3d.furnitureLabel(id), solids: solids(f) }; });
   });
   shapes.push(...['up', 'down'].map((direction) => { const f = { typeId: 'stairs', direction, cx: 1, cy: 2, w: 3, h: 10, rotation: 20 }; return { ...f, name: 'staircase', solids: solids(f) }; }));
-  const rooms = Array.from({ length: 60 }, (_, k) => {
+  // The last 40 have a rug or two under a bed, a sofa or a table, which goes with it.
+  const rooms = Array.from({ length: 100 }, (_, k) => {
     const w = 500 + upTo(500), h = 450 + upTo(450), two = k % 3 === 0, gap = [['door', 0.3 + upTo(5) / 10, 150]];
     const base = two ? plan([[0, 0], [w, 0], [w + 500, 0], [w + 500, h], [w, h], [0, h]], [[0, 1, [['window', 0.5, 200]]], [1, 2], [2, 3], [3, 4], [4, 5, gap], [5, 0], [1, 4, [['door', 0.5, 150]]]])
       : box(w, h, [gap, k % 2 ? [['window', 0.5, 200]] : [], k % 5 ? [] : [['garage', 0.5, 300]], k % 4 ? [] : [['window', 0.4, 150]]]);
-    const furniture = Array.from({ length: 2 + upTo(7) }, (_, i) => {
+    const laid = () => [0, 1].slice(k % 2).flatMap((j) => {
+      const host = piece([['queen-bed', 'king-bed', 'full-bed'], ['sofa', 'loveseat', 'sectional', 'dining-table', 'desk']][j][upTo(j ? 5 : 3)], 0, 0, upTo(4) * 90 + (k % 9 ? 0 : 20));
+      host.x = upTo(w - host.width); host.y = upTo(h - host.height);
+      const rug = piece(['area-rug', 'round-rug'][upTo(2)], 0, 0, upTo(4) * 90);
+      return [rug, { ...rug, x: host.x + (host.width - rug.width) / 2 + upTo(201) - 100, y: host.y + (host.height - rug.height) / 2 + upTo(201) - 100 }, host].slice(1);
+    }).concat(['nightstand', 'coffee-table', 'bookshelf'].slice(upTo(3)).map((id) => piece(id, upTo(w - 200), upTo(h - 100), upTo(4) * 90))).map((f, i) => ({ ...f, id: `p${i}` }));
+    const furniture = k >= 60 ? laid() : Array.from({ length: 2 + upTo(7) }, (_, i) => {
       const f = piece(furnitureLibrary[(k * 7 + i * 11 + upTo(5)) % furnitureLibrary.length].id, 0, 0, upTo(3) ? upTo(4) * 90 : upTo(360));
       return { ...f, id: `p${i}`, x: upTo(Math.max(1, Math.round((two ? w + 500 : w) - f.width))), y: upTo(Math.max(1, Math.round(h - f.height))), ...(f.typeId === 'stairs' && k % 2 ? { direction: 'down' } : {}) };
     });

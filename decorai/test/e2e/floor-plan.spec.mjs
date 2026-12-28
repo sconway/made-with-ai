@@ -2418,7 +2418,12 @@ test('feng shui offers a clearly better layout even when it isn’t a perfect on
   const apart = (a, b) => Math.hypot(middle(a)[0] - middle(b)[0], middle(a)[1] - middle(b)[1]);
   expect(apart(now.nightstand, bed)).toBeLessThan(260);
   expect(apart(now['office-chair'], now.desk)).toBeLessThan(130);
-  expect(now['area-rug']).toEqual(before.find((f) => f.id === 'area-rug'));
+  // The rug is still under the bed, inside the room
+  const rug = now['area-rug'], [rx, ry] = middle(rug), flat = rug.rotation % 180 === 0, [rw, rh] = flat ? [rug.width, rug.height] : [rug.height, rug.width];
+  expect([rug.x, rug.y]).not.toEqual([250, 250]);
+  expect(Math.abs(rx - x)).toBeLessThan((rw + bed.width) / 2);
+  expect(Math.abs(ry - y)).toBeLessThan((rh + bed.height) / 2);
+  expect(Math.min(rx - rw / 2, ry - rh / 2, 700 - rx - rw / 2, 600 - ry - rh / 2)).toBeGreaterThan(0);
   await undo(page);
   expect((await state(page)).furniture).toEqual(before);
 });

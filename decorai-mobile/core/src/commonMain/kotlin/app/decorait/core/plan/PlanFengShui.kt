@@ -22,6 +22,7 @@ internal class Placed(val id: String, val x: Double, val y: Double, val rotation
 internal class PlanFengShui(private val plan: Plan, private val usualWall: Double, furniture: List<Item> = plan.furniture) {
     /** Not large rugs or ceiling lights, which block nothing. */
     private val items = furniture.filter { !isOutOfTheWay(it.typeId) }
+    private val rugs = furniture.filter { isRug(it.typeId) && isOutOfTheWay(it.typeId) }
 
     private class Door(val x: Double, val y: Double, val nx: Double, val ny: Double, val angle: Double)
 
@@ -282,7 +283,8 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         }
         val best = RoomArranger(items, sides, points, doors.map { Pt(it.x, it.y) }, windows, usualWall + 12, { PlanFengShui(plan, usualWall, it).report().weight }, { inWall(it, true) }).arrange()
         val score = PlanFengShui(plan, usualWall, best).report().score
-        return if (score >= now + CLEARLY || score >= GOOD && score > now) BetterPlan(best.map { Placed(it.id, it.x, it.y, it.rotation) }, score) else null
+        if (score < now + CLEARLY && (score < GOOD || score <= now)) return null
+        return BetterPlan((best + moveRugs(rugs, items, best, points) { inWall(it, true) }).map { Placed(it.id, it.x, it.y, it.rotation) }, score)
     }
 
     companion object {

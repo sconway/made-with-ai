@@ -166,7 +166,8 @@ class PlanParityTest {
 internal fun sameBetter(want: JsonElement, got: BetterPlan?, about: String) {
     if (want is JsonNull) return assertNull(got, about)
     assertEquals(want.jsonObject.getValue("score").jsonPrimitive.int, got?.score, about)
-    want.jsonObject.getValue("places").jsonArray.map { it.jsonArray }.zip(got!!.places) { w, p ->
+    assertEquals(want.jsonObject.getValue("places").jsonArray.size, got!!.places.size, about)
+    want.jsonObject.getValue("places").jsonArray.map { it.jsonArray }.zip(got.places) { w, p ->
         assertEquals(w[0].jsonPrimitive.content, p.id, about)
         listOf(p.x, p.y, p.rotation).forEachIndexed { i, v -> assertEquals(w[i + 1].jsonPrimitive.double, v, 1e-5, "$about: ${p.id}") }
     }

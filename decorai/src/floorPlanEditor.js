@@ -1,4 +1,4 @@
-import { arrangeRoom, belongTogether, gapToPartner, tucksUnder } from './arrangeRoom.js';
+import { arrangeRoom, belongTogether, gapToPartner, moveRugs, tucksUnder } from './arrangeRoom.js';
 import feather from 'feather-icons';
 import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
@@ -11439,13 +11439,17 @@ const FloorPlanEditor = (() => {
             return [1, -1].map(s => ({ a: { x: w.start.x, y: w.start.y }, u, n: { x: -u.y * s, y: u.x * s }, long }))
                 .filter(({ n }) => pointInPolygon((w.start.x + w.end.x) / 2 + n.x * scale / 2, (w.start.y + w.end.y) / 2 + n.y * scale / 2, points));
         });
-        const items = arrangeRoom(standingFurniture().map(({ id, typeId, name, x, y, width, height, rotation }) => ({ id, typeId, name, x, y, width, height, rotation: rotation || 0 })), {
+        const placed = ({ id, typeId, name, x, y, width, height, rotation }) => ({ id, typeId, name, x, y, width, height, rotation: rotation || 0 });
+        const before = standingFurniture().map(placed), inWall = f => rectOverlapsWallRotated(f, true);
+        const items = arrangeRoom(before, {
             sides, points, foot: scale, margin: wallThickness + 12,
             doors: getAllDoorPositions().map(d => ({ x: d.cx, y: d.cy })), windows: getAllWindowPositions().map(w => ({ x: w.cx, y: w.cy })),
-            judge: list => analyzeFengShui(list).weight, inWall: f => rectOverlapsWallRotated(f, true),
+            judge: list => analyzeFengShui(list).weight, inWall,
         });
         const score = analyzeFengShui(items).overallScore;
-        return score >= now + CLEARLY_BETTER || (score >= GOOD_SCORE && score > now) ? { items, score } : null;
+        if (score < now + CLEARLY_BETTER && (score < GOOD_SCORE || score <= now)) return null;
+        const rugs = furniture.filter(f => isRug(f.typeId) && isOutOfTheWay(f.typeId)).map(placed);
+        return { items: [...items, ...moveRugs(rugs, before, items, { points, foot: scale, inWall })], score };
     }
 
     function renderLayoutThumbnail(layoutItems, maxSize) {

@@ -187,3 +187,54 @@ export function arrangeRoom(items, { sides, points, doors, windows, foot, margin
     const anew = improved(items.map((f) => filled.find((g) => g.id === f.id)));
     return cost(anew) < cost(kept) - HAIR ? anew : kept;
 }
+
+/** What a rug is laid for, those it goes with first. */
+const ON_RUGS = [[...BEDS, ...SOFAS, ...TABLES], ['coffee-table', ...DESKS, 'armchair', 'recliner']];
+/** Half feet a rug can be slid by, the shortest way first. */
+const SLIDES = Array.from({ length: 169 }, (_, k) => [(k % 13) - 6, Math.floor(k / 13) - 6]).sort((a, b) => a[0] ** 2 + a[1] ** 2 - b[0] ** 2 - b[1] ** 2);
+
+/**
+ * Large rugs, moved with what stands on them: each keeps its place under or by its bed, sofa or table,
+ * slid or turned if there's a wall in the way. One with nothing on it, or nowhere to go, stays.
+ * @param {Array<object>} rugs
+ * @param {Array<object>} before the furniture as it was, and as it is `after`
+ * @param {{ points: Array<object>, foot: number, inWall: (item: object) => boolean }} room as for arrangeRoom
+ */
+export function moveRugs(rugs, before, after, { points, foot, inWall }) {
+    const hostOf = (rug) => {
+        for (const types of ON_RUGS) {
+            let best = null, least = foot;
+            for (const f of before) {
+                const gap = types.includes(f.typeId) ? gapOf(rug, f, foot) : Infinity;
+                if (gap < least - HAIR) { best = f; least = gap; }
+            }
+            if (best) return best;
+        }
+        return null;
+    };
+    const moves = new Map(rugs.map((rug) => {
+        const was = hostOf(rug), now = was && after.find((f) => f.id === was.id);
+        return [rug.id, now && (now.x !== was.x || now.y !== was.y || now.rotation !== was.rotation) ? { was, now } : null];
+    }));
+    const laid = rugs.filter((r) => !moves.get(r.id));
+    for (const rug of rugs) {
+        const move = moves.get(rug.id);
+        if (!move) continue;
+        const { was, now } = move, m = middleOf(rug), o = middleOf(was), c = Math.cos(rad(was.rotation)), s = Math.sin(rad(was.rotation));
+        const x = (m.x - o.x) * c + (m.y - o.y) * s, y = (m.y - o.y) * c - (m.x - o.x) * s, near = Math.max(0, gapOf(rug, was, foot)) + HAIR;
+        const fits = (r) => {
+            // Right at a wall is clear of it, however the numbers round
+            const inner = { ...r, x: r.x + 0.01, y: r.y + 0.01, width: r.width - 0.02, height: r.height - 0.02 };
+            return cornersOf(inner).every((p) => pointInPolygon(p.x, p.y, points)) && !inWall(inner) && gapOf(r, now, foot) <= near
+                && laid.every((l) => gapOf(r, l, foot) > -HAIR || gapOf(rug, rugs.find((g) => g.id === l.id), foot) <= -HAIR);
+        };
+        let there = null;
+        for (const turn of [0, 90]) for (const [i, j] of SLIDES) {
+            if (there) break;
+            const r = standing(rug, from(now, x + (i * foot) / 2, y + (j * foot) / 2), rug.rotation + now.rotation - was.rotation + turn);
+            if (fits(r)) there = r;
+        }
+        laid.push(there || rug);
+    }
+    return rugs.map((r) => laid.find((l) => l.id === r.id));
+}

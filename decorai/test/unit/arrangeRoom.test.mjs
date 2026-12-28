@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { arrangeRoom, belongTogether, gapToPartner, tucksUnder } from '../../src/arrangeRoom.js';
+import { arrangeRoom, belongTogether, gapToPartner, moveRugs, tucksUnder } from '../../src/arrangeRoom.js';
 
 const W = 800, H = 700;
 const piece = (typeId, x, y, w, h, rotation = 0) => ({ id: typeId, typeId, x, y, width: w * 50, height: h * 50, rotation });
@@ -63,4 +63,35 @@ test('a TV goes where the sofa faces', () => {
 test('which pieces belong together', () => {
   assert.ok(belongTogether('nightstand', 'king-bed') && belongTogether('king-bed', 'nightstand') && !belongTogether('nightstand', 'sofa'));
   assert.ok(tucksUnder('desk', 'office-chair') && !tucksUnder('coffee-table', 'sofa'));
+});
+
+const inRoom = (f) => { const flat = f.rotation % 180 === 0, m = middle(f), w = (flat ? f.width : f.height) / 2, h = (flat ? f.height : f.width) / 2; return m.x - w >= 0 && m.y - h >= 0 && m.x + w <= W && m.y + h <= H; };
+
+test('a rug keeps its place under the sofa, turned with it', () => {
+  const sofa = piece('sofa', 200, 200, 7, 3), table = piece('coffee-table', 275, 400, 4, 2), rug = piece('area-rug', 175, 300, 8, 5);
+  const now = { ...sofa, x: 525, y: 300, rotation: 90 };
+  const [moved] = moveRugs([rug], [sofa, table], [now, { ...table, x: 100, y: 100 }], room());
+  // 125 in front of the sofa's middle before, and after
+  assert.equal(moved.rotation, 90);
+  assert.ok(Math.abs(middle(moved).x - (middle(now).x - 150)) < 1e-6 && Math.abs(middle(moved).y - middle(now).y) < 1e-6);
+});
+
+test('a rug stays where it is with nothing on it, or when what is on it does', () => {
+  const sofa = piece('sofa', 30, 30, 7, 3), bed = piece('queen-bed', 500, 300, 5, 6.5), under = piece('area-rug', 30, 100, 8, 5), alone = { ...piece('area-rug', 30, 420, 8, 5), id: 'alone' };
+  assert.deepEqual(moveRugs([under, alone], [sofa, bed], [sofa, { ...bed, x: 520, y: 30 }], room()), [under, alone]);
+});
+
+test('a rug is slid off a wall, still under its bed', () => {
+  const bed = piece('queen-bed', 275, 30, 5, 6.5), rug = piece('area-rug', 200, 150, 8, 5), now = { ...bed, x: 30 };
+  assert.ok(!inRoom({ ...rug, x: rug.x - 245 }));
+  const [moved] = moveRugs([rug], [bed], [now], room());
+  assert.ok(inRoom(moved) && moved.rotation === 0 && moved.x < now.x + now.width);
+  assert.equal(moved.y, rug.y);
+});
+
+test('two rugs aren’t moved onto each other', () => {
+  const bed = piece('queen-bed', 500, 300, 5, 6.5), under = piece('area-rug', 420, 420, 8, 5), other = { ...piece('round-rug', 60, 60, 6, 6), id: 'other' };
+  const [moved, still] = moveRugs([under, other], [bed], [{ ...bed, x: 100, y: 200 }], room());
+  assert.deepEqual(still, other);
+  assert.ok(moved.x !== under.x && moved.y >= 360 && inRoom(moved));
 });

@@ -40,6 +40,16 @@ class PieceTest {
         sameBetter(row.getValue("better"), rules.better(), "$i")
     }
 
+    @Test fun rugsGoWithWhatStandsOnThem() {
+        var moved = 0
+        for (row in rooms) {
+            val plan = row.plan()
+            val better = PlanFengShui(plan, plan.wallThickness).better() ?: continue
+            for (rug in plan.furniture.filter { it.typeId == "area-rug" || it.typeId == "round-rug" }) if (better.places.first { it.id == rug.id }.let { it.x != rug.x || it.y != rug.y }) moved++
+        }
+        assertTrue(moved >= 20, "$moved")
+    }
+
     @Test fun aSuggestionIsTheSameWhereverThePlanIs() = rooms.forEachIndexed { i, row ->
         fun at(dx: Double, dy: Double) = row.plan().let { plan ->
             for (c in plan.corners) { c.x += dx; c.y += dy }
