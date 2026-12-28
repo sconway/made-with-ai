@@ -374,6 +374,21 @@ export function furnitureBox({ x, y, width, height, rotation = 0 }) {
     return { left: x + width / 2 - w, right: x + width / 2 + w, top: y + height / 2 - h, bottom: y + height / 2 + h };
 }
 
+/** Whether a piece of furniture, as it's turned, is at all inside a box { left, right, top, bottom }. */
+export function pieceInBox(piece, box, perFoot) {
+    const { x, y, width, height, typeId, rotation = 0 } = piece, turn = rotation * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
+    const middle = { x: x + width / 2, y: y + height / 2 }, across = box.right - box.left, down = box.bottom - box.top;
+    // The box as the piece sees it, from its middle
+    const dx = box.left + across / 2 - middle.x, dy = box.top + down / 2 - middle.y;
+    const seen = furnitureBox({ x: dx * cos + dy * sin - across / 2, y: dy * cos - dx * sin - down / 2, width: across, height: down, rotation: -rotation });
+    // They're apart only if a line along a side of one of them goes between them
+    return furnitureFootprint(typeId, width, height, perFoot).some((r) => {
+        const part = { x: r.x - r.width / 2, y: r.y - r.height / 2, width: r.width, height: r.height };
+        const at = { x: middle.x + r.x * cos - r.y * sin - r.width / 2, y: middle.y + r.x * sin + r.y * cos - r.height / 2, width: r.width, height: r.height, rotation };
+        return boxesMeet(furnitureBox(at), box) && boxesMeet(furnitureBox(part), seen);
+    });
+}
+
 /**
  * Where the whole building's width goes below it and its depth to its left, past anything there: each is how `long`,
  * its `lines` with their end ticks, and the middle of its text, `turned` to read upward for the depth.

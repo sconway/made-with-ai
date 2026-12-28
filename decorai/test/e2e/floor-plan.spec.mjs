@@ -7013,3 +7013,28 @@ test('the outline and the turning dot follow a turned piece, one of each, and go
   expect(box).toEqual([Math.round(st.x) - 6, 744, 1756, 1106]);
   await shot(page, 'outline-group');
 });
+
+test('dragging a box picks turned furniture where it is, and shift-clicking picks no words', async ({ page }) => {
+  await openEditor(page);
+  const piece = (id, typeId, x, y, width, height, rotation = 0) => ({ id, typeId, name: typeId, x, y, width, height, rotation });
+  // The sofa stands on end, from 15.5 to 18.5 ft across and 13 to 20 ft down
+  await load(page, { ...HOME, furniture: [piece('so', 'sofa', 675, 750, 350, 150, 90), piece('st', 'stairs', 1500, 950, 300, 150)] });
+  const picked = () => page.evaluate(() => [...document.querySelectorAll('.furniture-element.selected')].map((el) => el.dataset.furnitureId));
+  await drag(page, 13.8, 15.8, 15.2, 17.2); // where its end would be, lying down
+  expect(await picked()).toEqual([]);
+  await drag(page, 16.2, 12.4, 17.8, 13.8);
+  expect(await picked()).toEqual(['so']);
+  await expect(page.locator('#property-item-name')).toHaveText('sofa');
+  await drag(page, 14, 12, 37, 23); // both, and the wall between
+  expect((await picked()).sort()).toEqual(['so', 'st']);
+
+  // The browser would pick the words from the last click to this one: a wall's length, and the stairs' own
+  await load(page, { ...HOME, furniture: [{ ...piece('st', 'stairs', 700, 750, 300, 150, 180), direction: 'down' }, piece('so', 'sofa', 1500, 850, 350, 150, 90)] });
+  await click(page, 33.5, 18.5);
+  await page.keyboard.down('Shift');
+  await page.mouse.click(...await at(page, 17, 16.5));
+  await page.keyboard.up('Shift');
+  expect((await picked()).sort()).toEqual(['so', 'st']);
+  expect(await page.evaluate(() => [getSelection().type === 'Range', String(getSelection())])).toEqual([false, '']);
+  await shot(page, 'pick-words');
+});

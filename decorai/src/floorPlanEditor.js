@@ -6,7 +6,7 @@ import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
     boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, overallLines, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
-    isDownStairs, roomTextSpot, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
+    isDownStairs, pieceInBox, roomTextSpot, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
@@ -7664,11 +7664,7 @@ const FloorPlanEditor = (() => {
         
         // Find furniture within the box
         for (const item of furniture) {
-            const itemRight = item.x + item.width;
-            const itemBottom = item.y + item.height;
-            
-            // Check if furniture overlaps with selection box
-            if (item.x < x2 && itemRight > x1 && item.y < y2 && itemBottom > y1) {
+            if (pieceInBox(item, { left: x1, right: x2, top: y1, bottom: y2 }, scale)) {
                 selectedElements.push({ element: item, type: 'furniture' });
             }
         }

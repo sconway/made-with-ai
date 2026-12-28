@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
-  boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls, roomTextSpot, stairsShape, wallEdges,
+  boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls, pieceInBox, roomTextSpot, stairsShape, wallEdges,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
 
@@ -406,4 +406,21 @@ test('stairs have a step about every 11 inches along their longer side, and say 
   // The space behind the word is round its middle, and both are turned back about it
   for (const { back, label } of [flat, tall]) assert.ok(Math.abs(back.x + back.width / 2 - label.x) < 1e-9 && Math.abs(back.y + back.height / 2 - label.y) < 1e-9);
   assert.equal(tall.level, `rotate(-90 75 ${tall.label.y})`);
+});
+
+test('a box picks up furniture by where it is once turned, not where it was before', () => {
+  const box = (left, top, right, bottom) => ({ left, top, right, bottom }), sofa = (rotation) => ({ typeId: 'sofa', x: 0, y: 100, width: 300, height: 100, rotation });
+  // Lying from 0 to 300 across and 100 to 200 down, or stood up from 100 to 200 across and 0 to 300 down
+  const end = box(-10, 140, 40, 160), top = box(140, -10, 160, 40);
+  assert.deepEqual([pieceInBox(sofa(0), end, 50), pieceInBox(sofa(0), top, 50)], [true, false]);
+  for (const turn of [90, 270, -90]) assert.deepEqual([pieceInBox(sofa(turn), end, 50), pieceInBox(sofa(turn), top, 50)], [false, true], turn);
+  // At 45 degrees its corners are cut off: a box in the corner of the space it takes up misses it
+  assert.equal(pieceInBox(sofa(45), box(10, 230, 60, 290), 50), false);
+  assert.equal(pieceInBox(sofa(45), box(10, 10, 100, 100), 50), true);
+  // A box well inside it, or all round it
+  for (const turn of [0, 30, 90]) for (const b of [box(145, 145, 155, 155), box(-500, -500, 900, 900)]) assert.equal(pieceInBox(sofa(turn), b, 50), true);
+  // The open corner of an L-shaped sofa isn't the sofa, whichever way that corner is
+  const corner = (rotation) => ({ typeId: 'sectional', x: 0, y: 0, width: 400, height: 400, rotation });
+  assert.deepEqual([0, 180].map((turn) => pieceInBox(corner(turn), box(300, 300, 390, 390), 50)), [false, true]);
+  assert.deepEqual([0, 180].map((turn) => pieceInBox(corner(turn), box(10, 10, 100, 100), 50)), [true, false]);
 });

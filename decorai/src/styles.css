@@ -5226,6 +5226,12 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   vertical-align: middle;
 }
 
+/* Shift-clicking the plan picks things on it, not its words */
+.layout-canvas-wrapper svg {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 .layout-canvas-wrapper {
   flex: 1;
   margin: 12px;
