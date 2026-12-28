@@ -561,7 +561,14 @@ const FloorPlanEditor = (() => {
                     if (typeof window.__decoraitShowSubscribeModal === 'function') window.__decoraitShowSubscribeModal();
                     return;
                 }
-                btn.classList.toggle('active');
+                const search = document.getElementById('furniture-search');
+                if (search.value.trim()) {
+                    // A search looks everywhere. Picking a room ends it, and shows just that room
+                    search.value = '';
+                    document.querySelectorAll('.category-btn').forEach(other => other.classList.toggle('active', other === btn));
+                } else {
+                    btn.classList.toggle('active');
+                }
                 updateFurnitureGrid();
             });
         });
@@ -6137,8 +6144,9 @@ const FloorPlanEditor = (() => {
         
         grid.innerHTML = '';
         
-        // If no categories selected, show nothing (or could show all)
-        const showAll = !categories || categories.length === 0;
+        // A search looks in every room, whichever are picked
+        const searching = !!searchTerm.trim(), showAll = searching || !categories?.length;
+        document.querySelector('.furniture-categories').classList.toggle('is-searching', searching);
         
         // Every word, any order, accents ignored: "lamp floor" finds "Floor Lamp".
         const matching = filterLibraryItems(furnitureLibrary, searchTerm, (item) => `${item.name} ${item.category}`);
@@ -6146,16 +6154,10 @@ const FloorPlanEditor = (() => {
         const shown = (item) => showAll || categories.includes(item.category);
         const pieces = matching.filter(shown), sets = matchingSets.filter(shown);
         // Looking for a chair, a chair comes before the sets with chairs in them
-        const filteredItems = searchTerm.trim() ? [...pieces, ...sets] : [...sets, ...pieces];
+        const filteredItems = searching ? [...pieces, ...sets] : [...sets, ...pieces];
 
         if (!filteredItems.length) {
-            const labels = Array.from(document.querySelectorAll('.category-btn.active span'))
-                .map(el => el.textContent.trim());
-            grid.appendChild(emptyStateElement(furnitureEmpty({
-                query: searchTerm,
-                categoryLabels: showAll ? [] : labels,
-                matchesElsewhere: matching.length + matchingSets.length,
-            }), onFurnitureEmptyAction, { compact: true }));
+            grid.appendChild(emptyStateElement(furnitureEmpty({ query: searchTerm }), onFurnitureEmptyAction, { compact: true }));
             return;
         }
         
@@ -6295,9 +6297,7 @@ const FloorPlanEditor = (() => {
 
     function onFurnitureEmptyAction(id) {
         const search = document.getElementById('furniture-search');
-        if (id === 'all-categories') {
-            document.querySelectorAll('.category-btn').forEach(btn => btn.classList.add('active'));
-        } else if (id === 'clear-search' && search) {
+        if (id === 'clear-search' && search) {
             search.value = '';
         }
         updateFurnitureGrid();

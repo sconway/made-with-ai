@@ -5170,7 +5170,6 @@ test('a set dragged in shows every piece, settles in the middle of the room, and
 test('searching finds sets by what is in them, after the pieces themselves', async ({ page }) => {
   await openEditor(page);
   await page.locator('#furniture-search').fill('dining chair');
-  await page.locator('.category-btn[data-category="living"]').click();
   const types = () => page.locator('.furniture-item').evaluateAll((els) => els.map((e) => e.dataset.furnitureType));
   await expect.poll(types).toEqual(['dining-chair', 'dining-set', 'set-dining-4', 'set-round-4', 'set-dining-8']);
   await page.locator('#furniture-search').fill('chandelier');
@@ -7129,4 +7128,40 @@ test('upstairs, furnishing and new pieces keep off the opening for the stairs', 
   now = await look();
   expect(now.pieces).toHaveLength(1);
   expect(now.over).toEqual([]);
+});
+
+test('a furniture search looks in every room, and picking a room ends it', async ({ page }) => {
+  await openEditor(page);
+  const search = page.locator('#furniture-search'), btn = (name) => page.locator(`.category-btn[data-category="${name}"]`), color = (name) => btn(name).evaluate((b) => getComputedStyle(b).backgroundColor);
+  const types = () => page.locator('.furniture-item').evaluateAll((els) => els.map((e) => e.dataset.furnitureType));
+  await expect.poll(types).toContain('sofa');
+  const living = await types(), [picked, not] = [await color('living'), await color('dining')];
+  expect(picked).not.toBe(not);
+  // Living is picked, and tables are in four rooms
+  await search.fill('table');
+  await expect.poll(types).toEqual(expect.arrayContaining(['coffee-table', 'dining-table', 'pool-table', 'conference-table']));
+  await expect.poll(() => color('living')).toBe(not);
+  await page.mouse.move(700, 450);
+  await shot(page, 'search-all');
+  // Cleared, it's as it was
+  await search.fill('');
+  await expect.poll(types).toEqual(living);
+  await expect.poll(() => color('living')).toBe(picked);
+  // Spaces aren't a search
+  await search.fill('  ');
+  await expect.poll(types).toEqual(living);
+
+  await search.fill('sofa');
+  await btn('dining').click();
+  await expect(search).toHaveValue('');
+  const dining = await types();
+  expect(dining).toContain('dining-table');
+  expect(dining).not.toContain('sofa');
+  await expect(page.locator('.category-btn.active')).toHaveCount(1);
+  // The room that was picked already stays picked
+  await search.fill('sofa');
+  await btn('dining').click();
+  await expect.poll(types).toEqual(dining);
+  await btn('living').click(); // and with no search they add up, as ever
+  await expect.poll(async () => (await types()).filter((t) => ['sofa', 'dining-table'].includes(t)).length).toBe(2);
 });

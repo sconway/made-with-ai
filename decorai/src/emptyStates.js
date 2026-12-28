@@ -8,8 +8,6 @@
  * emptyStateElement() draws one.
  */
 
-const plural = (n, one, many) => (n === 1 ? one : many);
-
 /** The cut list before any boards are added. */
 export function cutListEmpty() {
     return {
@@ -21,20 +19,10 @@ export function cutListEmpty() {
 
 /**
  * The furniture panel when nothing shows.
- * @param {{ query?: string, categoryLabels?: string[], matchesElsewhere?: number }} s
- *   categoryLabels: the rooms switched on (empty when all are shown)
- *   matchesElsewhere: how many items match the search in the rooms switched off
+ * @param {{ query?: string }} s a search looks in every room
  */
-export function furnitureEmpty({ query = '', categoryLabels = [], matchesElsewhere = 0 } = {}) {
+export function furnitureEmpty({ query = '' } = {}) {
     const q = String(query).trim();
-    if (q && matchesElsewhere > 0 && categoryLabels.length) {
-        return {
-            icon: 'search',
-            title: `No “${q}” in ${joinLabels(categoryLabels)}`,
-            text: `${matchesElsewhere} ${plural(matchesElsewhere, 'match', 'matches')} in other rooms.`,
-            actions: [{ id: 'all-categories', label: 'Search every room', primary: true }],
-        };
-    }
     if (q) {
         return {
             icon: 'search',
@@ -79,13 +67,6 @@ export function useSavedEmpty({ signedIn = true, failed = false } = {}) {
         text: 'Redesign this photo once and the result is kept here, ready to build on.',
         actions: [{ id: 'close', label: 'Use this photo', primary: true }],
     };
-}
-
-/** "Living", "Living and Bedroom", "Living, Bedroom and Dining". */
-export function joinLabels(labels) {
-    const list = labels.filter(Boolean);
-    if (list.length <= 1) return list[0] || '';
-    return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`;
 }
 
 /**

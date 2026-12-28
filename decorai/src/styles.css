@@ -5966,6 +5966,18 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   color: var(--color-text-inverse);
 }
 
+/* A search looks in every room, so none of them is the one shown */
+.furniture-categories.is-searching .category-btn.active:not(:hover) {
+  background: var(--color-bg-primary);
+  border-color: var(--color-border-subtle);
+  color: var(--color-text-secondary);
+}
+
+.furniture-categories.is-searching .category-btn.active:hover {
+  background: var(--color-bg-primary);
+  color: var(--primary-color);
+}
+
 .furniture-grid {
   flex: 1;
   overflow-y: auto;

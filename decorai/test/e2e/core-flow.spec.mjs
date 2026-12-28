@@ -3324,7 +3324,7 @@ test('the woodworking cut list offers a first board, and a failed save can be tr
   expect(seen.clientErrors).toEqual([]);
 });
 
-test('a furniture search that finds nothing says where to look instead', async ({ page }) => {
+test('a furniture search looks in every room, and says so when there’s nothing', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await signIn(page);
   const seen = await mockBackend(page, { subscribed: true });
@@ -3337,9 +3337,7 @@ test('a furniture search that finds nothing says where to look instead', async (
 
   // Only Living is on, and beds are in Bedroom.
   await search.fill('bed');
-  await expect(panel.getByText('No “bed” in Living')).toBeVisible();
-  await panel.getByRole('button', { name: 'Search every room' }).click();
-  await expect(panel.locator('.furniture-item').first()).toBeVisible();
+  await expect(panel.locator('.furniture-item[data-furniture-type="queen-bed"]')).toBeVisible();
   await expect(panel.locator('.library-empty')).toHaveCount(0);
 
   await search.fill('zebra');
