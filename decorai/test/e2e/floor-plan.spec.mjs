@@ -7299,3 +7299,30 @@ test('a curved wall’s doors and windows are in 3D, the plan check, the PDF and
   await shot(page, 'curve-openings-shared');
   expect(seen.errors).toEqual([]);
 });
+
+test('rounding a corner keeps the doors, windows and thickness of its walls', async ({ page }) => {
+  const seen = await openEditor(page);
+  const plan = square([{ thickness: 30, openings: [{ id: 'd', type: 'door', position: 0.25, width: 150 }, { id: 'n', type: 'window', position: 0.8, width: 100 }] }, { thickness: 30, openings: [{ id: 'g', type: 'window', position: 0.75, width: 150 }] }]);
+  await load(page, plan);
+  await page.locator('#zoom-fit-btn').click();
+  const round = async () => { await tool(page, 'curve'); await page.mouse.click(...await at(page, 16.5, 10)); await page.mouse.click(...await at(page, 20, 13.5)); await tool(page, 'select'); };
+  await round();
+  const walls = async () => (await state(page)).walls;
+  await expect.poll(async () => (await walls()).length).toBe(5);
+  const [top, side, , , curve] = await walls();
+  expect([top, side, curve].map((w) => [w.thickness, w.openings.map((o) => o.id)])).toEqual([[30, ['d']], [30, ['g']], [30, ['n']]]);
+  expect(curve.control).toEqual({ x: 1000, y: 500 });
+  await expect(page.locator('.door-element, .window-element')).toHaveCount(3);
+  await expect(page.locator('.toast')).toHaveCount(0);
+  await shot(page, 'rounded');
+  await undo(page);
+  expect((await walls()).map((w) => w.openings.length)).toEqual([2, 1, 0, 0]);
+  // One with nowhere to go is told of, and undo has it back
+  await load(page, square([{ openings: [{ id: 'd', type: 'garage', position: 0.5, width: 490 }] }]));
+  await round();
+  await expect(page.locator('.toast')).toContainText('The corner is rounded, but');
+  await expect(page.locator('.toast')).toContainText('garage door');
+  await undo(page);
+  expect((await walls())[0].openings).toHaveLength(1);
+  expect(seen.errors).toEqual([]);
+});

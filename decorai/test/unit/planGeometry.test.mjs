@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
-  alongWall, boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, nearestOnWall, openingOn, outerWalls, pieceInBox, planIn3D, wallPieces, roomTextSpot, stairsOver, stairsShape, wallEdges,
+  alongWall, boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, nearestOnWall, openingOn, outerWalls, pieceInBox, planIn3D, roundCorner, wallPieces, roomTextSpot, stairsOver, stairsShape, wallEdges,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
 
@@ -509,4 +509,64 @@ test('a window on a curved wall reaches 3D in a piece of wall its own size, and 
   assert.deepEqual([made.walls[at - 1].stopsAtB, made.walls[at + 1].stopsAtA, wall.stopsAtA], [true, true, undefined]);
   assert.equal(made.rooms.length, 1);
   for (const end of [wall.a, wall.b]) assert.ok(made.rooms[0].points.some((q) => apart(q, end) < 0.05));
+});
+
+/** A 20 by 10 ft room, its walls going around or not, and its top right corner rounded: 5 ft along the top, 4 down the side. */
+function rounded(top, side, { turn = [], thick = [] } = {}) {
+  const walls = [[0, 1], [1, 2], [2, 3], [3, 0]].map((pair, i) => [...(turn.includes(i) ? [...pair].reverse() : pair), { openings: [top, side][i] || [], ...(thick[i] ? { thickness: thick[i] } : {}) }]);
+  const p = plan(box(0, 0, 1000, 500), walls), [a, b] = p.walls;
+  const where = (w) => w.openings.map((o) => ({ id: o.id, ...openingOn(w, o), out: o.swingInvert ? 1 : -1, right: !!o.swingRight }));
+  const before = [...where(a), ...where(b)];
+  const made = roundCorner(p, p.corners[1], [a, { x: 750, y: 0 }], [b, { x: 1000, y: 200 }], newId, (w) => w.thickness || 20);
+  return { p, a, b, made, before, after: p.walls.flatMap(where) };
+}
+/** The hinge's place and the way the door opens, wherever its wall starts. */
+const hung = ({ a, b, dx, dy, out, right }) => ({ hinge: right ? b : a, way: { x: -dy * out, y: dx * out } });
+
+test('rounding a corner: the walls stay, cut short, and a curve as thick joins them', () => {
+  const { p, a, b, made } = rounded([], [], { thick: [30, 30] });
+  assertLinked(p);
+  assert.deepEqual([p.walls.length, p.corners.length, a.id, b.id], [5, 5, 'w0', 'w1']);
+  assert.deepEqual([made.curve.thickness, a.thickness, b.thickness], [30, 30, 30]);
+  assert.deepEqual([made.curve.start.x, made.curve.end.y, made.curve.control], [750, 200, { x: 1000, y: 0 }]);
+  assert.equal(findRooms(p.walls).length, 1);
+  assert.equal(rounded([], [], { thick: [0, 30] }).made.curve.thickness, 30); // the thicker
+  assert.equal(rounded([], []).made.curve.thickness, undefined); // the plan's own
+});
+
+test('rounding a corner keeps its doors and windows: in place on what is left, around the curve if they were past it', () => {
+  for (const turn of [[], [0], [1], [0, 1]]) {
+    const flip = (i, position) => (turn.includes(i) ? 1 - position : position);
+    const door = { id: 'd', type: 'door', width: 150, position: flip(0, 0.3) }, near = { id: 'n', type: 'door', width: 150, swingRight: true, position: flip(0, 0.88) }, glass = { id: 'g', type: 'window', width: 100, sill: 40, position: flip(1, 0.8) };
+    const { made, a, b, before, after } = rounded([door, near], [glass], { turn });
+    assert.deepEqual([made.lost, made.narrowed], [[], []]);
+    assert.deepEqual([a.openings.map((o) => o.id), b.openings.map((o) => o.id), made.curve.openings.map((o) => o.id)], [['d'], ['g'], ['n']], `${turn}`);
+    const at = (list, id) => list.find((o) => o.id === id);
+    for (const id of ['d', 'g']) assert.ok(apart(at(before, id), at(after, id)) < 0.01, `${id} moved, ${turn}`);
+    assert.equal(b.openings[0].sill, 40);
+    assert.ok(Math.abs(at(after, 'n').width - 150) < 0.1);
+    // Still hinged at the same end, and opening to the same side
+    const [was, is] = [hung(at(before, 'n')), hung(at(after, 'n'))];
+    assert.ok(was.way.x * is.way.x + was.way.y * is.way.y > 0.7, `${turn} opens the other way`);
+    const other = (o, h) => (h.hinge === o.a ? o.b : o.a);
+    const along = (o, h) => ({ x: other(o, h).x - h.hinge.x, y: other(o, h).y - h.hinge.y }), [p, q] = [along(at(before, 'n'), was), along(at(after, 'n'), is)];
+    assert.ok(p.x * q.x + p.y * q.y > 0, `${turn} hinged at the other end`);
+  }
+});
+
+test('rounding a corner moves what overhangs the cut, and says what it had to narrow or had no room for', () => {
+  // Across the cut, by its middle still on the wall: it slides back
+  const over = rounded([{ id: 'd', type: 'door', width: 150, position: 0.72 }], []);
+  assert.deepEqual([over.a.openings.length, over.made.curve.openings.length], [1, 0]);
+  assert.ok(Math.abs(over.after[0].b.x - 750) < 0.01 && over.after[0].width === 150);
+  // Nothing overlaps, however many there are
+  const many = rounded([0.1, 0.27, 0.44, 0.61, 0.78, 0.92].map((position, i) => ({ id: `o${i}`, type: 'window', width: 160, position })), [{ id: 's', type: 'window', width: 280, position: 0.4 }]);
+  assert.equal(many.after.length + many.made.lost.length, 7);
+  for (const w of many.p.walls) {
+    const spans = w.openings.map((o) => openingOn(w, o)).sort((p, q) => p.from - q.from);
+    spans.slice(1).forEach((s, i) => assert.ok(s.from > spans[i].to - 2, `${w.id} overlaps`));
+  }
+  const full = rounded([{ id: 'g', type: 'garage', width: 960, position: 0.5 }], []);
+  assert.deepEqual([full.made.lost.length, full.made.narrowed.map((o) => o.id), Math.round(full.after[0].width)], [0, ['g'], 750]);
+  assert.deepEqual(rounded([], [{ id: 'g', type: 'garage', width: 495, position: 0.5 }]).made.lost.map((o) => o.id), ['g']);
 });

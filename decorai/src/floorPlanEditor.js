@@ -6,7 +6,7 @@ import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
     boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, overallLines, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
-    alongWall, isDownStairs, nearestOnWall, openingOn, wallPieces, pieceInBox, roomTextSpot, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
+    alongWall, isDownStairs, nearestOnWall, openingOn, roundCorner, wallPieces, pieceInBox, roomTextSpot, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
@@ -4702,7 +4702,9 @@ const FloorPlanEditor = (() => {
     }
 
     function pickWallPoint(target, pos) {
-        const wall = wallOf(target);
+        // Or on one of its doors or windows
+        const on = target?.closest?.('.door-element, .window-element, .garage-element')?.dataset.wallId;
+        const wall = wallOf(target) || (on && walls.find(w => w.id === on));
         if (!wall || wall.control) return null;
         const proj = projectPointOntoWallLine(wall, pos);
         if (!proj) return null;
@@ -4736,45 +4738,15 @@ const FloorPlanEditor = (() => {
     }
 
     function applyFillet(wA, pA, wB, pB, sharedCorner) {
-        const farA = (wA.start === sharedCorner) ? wA.end : wA.start;
-        const farB = (wB.start === sharedCorner) ? wB.end : wB.start;
-
         addToHistory();
-
-        // Detach the two original walls from their endpoints
-        walls = walls.filter(w => w !== wA && w !== wB);
-        for (const c of [sharedCorner, farA, farB]) {
-            c.walls = c.walls.filter(w => w !== wA && w !== wB);
-        }
-
-        // Create new corners at the two pick points (the curve's endpoints)
-        const cornerP1 = createCorner(pA, { skipHistory: true });
-        const cornerP2 = createCorner(pB, { skipHistory: true });
-
-        // Straight wall stubs from the far endpoints to the pick points
-        createWall(farA, cornerP1);
-        createWall(farB, cornerP2);
-
-        // Curved wall from pA to pB, using the shared corner as the control point
-        const curved = {
-            id: 'wall-' + Date.now() + '-' + Math.random().toString(36).substr(2, 9),
-            start: cornerP1,
-            end: cornerP2,
-            openings: [],
-            control: { x: sharedCorner.x, y: sharedCorner.y }
-        };
-        walls.push(curved);
-        cornerP1.walls.push(curved);
-        cornerP2.walls.push(curved);
-
-        // Remove the shared corner if it's no longer referenced by any wall
-        if (sharedCorner.walls.length === 0) {
-            corners = corners.filter(c => c.id !== sharedCorner.id);
-        }
-
+        const kept = { corners, walls }, { narrowed, lost } = roundCorner(kept, sharedCorner, [wA, pA], [wB, pB], newId, thicknessOf);
+        ({ corners, walls } = kept);
         redrawAll();
+        const some = (list) => (list.length === 1 ? `the ${sortOf(list[0])}` : `${list.length} doors and windows`);
+        const said = [lost.length && `there was no room for ${some(lost)}`, narrowed.length && `${some(narrowed)} had to be made narrower`].filter(Boolean).join(', and ');
+        if (said) showToast(`The corner is rounded, but ${said}. Undo puts it back.`, 'info');
     }
-    
+
     function applyAlignmentSnap(end, excludeStart) {
         let { x, y } = end;
         const alignTh = axisSnapThreshold();
