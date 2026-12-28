@@ -6770,3 +6770,52 @@ test('room names keep off doors and furniture in exported pictures and in the PD
   const [diningAlone, guestAlone] = await where();
   for (const [a, b] of [[dining, diningAlone], [guest, guestAlone]]) expect(Math.hypot(a.x - b.x, a.y - b.y)).toBeGreaterThan(8);
 });
+
+/** Words on a plan that's only to look at that are over doors, furniture, walls or each other, or cut off. */
+const wordsOver = (page, where) => page.evaluate((sel) => {
+  const svg = document.querySelector(sel), box = (el) => { const b = el.getBoundingClientRect(); return { name: el.textContent || el.getAttribute('class'), left: b.left, right: b.right, top: b.top, bottom: b.bottom }; };
+  const area = box(svg), ink = (el) => { const b = box(el), trim = el.hasAttribute('transform') ? 0 : (b.bottom - b.top) * 0.15; return { ...b, top: b.top + trim, bottom: b.bottom - trim }; };
+  const texts = [...svg.querySelectorAll('text')].map(ink), things = [...svg.querySelectorAll('.p-arc, .p-door, image:not([href*="rug"])')].map(box);
+  const hit = (a, b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1;
+  return texts.flatMap((a, i) => [
+    ...(a.left < area.left || a.right > area.right || a.top < area.top || a.bottom > area.bottom ? [`${a.name} is cut off`] : []),
+    ...[...texts.slice(i + 1), ...things].filter((b) => hit(a, b)).map((b) => `${a.name} is over ${b.name}`),
+  ]);
+}, where);
+
+test('a shared plan has its room names clear of doors and furniture, and the home’s whole width and depth', async ({ page }) => {
+  const plan = { ...FURNISHED, roomNames: {}, labels: [{ id: 'l1', x: 640, y: 560, text: 'Dining room' }, { id: 'l2', x: 1500, y: 1120, text: 'Guest bedroom' }] };
+  const seen = await visit(page, publicPlan(plan));
+  const drawing = '#v-drawing svg', sizes = () => page.locator('#v-drawing svg > g > text[font-size]').evaluateAll((all) => all.filter((t) => !t.closest('.p-words')).map((t) => t.textContent));
+  for (const [width, height] of [[1440, 900], [900, 700], [375, 740], [844, 390]]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(300); // it's drawn again at its new size
+    await shot(page, `share-${width}`);
+    expect(await wordsOver(page, drawing), `${width} wide`).toEqual([]);
+    expect(await sizes()).toEqual(["30'"]); // one wall says the depth
+    const text = await page.locator('.p-words text').first().evaluate((t) => 14 * t.getScreenCTM().a);
+    expect(text).toBeGreaterThanOrEqual(8.9);
+  }
+  expect(seen.errors).toEqual([]);
+});
+
+test('a shared plan gives both the width and the depth when no wall does, in its own units, and a simple room neither', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await visit(page, publicPlan({ ...CLOSETS, unit: 'm' }));
+  const lengths = page.locator('#v-drawing .p-length'), text = page.locator('#v-drawing svg > g:not(.p-words) > text');
+  await expect(text).toHaveText(['12.19m', '8.53m']);
+  await expect(lengths).toHaveCount(6);
+  // Narrow rooms give only what there's space for, and all of it again with more
+  expect(await wordsOver(page, '#v-drawing svg')).toEqual([]);
+  const hall = page.locator('.p-words', { hasText: '3.3 sq m' }).locator('text');
+  await expect(hall).toHaveText(['3.3 sq m']);
+  await shot(page, 'share-closets');
+  await page.setViewportSize({ width: 3000, height: 1900 });
+  await expect(hall).toHaveText(['0.91m × 3.66m', '3.3 sq m']);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(hall).toHaveText(['3.3 sq m']);
+  await page.unrouteAll();
+  await visit(page, publicPlan(square()));
+  await expect(page.locator('.p-room')).toHaveCount(1);
+  await expect(lengths).toHaveCount(0);
+});

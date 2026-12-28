@@ -9,3 +9,4 @@
 .p-name { font-weight: 600; fill: #201e1a; }
 .p-text { fill: #6b6355; }
 .p-drawing text { text-anchor: middle; paint-order: stroke; stroke: #fff; stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
+.p-length { stroke: #6b6355; stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }

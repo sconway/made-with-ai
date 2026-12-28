@@ -13,7 +13,7 @@ let unit = 'ft', shown = null, live = null, walkingAt = null, startedAt = null;
 
 function showFloor(floor) {
     shown = floor;
-    floor.el ||= drawFloor(floor, unit, walkTo);
+    floor.el ||= drawFloor(floor, unit, { onRoom: walkTo, overall: true });
     $('v-drawing').replaceChildren(floor.el);
     fitWords(floor.el);
     for (const button of $('v-floors').children) button.setAttribute('aria-pressed', String(button.dataset.floor === floor.id));

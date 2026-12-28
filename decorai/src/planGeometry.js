@@ -350,6 +350,55 @@ export function edgeCrosses({ a, b, half }, box) {
     return from < to;
 }
 
+/**
+ * What each door takes up when it's open, as boxes: those in `walls`, and those standing on their own, which have a
+ * bar `thickness` thick for a wall.
+ */
+export function doorBoxes(walls, free, { perFoot, thickness }) {
+    const inWalls = walls.flatMap(({ start, end, openings }) => (openings || []).map((o) => {
+        const long = Math.hypot(end.x - start.x, end.y - start.y), at = (t) => ({ x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t });
+        return { door: o, a: at(o.position - o.width / 2 / long), b: at(o.position + o.width / 2 / long), bar: 0 };
+    }));
+    return [...inWalls, ...free.map((o) => ({ door: o, a: o.start, b: o.end, bar: thickness / 2 }))].filter(({ door }) => door.type === 'door').map(({ door, a, b, bar }) => {
+        const long = Math.hypot(b.x - a.x, b.y - a.y) || 1, out = doorShape(door, long, 0, perFoot).out * (door.swingInvert ? -1 : 1) / long;
+        const off = { x: (b.y - a.y) * out, y: (a.x - b.x) * out };
+        const xs = [a.x, b.x, a.x + off.x, b.x + off.x], ys = [a.y, b.y, a.y + off.y, b.y + off.y];
+        return { left: Math.min(...xs) - bar, right: Math.max(...xs) + bar, top: Math.min(...ys) - bar, bottom: Math.max(...ys) + bar };
+    });
+}
+
+/** What a piece of furniture takes up, turned as it is. */
+export function furnitureBox({ x, y, width, height, rotation = 0 }) {
+    const turn = rotation * Math.PI / 180, cos = Math.abs(Math.cos(turn)), sin = Math.abs(Math.sin(turn));
+    const w = (width * cos + height * sin) / 2, h = (width * sin + height * cos) / 2;
+    return { left: x + width / 2 - w, right: x + width / 2 + w, top: y + height / 2 - h, bottom: y + height / 2 + h };
+}
+
+/**
+ * Where the whole building's width goes below it and its depth to its left, past anything there: each is how `long`,
+ * its `lines` with their end ticks, and the middle of its text, `turned` to read upward for the depth.
+ * @param {ReturnType<typeof buildingSize>} building
+ * @param {{ half: number, boxes: Array<{ left, right, top, bottom }>, size: number }} around half the walls' thickness, what's drawn, and the text's size
+ */
+export function overallLines(building, { half, boxes, size }) {
+    if (!building) return [];
+    const { left, right, top, bottom, across, down } = building, gap = size * 0.5, text = size * 1.4, tick = size * 0.25, out = [];
+    // Outward from the wall, past each thing in the way
+    const past = (from, spans) => spans.sort((p, q) => p[0] - q[0]).reduce((at, [near, far]) => (near < at + text && far > at - gap ? far + gap : at), from + half + gap);
+    const add = (long, [x1, y1], [x2, y2], more) => out.push({
+        long, ...more, lines: [{ x1, y1, x2, y2 }, ...[[x1, y1], [x2, y2]].map(([x, y]) => ({ x1: x - tick, y1: y + tick, x2: x + tick, y2: y - tick }))],
+    });
+    if (across) {
+        const y = past(bottom, boxes.filter((b) => b.right > left && b.left < right).map((b) => [b.top, b.bottom]));
+        add(right - left, [left, y], [right, y], { x: (left + right) / 2, y: y + size * 0.8, turned: false });
+    }
+    if (down) {
+        const x = -past(-left, boxes.filter((b) => b.bottom > top && b.top < bottom).map((b) => [-b.right, -b.left]));
+        add(bottom - top, [x, top], [x, bottom], { x: x - size * 0.8, y: (top + bottom) / 2, turned: true });
+    }
+    return out;
+}
+
 const SPOTS = 24; // places to try each way across a room
 
 /**
