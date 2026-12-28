@@ -6900,3 +6900,58 @@ test('stairs on a shared plan have their steps, an arrow, and UP or DN the right
   expect(sheet.words.filter((w) => w === 'UP' || w === 'DN').sort()).toEqual(['DN', 'DN', 'UP', 'UP']);
   expect(seen.errors).toEqual([]);
 });
+
+test('stairs in the editor go up or down, with a label that stays level and clear, and 3D shows the difference', async ({ page }) => {
+  const seen = await openEditor(page);
+  const stairs = (id, x, y, more) => ({ id, typeId: 'stairs', name: 'Stairs', x, y, width: 300, height: 150, rotation: 0, ...more });
+  await load(page, { ...HOME, furniture: [stairs('a', 600, 600), stairs('b', 600, 950, { rotation: 180, direction: 'down' }), { id: 's', typeId: 'sofa', name: 'Sofa', x: 1500, y: 1000, width: 350, height: 150, rotation: 0 }] });
+  const word = (id) => page.locator(`[data-furniture-id="${id}"] text`), goes = page.getByLabel('Goes:'), one = async (id) => (await state(page)).furniture.find((f) => f.id === id);
+  /** How far the word is from level, and whether the patch behind it covers it. */
+  const look = (id) => word(id).evaluate((t) => {
+    const m = t.getScreenCTM(), a = t.getBoundingClientRect(), b = t.previousElementSibling.getBoundingClientRect();
+    return { turn: Math.abs(Math.atan2(m.b, m.a)) < 0.001, covered: b.left <= a.left + 1 && b.right >= a.right - 1 };
+  });
+  await expect(word('a')).toHaveText('UP');
+  await expect(word('b')).toHaveText('DN');
+  for (const id of ['a', 'b']) expect(await look(id), id).toEqual({ turn: true, covered: true });
+
+  await click(page, 33.5, 21.5); // the sofa
+  await expect(page.locator('#prop-rotation')).toBeVisible();
+  await expect(goes).toBeHidden();
+  await click(page, 15, 13.5);
+  await expect(goes).toHaveValue('up');
+  await goes.selectOption('Down');
+  await expect(word('a')).toHaveText('DN');
+  expect((await one('a')).direction).toBe('down');
+  await expect(goes).toHaveValue('down'); // still selected
+  await undo(page);
+  await expect(word('a')).toHaveText('UP');
+  expect((await one('a')).direction ?? 'up').toBe('up');
+
+  // Turned, the word stays level
+  await click(page, 15, 13.5);
+  await goes.selectOption('Down');
+  await page.locator('#rotate-right-btn').click();
+  expect((await one('a')).rotation).toBe(90);
+  expect(await look('a')).toEqual({ turn: true, covered: true });
+  await expect(word('a')).toHaveText('DN');
+  await shot(page, 'editor-stairs');
+  const { pages: [sheet] } = await exportPdf(page);
+  expect(sheet.words.filter((w) => w === 'UP' || w === 'DN')).toEqual(['DN', 'DN']);
+
+  // In 3D only stairs going up rise from this floor and open the one above
+  const built = await page.evaluate(async () => {
+    const { buildFloor, stairwells, roomBrief } = await import('/src/room3d/scene.js'), { Box3 } = await import('/node_modules/.vite/deps/three.js');
+    const points = [[0, 0], [20, 0], [20, 20], [0, 20]].map(([x, y]) => ({ x, y })), room = { id: 'r', key: 'r', name: 'Hall', points };
+    return ['up', 'down'].map((direction) => {
+      const plan = { rooms: [room], walls: [], unit: 'ft', ceiling: 9, furniture: [{ typeId: 'stairs', cx: 10, cy: 10, w: 10, h: 3, rotation: 0, ...(direction === 'down' && { direction }) }] };
+      const { root, dispose } = buildFloor(plan, { open: true });
+      let top = 0;
+      root.traverse((o) => { if (o.userData.piece) top = Math.max(top, new Box3().setFromObject(o).max.y); });
+      dispose();
+      return { top: Math.round(top), wells: stairwells(plan).length, said: /going down/.test(roomBrief(plan, room, { label: 'From the door' })) };
+    });
+  });
+  expect(built).toEqual([{ top: 9, wells: 1, said: false }, { top: 0, wells: 0, said: true }]);
+  expect(seen.errors ?? []).toEqual([]);
+});

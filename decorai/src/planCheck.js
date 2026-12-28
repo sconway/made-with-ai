@@ -57,10 +57,10 @@ export function checkPlan({ floors, unit }) {
             for (const spot of tightSpots(room, name, own.filter((d) => !stuck.has(d)), free, walls)) {
                 add('tight', spot.none ? `No clear way through ${name}` : `A narrow way through ${name}`, `${spot.none ? 'There’s no room to get' : `Only about ${long(spot.width)} to get`} to the ${listed(spot.to)}. Aim for ${long(3)} or more.`, spot, spot.piece ? { pieceId: spot.piece.id } : {});
             }
-            const { windows, doors: ways, furniture } = describeRoom(in3D, room), middle = middleOf(room.points);
-            if (doors.length && !ways.length && !furniture[furnitureLabel('stairs')]) add('door', `${name} has no door`, 'Add a door or an opening, so there’s a way in.', middle);
-            const beds = in3D.furniture.some((f) => /-bed$|^crib$/.test(f.typeId) && pointInPolygon(f.cx, f.cy, room.points));
-            if ((beds || /\bbedroom\b/i.test(name)) && !windows.length) add('window', `${name} has no window`, 'Building codes usually ask for one in a bedroom, big enough to get out of in a fire.', middle);
+            const { windows, doors: ways } = describeRoom(in3D, room), middle = middleOf(room.points);
+            const has = (kind) => in3D.furniture.some((f) => kind.test(f.typeId) && pointInPolygon(f.cx, f.cy, room.points));
+            if (doors.length && !ways.length && !has(/^stairs$/)) add('door', `${name} has no door`, 'Add a door or an opening, so there’s a way in.', middle);
+            if ((has(/-bed$|^crib$/) || /\bbedroom\b/i.test(name)) && !windows.length) add('window', `${name} has no window`, 'Building codes usually ask for one in a bedroom, big enough to get out of in a fire.', middle);
         }
         return issues;
     });

@@ -47,13 +47,11 @@ function drawPiece(layer, f, outlines) {
     const plain = () => make(g, 'rect', { width: f.width, height: f.height, class: 'p-piece' });
     if (f.typeId === 'stairs') {
         plain();
-        const { steps, arrow, label: { text, size, x, y } } = stairsShape(f.width, f.height, FOOT, f.direction);
+        const { steps, arrow, back, level, label: { text, size, x, y } } = stairsShape(f.width, f.height, FOOT, f);
         for (const ends of steps) make(g, 'line', { class: 'p-step', ...ends });
         make(g, 'path', { class: 'p-arrow', d: arrow });
-        // Level on the page, whichever way the stairs are turned
-        const level = { transform: `rotate(${-f.rotation} ${x} ${y})` };
-        make(g, 'rect', { class: 'p-way-back', x: x - size * 0.8, y: y - size * 0.55, width: size * 1.6, height: size * 1.1, ...level }); // no step runs through the word
-        make(g, 'text', { class: 'p-way', x, y, 'font-size': size, 'text-anchor': 'middle', 'dominant-baseline': 'central', ...level }, text);
+        make(g, 'rect', { class: 'p-way-back', ...back, transform: level });
+        make(g, 'text', { class: 'p-way', x, y, 'font-size': size, 'text-anchor': 'middle', 'dominant-baseline': 'central', transform: level }, text);
         return;
     }
     if (outlines) {

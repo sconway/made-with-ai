@@ -399,20 +399,28 @@ export function overallLines(building, { half, boxes, size }) {
     return out;
 }
 
+/** Stairs that leave this floor for the one below. */
+export const isDownStairs = (piece) => piece.typeId === 'stairs' && piece.direction === 'down';
+
 /**
  * What to draw in a flight of stairs `w` by `h`, whose steps go along its longer side: the edge of each step
  * ({ x1, y1, x2, y2 }), an `arrow` the way it goes, as path data, and `label`, what it says at the arrow's tail.
+ * `back` is the space to clear behind the label, or a step runs through it, and `level` keeps both level on the
+ * plan when the stairs are turned by `rotation`.
  */
-export function stairsShape(w, h, perFoot, direction) {
+export function stairsShape(w, h, perFoot, { direction, rotation = 0 } = {}) {
     const along = w >= h, long = along ? w : h, short = along ? h : w, count = Math.max(2, Math.floor(long / (perFoot * 11 / 12))), step = long / count;
     const steps = Array.from({ length: count - 1 }, (_, i) => { const at = (i + 1) * step; return along ? { x1: at, y1: 0, x2: at, y2: h } : { x1: 0, y1: at, x2: w, y2: at }; });
     const cx = w / 2, cy = h / 2, reach = long * 0.3, head = Math.min(short * 0.25, step * 0.6, 12), size = Math.max(6, Math.min(short * 0.28, 14));
     const [x1, y1] = along ? [cx + reach, cy] : [cx, cy - reach];
+    const x = along ? cx - reach - size * 0.9 : cx, y = along ? cy : cy + reach + size * 0.9;
     return {
         steps,
+        level: `rotate(${-rotation} ${x} ${y})`,
+        back: { x: x - size * 0.8, y: y - size * 0.55, width: size * 1.6, height: size * 1.1 },
         arrow: along ? `M ${cx - reach} ${cy} L ${x1} ${cy} M ${x1 - head} ${cy - head * 0.6} L ${x1} ${cy} L ${x1 - head} ${cy + head * 0.6}`
             : `M ${cx} ${cy + reach} L ${cx} ${y1} M ${cx - head * 0.6} ${y1 + head} L ${cx} ${y1} L ${cx + head * 0.6} ${y1 + head}`,
-        label: { text: direction === 'down' ? 'DN' : 'UP', size, x: along ? cx - reach - size * 0.9 : cx, y: along ? cy : cy + reach + size * 0.9 },
+        label: { text: direction === 'down' ? 'DN' : 'UP', size, x, y },
     };
 }
 
@@ -853,7 +861,7 @@ export function planIn3D({ walls, furniture, labels, freeformOpenings, roomNames
         }), freeformOpenings.map((o) => ({ start: at(o.start), end: at(o.end), ...lookOf(o, ft) })), ft(thickness)),
         unit,
         ceiling: ceilingHeight(ft(ceiling)),
-        furniture: furniture.map((f) => ({ typeId: f.typeId, cx: ft(f.x + f.width / 2), cy: ft(f.y + f.height / 2), w: ft(f.width), h: ft(f.height), rotation: f.rotation || 0 })),
+        furniture: furniture.map((f) => ({ typeId: f.typeId, cx: ft(f.x + f.width / 2), cy: ft(f.y + f.height / 2), w: ft(f.width), h: ft(f.height), rotation: f.rotation || 0, ...(isDownStairs(f) && { direction: 'down' }) })),
     };
     // Free labels sitting in an unnamed room name it; otherwise guess from what's in it
     for (const room of plan.rooms) {

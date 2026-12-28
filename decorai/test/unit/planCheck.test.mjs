@@ -104,3 +104,10 @@ test('a big, full floor is checked quickly', () => {
   const took = performance.now() - from;
   assert.ok(took < 1500, `${took} ms`);
 });
+
+test('a room reached by stairs has a way in, whether they go up or down', () => {
+  const beside = plan({}), corners = [[14, 0], [28, 0], [28, 12], [14, 12]].map(([x, y], i) => ({ id: `d${i}`, x: x * 50 + 100, y: y * 50 }));
+  const closed = { ...beside, corners: [...beside.corners, ...corners], walls: [...beside.walls, ...corners.map((c, i) => ({ id: `v${i}`, startId: c.id, endId: corners[(i + 1) % 4].id, openings: [] }))] };
+  const said = (stairs) => checkPlan(readPlan({ ...closed, furniture: stairs ? [{ id: 's', typeId: 'stairs', name: 'Stairs', x: 1000, y: 200, width: 300, height: 150, rotation: 0, ...stairs }] : [] })).filter((i) => /no door/.test(i.title)).length;
+  assert.deepEqual([said(null), said({ direction: 'up' }), said({ direction: 'down' })], [1, 0, 0]);
+});

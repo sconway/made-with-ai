@@ -3,7 +3,7 @@
 // inside ONE room. Neighboring rooms show through doorways, windows read as daylight, and the
 // image model gets an accurate blockout of the room to turn into a photograph.
 import * as THREE from 'three';
-import { CEILING_FT, ceilingHeight, doorKind, doorShape, furnitureFootprint, isOutOfTheWay, openingHeights } from '../planGeometry.js';
+import { CEILING_FT, ceilingHeight, doorKind, doorShape, furnitureFootprint, isDownStairs, isOutOfTheWay, openingHeights } from '../planGeometry.js';
 import { furnitureParts } from './furniture.js';
 import { floorOf, floorPicture, paintOf } from './finishes.js';
 
@@ -35,6 +35,7 @@ const FURNITURE_LABELS = {
 const SHAPED = new Set(['sectional', 'corner-desk', 'side-table', 'round-table', 'dining-set', 'bar-stool', 'area-rug', 'round-rug', 'chandelier',
     'ceiling-fan', 'floor-lamp', 'freestanding-tub', 'walk-in-shower', 'conference-table', 'bunk-bed', 'pool-table', 'fireplace', 'piano']);
 
+const labelOf = (piece) => (isDownStairs(piece) ? 'stairwell going down' : furnitureLabel(piece.typeId));
 export function furnitureLabel(typeId) { return FURNITURE_LABELS[typeId] || String(typeId).replace(/-/g, ' '); }
 
 function furnitureColor(typeId) {
@@ -136,7 +137,7 @@ export function describeRoom(plan, room) {
     }
     const items = plan.furniture.filter(f => pointInPolygon(f.cx, f.cy, room.points));
     const counts = {};
-    for (const f of items) counts[furnitureLabel(f.typeId)] = (counts[furnitureLabel(f.typeId)] || 0) + 1;
+    for (const f of items) counts[labelOf(f)] = (counts[labelOf(f)] || 0) + 1;
     return { widthFt, depthFt, areaFt: polygonArea(room.points), doors, windows, furniture: counts };
 }
 
@@ -292,7 +293,7 @@ export const storeyFt = (plan) => ceilingHeight(plan.ceiling) + BETWEEN_FLOORS_F
 
 /** Where stairs come up through the floor above: their outline on the plan, a hair inside so it clears the walls. */
 export function stairwells(plan) {
-    return plan.furniture.filter(f => f.typeId === 'stairs').map((f) => {
+    return plan.furniture.filter(f => f.typeId === 'stairs' && !isDownStairs(f)).map((f) => {
         const turn = (f.rotation || 0) * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
         const w = Math.max(0.1, f.w / 2 - 0.05), h = Math.max(0.1, f.h / 2 - 0.05);
         return [[-w, -h], [w, -h], [w, h], [-w, h]].map(([x, y]) => ({ x: f.cx + x * cos - y * sin, y: f.cy + x * sin + y * cos }));
@@ -446,6 +447,18 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
     // Furniture in every room (stairs as real steps)
     for (const f of plan.furniture) {
         const rot = (f.rotation || 0) * Math.PI / 180; // clockwise on the plan, once the picture is flipped below
+        if (isDownStairs(f)) {
+            // Its steps are under this floor: a dark opening, unless the floor is open there already
+            if (wells?.some(well => pointInPolygon(f.cx, f.cy, well))) continue;
+            const geo = new THREE.BoxGeometry(f.w, 0.03, f.h);
+            disposables.push(geo);
+            const hole = new THREE.Mesh(geo, mat(0x3a352e));
+            hole.position.set(f.cx, 0.015, -f.cy);
+            hole.rotation.y = rot;
+            hole.userData.piece = f;
+            root.add(hole);
+            continue;
+        }
         if (f.typeId === 'stairs') {
             const run = Math.max(f.w, f.h), width = Math.min(f.w, f.h), alongX = f.w >= f.h;
             const steps = Math.max(4, Math.round(run / (11 / 12)));
@@ -651,7 +664,7 @@ export function roomBrief(plan, room, view) {
         if (items.length) parts.push(`furnished with ${items.join(', ')}`);
     } else if (seen.pieces.length) {
         const kinds = new Map();
-        for (const it of seen.pieces.sort((a, b) => a.x - b.x)) { const k = furnitureLabel(it.piece.typeId); kinds.set(k, [...(kinds.get(k) || []), it]); }
+        for (const it of seen.pieces.sort((a, b) => a.x - b.x)) { const k = labelOf(it.piece); kinds.set(k, [...(kinds.get(k) || []), it]); }
         // A few have their places given, and more than that, like dining chairs, are counted
         const items = [...kinds].flatMap(([k, its]) => (its.length > 3 ? [`${its.length} ${k}s`] : its.map(it => `${aOr(k)} (${placeOf(it)})`)));
         parts.push(`the furniture in view: ${items.join('; ')}`);

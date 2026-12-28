@@ -6,7 +6,7 @@ import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
     boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, overallLines, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
-    roomTextSpot, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
+    isDownStairs, roomTextSpot, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
@@ -594,6 +594,7 @@ const FloorPlanEditor = (() => {
         initLengthField();
         initImageScale();
         document.getElementById('door-reverse-swing-btn')?.addEventListener('click', reverseSelectedDoorSwing);
+        document.getElementById('prop-stairs-way')?.addEventListener('change', (e) => setStairsWay(e.target.value));
         document.getElementById('prop-door-kind')?.addEventListener('change', (e) => setDoorKind(e.target.value));
         const newKind = document.getElementById('door-bar-kind');
         newKind.replaceChildren(...[...document.getElementById('prop-door-kind').options].map(o => o.cloneNode(true)));
@@ -6655,18 +6656,19 @@ const FloorPlanEditor = (() => {
     }
 
     function buildStairsBody(item) {
-        const { steps, arrow, label } = stairsShape(item.width, item.height, scale, item.direction), { ink, inkMuted } = canvas();
+        const { steps, arrow, back, level, label } = stairsShape(item.width, item.height, scale, item), { ink, inkMuted } = canvas();
         const make = (tag, attributes) => {
             const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
             for (const [name, value] of Object.entries(attributes)) el.setAttribute(name, value);
             return el;
         };
-        const said = make('text', { 'font-size': label.size, 'font-family': 'sans-serif', fill: ink, 'text-anchor': 'middle', 'dominant-baseline': 'middle', x: label.x, y: label.y });
+        const said = make('text', { 'font-size': label.size, 'font-family': 'sans-serif', fill: ink, 'text-anchor': 'middle', 'dominant-baseline': 'central', x: label.x, y: label.y, transform: level });
         said.textContent = label.text;
         return [
             make('rect', { x: 0, y: 0, width: item.width, height: item.height, fill: 'white', stroke: ink, 'stroke-width': 1 }),
             ...steps.map(ends => make('line', { ...ends, stroke: inkMuted, 'stroke-width': 0.6 })),
             make('path', { d: arrow, stroke: ink, 'stroke-width': 1, fill: 'none', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+            make('rect', { ...back, fill: 'white', stroke: 'none', transform: level }),
             said,
         ];
     }
@@ -6782,6 +6784,7 @@ const FloorPlanEditor = (() => {
         const el = furnitureLayer.querySelector(`[data-furniture-id="${item.id}"]`);
         if (el) {
             el.setAttribute('transform', `translate(${item.x}, ${item.y}) rotate(${item.rotation}, ${item.width / 2}, ${item.height / 2})`);
+            if (item.typeId === 'stairs') el.replaceChildren(...buildFurnitureBody(item)); // their label stays level
         }
         
         // Update properties panel if visible
@@ -8145,7 +8148,7 @@ const FloorPlanEditor = (() => {
         if (!panel) return;
         panel.classList.remove('hidden');
         document.getElementById('property-item-name').textContent = name;
-        for (const row of ['length', 'width', 'height', 'tall', 'sill', 'same-heights', 'rotation', 'rotate-buttons', 'door-kind', 'door-swing']) {
+        for (const row of ['length', 'width', 'height', 'tall', 'sill', 'same-heights', 'rotation', 'rotate-buttons', 'stairs-way', 'door-kind', 'door-swing']) {
             document.getElementById(`property-row-${row}`).style.display = rows.includes(row) ? '' : 'none';
         }
         for (const row of ['width', 'height']) {
@@ -8156,7 +8159,8 @@ const FloorPlanEditor = (() => {
     const sizeValue = (px) => String(+fromFeet(px / scale, unit).toFixed(2));
 
     function showProperties(item) {
-        openProperties(item.name || '', ['width', 'height', 'rotation', 'rotate-buttons']);
+        openProperties(item.name || '', ['width', 'height', 'rotation', 'rotate-buttons', ...(item.typeId === 'stairs' ? ['stairs-way'] : [])]);
+        document.getElementById('prop-stairs-way').value = isDownStairs(item) ? 'down' : 'up';
         document.getElementById('prop-width').value = sizeValue(item.width);
         document.getElementById('prop-height').value = sizeValue(item.height);
         document.getElementById('prop-rotation').value = Math.round(item.rotation);
@@ -8242,6 +8246,16 @@ const FloorPlanEditor = (() => {
         if (feet === undefined) delete opening[key];
         else opening[key] = feet * scale;
         redrawAll(); // the same on the plan, but not in 3D
+    }
+
+    /** Whether the selected stairs go up from this floor, or down. */
+    function setStairsWay(way) {
+        const { type, element } = selectedElement || {};
+        if (type !== 'furniture' || element.typeId !== 'stairs' || (way === 'down') === isDownStairs(element)) return;
+        addToHistory();
+        element.direction = way;
+        redrawFurniture();
+        reapplySelectionHighlights();
     }
 
     const openingWidth = (o) => (o.width ?? (o.start && o.end ? Math.hypot(o.end.x - o.start.x, o.end.y - o.start.y) : 0));

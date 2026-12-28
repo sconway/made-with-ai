@@ -394,7 +394,7 @@ test('a room’s text goes as near its middle as it is clear of walls, doors and
 });
 
 test('stairs have a step about every 11 inches along their longer side, and say which way they go', () => {
-  const flat = stairsShape(500, 150, 50, 'up'), tall = stairsShape(150, 500, 50, 'down');
+  const flat = stairsShape(500, 150, 50, { direction: 'up' }), tall = stairsShape(150, 500, 50, { direction: 'down', rotation: 90 });
   assert.equal(flat.steps.length, 9); // ten treads
   assert.ok(flat.steps.every((s, i) => s.x1 === s.x2 && Math.abs(s.x1 - 50 * (i + 1)) < 1e-9 && s.y2 === 150));
   assert.ok(tall.steps.every((s) => s.y1 === s.y2 && s.x2 === 150));
@@ -403,4 +403,7 @@ test('stairs have a step about every 11 inches along their longer side, and say 
   assert.ok(flat.label.x < 100 && flat.label.y === 75 && tall.label.y > 400 && tall.label.x === 75);
   assert.match(flat.arrow, /^M 100 75 L 400 75/);
   assert.match(tall.arrow, /^M 75 400 L 75 100/);
+  // The space behind the word is round its middle, and both are turned back about it
+  for (const { back, label } of [flat, tall]) assert.ok(Math.abs(back.x + back.width / 2 - label.x) < 1e-9 && Math.abs(back.y + back.height / 2 - label.y) < 1e-9);
+  assert.equal(tall.level, `rotate(-90 75 ${tall.label.y})`);
 });
