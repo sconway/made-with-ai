@@ -6955,3 +6955,61 @@ test('stairs in the editor go up or down, with a label that stays level and clea
   expect(built).toEqual([{ top: 9, wells: 1, said: false }, { top: 0, wells: 0, said: true }]);
   expect(seen.errors ?? []).toEqual([]);
 });
+
+test('the outline and the turning dot follow a turned piece, one of each, and go round everything in a group', async ({ page }) => {
+  await openEditor(page);
+  const piece = (id, typeId, x, y, width, height, rotation = 0) => ({ id, typeId, name: typeId, x, y, width, height, rotation });
+  await load(page, { ...HOME, furniture: [piece('st', 'stairs', 650, 750, 300, 150), piece('so', 'sofa', 1500, 850, 350, 150, 90)] });
+  const one = async (id) => (await state(page)).furniture.find((f) => f.id === id);
+  const dots = page.locator('.rotation-handle circle, .selection-rotation-handle circle'), outlines = page.locator('.piece-outline, .scale-bbox');
+  /** What's drawn, in plan units: the outline's box, and the dot's middle. */
+  const drawn = async () => {
+    await expect(dots).toHaveCount(1);
+    await expect(outlines).toHaveCount(1);
+    return page.evaluate(() => {
+      const plan = document.getElementById('floor-plan-group').getScreenCTM().inverse(), all = (q, points) => { const el = document.querySelector(q), m = plan.multiply(el.getScreenCTM()); return points(el.getBBox()).map(([x, y]) => new DOMPoint(x, y).matrixTransform(m)); };
+      const corners = all('.piece-outline, .scale-bbox', (b) => [[b.x, b.y], [b.x + b.width, b.y], [b.x + b.width, b.y + b.height], [b.x, b.y + b.height]]), [dot] = all('.rotation-handle circle, .selection-rotation-handle circle', (b) => [[b.x + b.width / 2, b.y + b.height / 2]]);
+      const xs = corners.map((c) => c.x), ys = corners.map((c) => c.y);
+      return { box: [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)].map(Math.round), dot: [dot.x, dot.y].map(Math.round) };
+    });
+  };
+  // Lying down, and then stood up by the button, by typing and by undo: the middle stays at 800, 825
+  await click(page, 16, 16.5);
+  const flat = { box: [644, 744, 956, 906], dot: [800, 725] }, stood = { box: [719, 669, 881, 981], dot: [900, 825] };
+  expect(await drawn()).toEqual(flat);
+  await page.locator('#rotate-right-btn').click();
+  expect(await drawn()).toEqual(stood);
+  await page.locator('#prop-stairs-way').selectOption('Down');
+  expect(await drawn(), 'after a change in the panel').toEqual(stood);
+  await shot(page, 'outline-stairs');
+  await page.locator('#prop-rotation').fill('0');
+  await page.locator('#prop-rotation').press('Enter');
+  expect(await drawn(), 'typed').toEqual(flat);
+
+  // Stairs turned by their dot keep it all the way round, and it can be used again
+  for (const [to, turn] of [[[21, 16.5], 90], [[16, 21.5], 180]]) {
+    const dot = await dots.boundingBox(), end = await at(page, ...to);
+    await page.mouse.move(dot.x + dot.width / 2, dot.y + dot.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(...end, { steps: 8 });
+    await expect(dots).toHaveCount(1);
+    await page.mouse.up();
+    expect((await one('st')).rotation, `to ${turn}`).toBeCloseTo(turn, 0);
+    expect((await drawn()).box).toEqual(turn === 90 ? stood.box : flat.box);
+  }
+  // A selected piece is still dragged by its middle
+  await drag(page, 16, 16.5, 17, 16.5);
+  expect((await one('st')).x).toBeGreaterThan(680);
+  expect((await drawn()).box[0]).toBe(Math.round((await one('st')).x) - 6);
+
+  // Two pieces have one outline round all of both, however they're turned
+  await click(page, 33.5, 18.5);
+  await expect(outlines).toHaveCount(1);
+  const start = await at(page, 17, 16.5);
+  await page.keyboard.down('Shift');
+  await page.mouse.click(...start);
+  await page.keyboard.up('Shift');
+  const { box } = await drawn(), st = await one('st');
+  expect(box).toEqual([Math.round(st.x) - 6, 744, 1756, 1106]);
+  await shot(page, 'outline-group');
+});

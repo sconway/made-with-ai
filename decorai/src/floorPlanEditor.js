@@ -6784,7 +6784,8 @@ const FloorPlanEditor = (() => {
         const el = furnitureLayer.querySelector(`[data-furniture-id="${item.id}"]`);
         if (el) {
             el.setAttribute('transform', `translate(${item.x}, ${item.y}) rotate(${item.rotation}, ${item.width / 2}, ${item.height / 2})`);
-            if (item.typeId === 'stairs') el.replaceChildren(...buildFurnitureBody(item)); // their label stays level
+            // Stairs' label stays level. The handle may be what's turning them, so it's kept
+            if (item.typeId === 'stairs') el.replaceChildren(...buildFurnitureBody(item), ...el.querySelectorAll(':scope > .rotation-handle'));
         }
         
         // Update properties panel if visible
@@ -7012,6 +7013,7 @@ const FloorPlanEditor = (() => {
         }
     }
     
+    /** What shows that one piece is selected, and turns it. It's part of the piece, so it goes and turns with it. */
     function addRotationHandle(item) {
         removeRotationHandle();
         
@@ -7023,10 +7025,17 @@ const FloorPlanEditor = (() => {
         handle.classList.add('rotation-handle');
         handle.dataset.furnitureId = item.id;
         
+        const outline = document.createElementNS('http://www.w3.org/2000/svg', 'rect'), pad = 6;
+        for (const [name, value] of Object.entries({
+            x: -pad, y: -pad, width: item.width + pad * 2, height: item.height + pad * 2, class: 'piece-outline', fill: 'none',
+            stroke: canvas().selectionAlt, 'stroke-width': 1, 'stroke-dasharray': 4, 'vector-effect': 'non-scaling-stroke', 'pointer-events': 'none',
+        })) outline.setAttribute(name, value);
+        handle.appendChild(outline);
+        
         // Line connecting to furniture
         const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
         line.setAttribute('x1', item.width / 2);
-        line.setAttribute('y1', 0);
+        line.setAttribute('y1', -pad);
         line.setAttribute('x2', item.width / 2);
         line.setAttribute('y2', -20);
         line.setAttribute('stroke', canvas().selectionAlt);
@@ -7181,10 +7190,11 @@ const FloorPlanEditor = (() => {
                 hasScalable = true;
             } else if (sel.type === 'furniture') {
                 // Include furniture in bbox for positioning but it won't scale
-                minX = Math.min(minX, sel.element.x);
-                minY = Math.min(minY, sel.element.y);
-                maxX = Math.max(maxX, sel.element.x + sel.element.width);
-                maxY = Math.max(maxY, sel.element.y + sel.element.height);
+                const { x, y } = boxOf(sel.element);
+                minX = Math.min(minX, x[0]);
+                minY = Math.min(minY, y[0]);
+                maxX = Math.max(maxX, x[1]);
+                maxY = Math.max(maxY, y[1]);
             } else if (sel.type === 'opening') {
                 const payload = sel.element;
                 const b = payload.freeform
@@ -7212,6 +7222,7 @@ const FloorPlanEditor = (() => {
     
     function showScaleHandles() {
         removeScaleHandles();
+        if (selectedElements.length === 1 && selectedElements[0].type === 'furniture') return; // it has its own, turned with it: see addRotationHandle
         const bbox = getSelectionBBox();
         if (!bbox) return;
         // Show bbox + rotation for any selection; corner scale handles only when selection has scalable elements
