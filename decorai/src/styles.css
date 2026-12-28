@@ -6275,6 +6275,17 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   stroke-width: 3;
 }
 
+.bend-handle {
+  fill: var(--color-bg-primary);
+  stroke: var(--primary-color);
+  cursor: move;
+  pointer-events: all;
+}
+
+.bend-handle:hover {
+  fill: var(--primary-color);
+}
+
 .scale-handle {
   pointer-events: all;
   transition: fill 0.1s;

@@ -6,7 +6,7 @@ import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
     boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, overallLines, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
-    alongWall, isDownStairs, nearestOnWall, openingOn, roundCorner, wallPieces, pieceInBox, roomTextSpot, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
+    alongWall, bendOf, bendWall, isDownStairs, nearestOnWall, openingOn, roundCorner, wallPieces, pieceInBox, roomTextSpot, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
@@ -591,6 +591,7 @@ const FloorPlanEditor = (() => {
         
         // Properties panel
         document.getElementById('prop-length')?.addEventListener('change', updateSelectedProperties);
+        document.getElementById('prop-depth').addEventListener('change', updateSelectedProperties);
         document.getElementById('prop-width')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('prop-height')?.addEventListener('change', updateSelectedProperties);
         for (const id of ['prop-tall', 'prop-sill']) document.getElementById(id).addEventListener('change', updateSelectedProperties);
@@ -1273,6 +1274,16 @@ const FloorPlanEditor = (() => {
                 return;
             }
             
+            // The dot in the middle of a curved wall, that sets how it bends
+            if (target.closest('.bend-handle')) {
+                const wall = selectedElements[0].element, middle = bendMiddle(wall);
+                beginGesture();
+                isDragging = true;
+                dragTarget = { type: 'bend', element: wall, grab: { x: pos.x - middle.x, y: pos.y - middle.y }, along: bendOf(wall).along };
+                e.preventDefault?.();
+                return;
+            }
+
             // Check if clicking on the selection bounding box (drag to move)
             if (target.classList.contains('scale-bbox')) {
                 beginGesture(); // Save pre-drag state so undo restores positions (not post-drag)
@@ -1662,6 +1673,8 @@ const FloorPlanEditor = (() => {
         if (isDragging && dragTarget) {
             if (dragTarget.type === 'corner') {
                 moveCorner(dragTarget.element, pos);
+            } else if (dragTarget.type === 'bend') {
+                dragBend(pos);
             } else if (dragTarget.type === 'furniture') {
                 if (selectedElements.length > 1) {
                     dragGroup(pos, e.altKey);
@@ -7136,11 +7149,12 @@ const FloorPlanEditor = (() => {
         
         for (const sel of selectedElements) {
             if (sel.type === 'wall') {
-                const w = sel.element;
-                minX = Math.min(minX, w.start.x, w.end.x);
-                minY = Math.min(minY, w.start.y, w.end.y);
-                maxX = Math.max(maxX, w.start.x, w.end.x);
-                maxY = Math.max(maxY, w.start.y, w.end.y);
+                for (const p of wallPoints(sel.element)) {
+                    minX = Math.min(minX, p.x);
+                    minY = Math.min(minY, p.y);
+                    maxX = Math.max(maxX, p.x);
+                    maxY = Math.max(maxY, p.y);
+                }
                 hasScalable = true;
             } else if (sel.type === 'label') {
                 minX = Math.min(minX, sel.element.x);
@@ -7180,6 +7194,22 @@ const FloorPlanEditor = (() => {
         return { x: minX, y: minY, width: maxX - minX, height: maxY - minY, hasScalable };
     }
     
+    /** The middle of a wall's curve. */
+    function bendMiddle(wall) {
+        const { deep, along, u } = bendOf(wall);
+        return { x: (wall.start.x + wall.end.x) / 2 + u.x * along - u.y * deep, y: (wall.start.y + wall.end.y) / 2 + u.y * along + u.x * deep };
+    }
+
+    /** Bend the wall so the middle of its curve is under the pointer: as deep as the grid has it, and even, or as lopsided as it was, when it's nearly that. */
+    function dragBend(pos) {
+        const { element: wall, grab, along: was } = dragTarget, { u } = bendOf(wall);
+        const x = pos.x - grab.x - (wall.start.x + wall.end.x) / 2, y = pos.y - grab.y - (wall.start.y + wall.end.y) / 2;
+        const deep = x * -u.y + y * u.x, along = x * u.x + y * u.y, step = gridStepFeet(unit) * scale;
+        const near = [was, 0].find(v => Math.abs(along - v) < axisSnapThreshold());
+        // Where its doors and windows wouldn't fit, it stays as it was
+        if (bendWall(wall, { deep: snapToGrid ? Math.round(deep / step) * step : deep, along: near ?? along })) redrawAll();
+    }
+
     function showScaleHandles() {
         removeScaleHandles();
         if (selectedElements.length === 1 && selectedElements[0].type === 'furniture') return; // it has its own, turned with it: see addRotationHandle
@@ -7232,6 +7262,16 @@ const FloorPlanEditor = (() => {
             }
         }
         
+        // How a curved wall bends. It stays while it's dragged, even through straight
+        const bent = selectedElements.length === 1 && selectedElements[0].type === 'wall' && selectedElements[0].element;
+        const addBendHandle = () => {
+            if (!bent || !(bent.control || (isDragging && dragTarget?.type === 'bend'))) return;
+            const middle = bendMiddle(bent), dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+            for (const [name, value] of Object.entries({ cx: middle.x, cy: middle.y, r: (matchMedia('(pointer: coarse)').matches ? 13 : 8) / zoom, 'stroke-width': 2.5 / zoom, class: 'scale-handle-group bend-handle' })) dot.setAttribute(name, value);
+            dot.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'title')).textContent = 'Drag to change the bend';
+            floorPlanGroup.appendChild(dot);
+        };
+
         // Images, doors and windows don't turn
         if (!selectedElements.some(sel => ['wall', 'label', 'furniture'].includes(sel.type))) {
             showSelectionActions(bbox);
@@ -7262,6 +7302,7 @@ const FloorPlanEditor = (() => {
         circle.setAttribute('stroke-width', 1.5 / zoom);
         rotGroup.appendChild(circle);
         floorPlanGroup.appendChild(rotGroup);
+        addBendHandle();
         
         showSelectionActions(bbox);
     }
@@ -7366,11 +7407,12 @@ const FloorPlanEditor = (() => {
     }
     
     function snapshotPositions() {
-        const snap = { corners: {}, furniture: {}, labels: {}, referenceImages: {} };
+        const snap = { corners: {}, controls: {}, furniture: {}, labels: {}, referenceImages: {} };
         const seenCorners = new Set();
         
         for (const sel of selectedElements) {
             if (sel.type === 'wall') {
+                if (sel.element.control) snap.controls[sel.element.id] = { ...sel.element.control };
                 for (const c of [sel.element.start, sel.element.end]) {
                     if (!seenCorners.has(c.id)) {
                         snap.corners[c.id] = { x: c.x, y: c.y };
@@ -7440,6 +7482,8 @@ const FloorPlanEditor = (() => {
         // Scale wall corners (not furniture size)
         for (const sel of selectedElements) {
             if (sel.type === 'wall') {
+                const bend = snap.controls[sel.element.id];
+                if (bend) sel.element.control = { x: anchorX + (bend.x - anchorX) * finalSx, y: anchorY + (bend.y - anchorY) * finalSy };
                 for (const c of [sel.element.start, sel.element.end]) {
                     if (snap.corners[c.id]) {
                         c.x = anchorX + (snap.corners[c.id].x - anchorX) * finalSx;
@@ -7738,6 +7782,7 @@ const FloorPlanEditor = (() => {
         for (const sel of selectedElements) {
             if (sel.type === 'wall') {
                 const wall = sel.element;
+                if (wall.control) wall.control = rotatePointAround(wall.control.x, wall.control.y, cx, cy, degrees);
                 for (const corner of [wall.start, wall.end]) {
                     if (movedCornerIds.has(corner.id)) continue;
                     movedCornerIds.add(corner.id);
@@ -8111,7 +8156,7 @@ const FloorPlanEditor = (() => {
         if (!panel) return;
         panel.classList.remove('hidden');
         document.getElementById('property-item-name').textContent = name;
-        for (const row of ['length', 'width', 'height', 'tall', 'sill', 'same-heights', 'rotation', 'rotate-buttons', 'stairs-way', 'door-kind', 'door-swing']) {
+        for (const row of ['length', 'depth', 'width', 'height', 'tall', 'sill', 'same-heights', 'rotation', 'rotate-buttons', 'stairs-way', 'door-kind', 'door-swing']) {
             document.getElementById(`property-row-${row}`).style.display = rows.includes(row) ? '' : 'none';
         }
         for (const row of ['width', 'height']) {
@@ -8132,7 +8177,8 @@ const FloorPlanEditor = (() => {
     const wallLengthOf = (wall) => alongWall(wall).long;
 
     function showPropertiesForWall(wall) {
-        openProperties(wall.control ? 'Curved wall' : 'Wall', ['length']);
+        openProperties(wall.control ? 'Curved wall' : 'Wall', wall.control ? ['length', 'depth'] : ['length']);
+        document.getElementById('prop-depth').value = depthOf(wall);
         const field = document.getElementById('prop-length');
         field.value = formatLength(alongWall(wall).long / scale, unit, 1);
         field.readOnly = !!wall.control; // it goes by where its ends are and how far it bends
@@ -8315,10 +8361,34 @@ const FloorPlanEditor = (() => {
                 redrawAll();
             }
         } else if (type === 'wall') {
-            setWallLength(element, e.target.value);
+            if (field === 'prop-depth') setWallDepth(element, e.target.value);
+            else setWallLength(element, e.target.value);
         }
         // Show what was kept.
         reapplySelectionHighlights();
+    }
+
+    /** How far a curved wall bows, as its panel says it. */
+    const depthOf = (wall) => formatLength(Math.abs(bendOf(wall).deep) / scale, unit, 1);
+
+    function setWallDepth(wall, text) {
+        if (!wall.control || text.trim() === depthOf(wall)) return;
+        const feet = /^\s*0+([.,]0*)?\s*('|"|ft|in|m|cm)?\s*$/.test(text) ? 0 : parseLength(text, unit), { deep, across } = bendOf(wall);
+        if (feet === null) {
+            showToast(unit === 'm' ? 'Type a depth like 0.8 or 80 cm, or 0 for a straight wall.' : 'Type a depth like 2\' 6" or 2.5, or 0 for a straight wall.', 'error');
+            return;
+        }
+        if (feet * scale > across + 0.5) {
+            showToast(`This wall can bow as far as its ends are apart: ${formatLength(across / scale, unit)}.`, 'error');
+            return;
+        }
+        const before = saveState();
+        if (!bendWall(wall, { deep: feet * scale * (deep < 0 ? -1 : 1) })) {
+            showToast('That depth doesn\u2019t fit the doors and windows on this wall.', 'error');
+            return;
+        }
+        pushHistory(before);
+        redrawAll();
     }
 
     function setWallLength(wall, text) {
@@ -9724,7 +9794,7 @@ const FloorPlanEditor = (() => {
         moveLengthField();
         drawMeasure();
         drawFrame();
-        if (handlesZoom !== zoom && onlyImagesSelected() && document.querySelector('.scale-handle')) showScaleHandles();
+        if (handlesZoom !== zoom && (onlyImagesSelected() ? document.querySelector('.scale-handle') : document.querySelector('.bend-handle'))) showScaleHandles();
         // Keep grid sized to fill viewport regardless of pan/zoom
         const gridBg = document.getElementById('grid-background');
         const wrapper = document.getElementById('layout-canvas-wrapper');

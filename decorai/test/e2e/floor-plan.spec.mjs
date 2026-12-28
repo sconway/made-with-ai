@@ -7326,3 +7326,100 @@ test('rounding a corner keeps the doors, windows and thickness of its walls', as
   expect((await walls())[0].openings).toHaveLength(1);
   expect(seen.errors).toEqual([]);
 });
+
+test('a curved wall’s bend is changed by its handle or by typing its depth', async ({ page }) => {
+  const seen = await openEditor(page);
+  const plan = square([{}, { control: { x: 1300, y: 750 }, openings: [{ id: 'w', type: 'window', position: 0.5, width: 150 }] }]);
+  await load(page, plan);
+  await page.locator('#zoom-fit-btn').click();
+  const bend = async () => (await state(page)).walls[1].control, depth = page.locator('#prop-depth'), handle = page.locator('.bend-handle'), name = page.locator('#property-item-name');
+  await page.mouse.click(...await at(page, 21.9, 12));
+  await expect(name).toHaveText('Curved wall');
+  await expect(depth).toHaveValue("3'");
+  await expect(handle).toHaveCount(1);
+  await shot(page, 'bend-handle');
+  // Dragged shallower, onto the grid, and even though the pointer wanders
+  await drag(page, 23, 15, 21.55, 15.1);
+  expect(await bend()).toEqual({ x: 1150, y: 750 });
+  await expect(depth).toHaveValue("1' 6\"");
+  await undo(page);
+  expect(await bend()).toEqual({ x: 1300, y: 750 });
+  // Inward, through straight, in one step
+  await page.mouse.click(...await at(page, 21.9, 12));
+  await drag(page, 23, 15, 19, 15);
+  expect(await bend()).toEqual({ x: 900, y: 750 });
+  await undo(page);
+  // Typed, keeping its side; and what can't be says so
+  await page.mouse.click(...await at(page, 21.9, 12));
+  const type = async (text) => { await depth.fill(text); await depth.press('Enter'); };
+  await type("2'");
+  expect(await bend()).toEqual({ x: 1200, y: 750 });
+  await expect(page.locator('#prop-length')).toHaveValue(/^1[01]' /);
+  await type('deep');
+  await expect(page.locator('.toast')).toContainText('Type a depth like');
+  await expect(depth).toHaveValue("2'");
+  await type('11');
+  await expect(page.locator('.toast').last()).toContainText("as far as its ends are apart: 10'");
+  expect(await bend()).toEqual({ x: 1200, y: 750 });
+  await type('0');
+  expect(await bend()).toBeNull();
+  await expect(name).toHaveText('Wall');
+  await expect(handle).toHaveCount(0);
+  await expect(page.locator('#property-row-depth')).toBeHidden();
+  await expect(page.locator('.window-element')).toHaveCount(1);
+  await undo(page);
+  expect(await bend()).toEqual({ x: 1200, y: 750 });
+  // Not on a straight wall, or in what's exported
+  await page.mouse.click(...await at(page, 13, 10));
+  await expect(name).toHaveText('Wall');
+  await expect(handle).toHaveCount(0);
+  await page.locator('#unit-select').selectOption('m');
+  await page.mouse.click(...await at(page, 21.4, 12));
+  await expect(depth).toHaveValue('0.61m');
+  const download = page.waitForEvent('download');
+  await page.locator('#export-svg-btn').evaluate((el) => el.click());
+  expect(await readFile(await (await download).path(), 'utf8')).not.toContain('bend-handle');
+  expect(seen.errors).toEqual([]);
+});
+
+test('turning or resizing a curved wall takes its bend along', async ({ page }) => {
+  await openEditor(page);
+  await load(page, {
+    corners: [{ id: 'a', x: 500, y: 500 }, { id: 'b', x: 1000, y: 500 }],
+    walls: [{ id: 'w', startId: 'a', endId: 'b', openings: [], control: { x: 750, y: 900 } }], labels: [], furniture: [],
+  });
+  const shape = async () => { const { corners: [a, b], walls: [{ control: c }] } = await state(page), across = Math.hypot(b.x - a.x, b.y - a.y); return { across, deep: Math.abs((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) / across / 2 }; };
+  await page.mouse.click(...await at(page, 15, 14));
+  const box = async (sel) => { const b = await page.locator(sel).boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  const pull = async (sel, dx, dy) => { const [x, y] = await box(sel); await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx, y + dy, { steps: 6 }); await page.mouse.up(); };
+  await pull('.selection-rotation-handle circle', 90, 60);
+  const turned = await shape();
+  expect(turned.across).toBeCloseTo(500, 0);
+  expect(turned.deep).toBeCloseTo(200, 0);
+  await undo(page);
+  await page.mouse.click(...await at(page, 15, 14));
+  await pull('.scale-handle[data-scale-corner="se"]', 60, 30);
+  const larger = await shape();
+  expect(larger.across).toBeGreaterThan(550);
+  expect(larger.deep / larger.across).toBeCloseTo(0.4, 2);
+});
+
+test('a curved wall is bent with a finger', async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 375, height: 740 } });
+  const page = await context.newPage();
+  await openEditor(page);
+  await load(page, square([{}, { control: { x: 1300, y: 750 } }]));
+  await page.locator('#zoom-fit-btn').tap();
+  await page.touchscreen.tap(...await at(page, 21.9, 12));
+  const handle = page.locator('.bend-handle');
+  await expect(handle).toHaveCount(1);
+  expect((await handle.boundingBox()).width).toBeGreaterThan(24);
+  const touch = await context.newCDPSession(page), send = (type, spot) => touch.send('Input.dispatchTouchEvent', { type, touchPoints: spot ? [{ x: spot[0], y: spot[1] }] : [] });
+  await send('touchStart', await at(page, 23, 15));
+  await page.waitForTimeout(300); // held long enough for the press to begin
+  for (const x of [22.7, 22.4, 22.1, 22]) await send('touchMove', await at(page, x, 15));
+  await send('touchEnd');
+  await expect.poll(async () => (await state(page)).walls[1].control).toEqual({ x: 1200, y: 750 });
+  await shot(page, 'bend-phone');
+  await context.close();
+});

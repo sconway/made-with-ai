@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
-  alongWall, boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, nearestOnWall, openingOn, outerWalls, pieceInBox, planIn3D, roundCorner, wallPieces, roomTextSpot, stairsOver, stairsShape, wallEdges,
+  alongWall, bendOf, bendWall, boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, nearestOnWall, openingOn, outerWalls, pieceInBox, planIn3D, roundCorner, wallPieces, roomTextSpot, stairsOver, stairsShape, wallEdges,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
 
@@ -569,4 +569,34 @@ test('rounding a corner moves what overhangs the cut, and says what it had to na
   const full = rounded([{ id: 'g', type: 'garage', width: 960, position: 0.5 }], []);
   assert.deepEqual([full.made.lost.length, full.made.narrowed.map((o) => o.id), Math.round(full.after[0].width)], [0, ['g'], 750]);
   assert.deepEqual(rounded([], [{ id: 'g', type: 'garage', width: 495, position: 0.5 }]).made.lost.map((o) => o.id), ['g']);
+});
+
+test('a curve’s bend: how deep it is, changed either way, and straight at 0', () => {
+  const wall = bow([{ id: 'w', type: 'window', position: 0.5, width: 200 }]);
+  assert.deepEqual([bendOf(wall).deep, bendOf(wall).along, bendOf(wall).across], [300, 0, 1000]);
+  assert.ok(Math.abs(alongWall(wall).at(0.5).y - 300) < 0.1); // as deep as it's drawn
+  assert.ok(bendWall(wall, { deep: -120 }));
+  assert.deepEqual([wall.control, wall.openings[0].position], [{ x: 500, y: -240 }, 0.5]);
+  assert.ok(bendWall(wall, { deep: 200, along: 50 }));
+  assert.deepEqual([wall.control, bendOf(wall).along], [{ x: 600, y: 400 }, 50]);
+  assert.ok(bendWall(wall, { deep: 100 }) && bendOf(wall).along === 50); // as lopsided as it was
+  assert.ok(bendWall(wall, { deep: 5000 }) && bendOf(wall).deep === 1000);
+  assert.ok(bendWall(wall, { deep: 0 }));
+  assert.equal(wall.control, undefined);
+  // Whichever way it runs
+  const down = { start: { x: 0, y: 0 }, end: { x: 0, y: 400 }, openings: [] };
+  bendWall(down, { deep: 80 });
+  assert.deepEqual([down.control.x, down.control.y, bendOf(down).deep], [-160, 200, 80]);
+});
+
+test('a curve doesn’t flatten past where its doors and windows fit', () => {
+  // Three that need the length the curve has over a straight wall
+  const wall = bow([0.17, 0.5, 0.83].map((position, i) => ({ id: `${i}`, type: 'window', position, width: 340 }))), was = structuredClone(wall);
+  assert.equal(bendWall(wall, { deep: 0 }), false);
+  assert.deepEqual(wall, was);
+  assert.ok(bendWall(wall, { deep: 310 }));
+  // One by its end isn't left hanging over it
+  const end = bow([{ id: 'd', type: 'door', position: 0, width: 150 }]);
+  assert.ok(bendWall(end, { deep: 0 }));
+  assert.equal(end.openings[0].position, 0.075);
 });

@@ -192,6 +192,42 @@ export function alongWall(wall) {
     };
 }
 
+/**
+ * How a wall bends, seen from the straight line between its ends: how `deep` it is halfway (to one side of the line
+ * above zero, to the other below), how far that point is `along` from the line's middle, and how far apart the ends are.
+ */
+export function bendOf({ start: a, end: b, control: c }) {
+    const across = Math.hypot(b.x - a.x, b.y - a.y), u = { x: (b.x - a.x) / (across || 1), y: (b.y - a.y) / (across || 1) };
+    const x = c ? (c.x - (a.x + b.x) / 2) / 2 : 0, y = c ? (c.y - (a.y + b.y) / 2) / 2 : 0;
+    return { deep: x * -u.y + y * u.x, along: x * u.x + y * u.y, across, u };
+}
+
+/**
+ * Bend a wall as bendOf says it: no deeper than its ends are apart, and straight at 0. Its doors and windows keep their
+ * share of the way along it.
+ * @returns {boolean} false, with nothing changed, if they wouldn't fit
+ */
+export function bendWall(wall, { deep, along = bendOf(wall).along }) {
+    const { across, u } = bendOf(wall), was = wall.control, held = wall.openings, d = Math.max(-across, Math.min(across, deep));
+    const a = Math.max(-across / 2, Math.min(across / 2, along)), middle = { x: (wall.start.x + wall.end.x) / 2, y: (wall.start.y + wall.end.y) / 2 };
+    /** How far doors and windows are into each other or past an end, and how much narrower than they should be. */
+    const squeezed = () => {
+        const line = alongWall(wall), spans = wall.openings.map((o) => ({ o, ...openingOn(wall, o, line) })).sort((p, q) => p.from - q.from);
+        return spans.reduce((sum, s, i) => sum + Math.max(0, (i ? spans[i - 1].to : 0) - s.from) + Math.max(0, s.to - line.long) + Math.max(0, s.o.width - s.width), 0);
+    };
+    const before = squeezed();
+    wall.control = Math.abs(d) < 0.5 ? undefined : { x: middle.x + 2 * (u.x * a - u.y * d), y: middle.y + 2 * (u.y * a + u.x * d) };
+    if (!wall.control) {
+        // A straight one goes no nearer an end than it fits
+        wall.openings = held.map((o) => { const half = Math.min(0.5, o.width / 2 / (across || 1)); return { ...o, position: Math.max(half, Math.min(1 - half, o.position)) }; });
+    }
+    if (squeezed() > before + 1) {
+        Object.assign(wall, { control: was, openings: held });
+        return false;
+    }
+    return true;
+}
+
 /** The nearest place on a wall's line to a point, with `t` how far along the wall it is (0 to 1), and how far `away`. */
 export function nearestOnWall(wall, p) {
     const { long, points, ends } = alongWall(wall);
