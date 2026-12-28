@@ -145,7 +145,7 @@ internal fun Plan.round(wallA: Wall, a: Pt, wallB: Wall, b: Pt, shared: Corner):
             var spot: Pair<Double, Double>? = null
             // How much of a curve it takes depends on where it ends up.
             for (i in 0 until 6) {
-                spot = space(line.long, taken, p, want) ?: return null
+                spot = space(0.0, line.long, taken, p, want) ?: return null
                 if (abs(needs(spot.first) - want) < 0.01) break
                 want = needs(spot.first)
             }
@@ -192,14 +192,4 @@ internal fun Plan.round(wallA: Wall, a: Pt, wallB: Wall, b: Pt, shared: Corner):
         (if (w.places.any { put(w.o, it, true) }) narrowed else lost) += w.o
     }
     return Rounded(narrowed, lost)
-}
-
-/** The middle and width of the space nearest [at] that isn't [taken], as wide as wanted or at least two thirds of that. */
-private fun space(long: Double, taken: List<Pair<Double, Double>>, at: Double, width: Double): Pair<Double, Double>? {
-    val near = max(0.0, min(long, at))
-    if (taken.any { near > it.first && near < it.second }) return null
-    val low = max(0.0, taken.filter { it.second <= near }.maxOfOrNull { it.second } ?: 0.0)
-    val high = min(long, taken.filter { it.first >= near }.minOfOrNull { it.first } ?: long)
-    val fits = min(width, high - low)
-    return if (fits < width * 2 / 3) null else max(low + fits / 2, min(high - fits / 2, near)) to fits
 }

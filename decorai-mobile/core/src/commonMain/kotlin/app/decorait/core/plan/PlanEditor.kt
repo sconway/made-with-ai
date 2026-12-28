@@ -15,9 +15,9 @@ enum class PlanTool(val label: String, val hint: String) {
     SELECT("Select", "Tap to select · drag to move · double-tap a room to name it"),
     WALL("Wall", "Tap two points to draw a wall, or drag · walls chain from the last corner"),
     ROOM("Room", "Drag to draw a rectangular room"),
-    DOOR("Door", "Tap two points on the same wall to place a door"),
-    WINDOW("Window", "Tap two points on the same wall to place a window"),
-    GARAGE("Garage door", "Tap two points on the same wall to place a garage door"),
+    DOOR("Door", "Tap a wall to place a door · drag along it to set the width"),
+    WINDOW("Window", "Tap a wall to place a window · drag along it to set the width"),
+    GARAGE("Garage door", "Tap a wall to place a garage door · drag along it to set the width"),
     CURVE("Curve wall", "Tap two walls that meet at a corner, where the curve should begin and end"),
     STAIRS("Stairs", "Drag to place stairs"),
     LABEL("Label", "Tap anywhere to add a text label"),
@@ -271,6 +271,8 @@ internal class PlanEditor {
     private var wallStart: At? = null
     private class End(val at: Pt, val on: Pair<Wall, OnWall>?)
     private var openingStart: End? = null
+    /** The door or window that lifting the finger puts on the wall, if there's room. */
+    private var aimed: NewOpening? = null
     private var curveStart: Pair<Wall, Pt>? = null
     /** Where the finger, held by what's near, has the other end. */
     private var end: Pt? = null
@@ -312,6 +314,8 @@ internal class PlanEditor {
             PlanTool.DOOR, PlanTool.WINDOW, PlanTool.GARAGE -> {
                 val began = openingStart == null
                 if (began) openingStart = snap.opening(p).let { on -> End(on?.let { Pt(it.second.x, it.second.y) } ?: snap.freeOpening(p), on) } else aimOpening(p)
+                // On a wall, a tap is enough: one of the usual size.
+                if (began) aimed = openingStart?.on?.let { (wall, at) -> plan.standardOpening(wall, at.t, kind) }
                 Doing.Placing(began)
             }
             PlanTool.CURVE, PlanTool.LABEL -> Doing.Tapping
@@ -555,30 +559,37 @@ internal class PlanEditor {
 
     private fun openingEnd(p: Pt): End {
         val from = openingStart ?: return End(p, null)
-        val on = snap.opening(p, from.on?.first)
-        if (from.on != null && on != null && on.first === from.on.first) return End(Pt(on.second.x, on.second.y), on)
+        val wall = from.on?.first
+        val on = snap.opening(p, wall)
+        // One begun on a wall stays on it, wherever the finger goes.
+        if (wall != null) (if (on?.first === wall) on else wall to nearestOnWall(wall, p)).let { return End(Pt(it.second.x, it.second.y), it) }
         val at = on?.let { Pt(it.second.x, it.second.y) } ?: snap.freeOpening(p)
         return End(if (snap.on) snap.line(from.at, at) else at, null)
     }
 
-    private fun aimOpening(p: Pt) { end = openingEnd(p).at }
+    private fun aimOpening(p: Pt) {
+        val to = openingEnd(p)
+        end = to.at
+        aimed = openingStart?.on?.let { (wall, a) -> openingBetween(wall, a.t, to.on!!.second.t, kind) }
+    }
+
+    private val kind get() = tool.name.lowercase()
 
     private fun placeOpening(p: Pt, began: Boolean) {
         end = null
-        if (began && !moved) return
         val from = openingStart ?: return
-        val to = openingEnd(p)
-        val kind = tool.name.lowercase()
-        if (from.on != null && to.on != null) {
-            val (wall, a) = from.on
-            val low = min(a.t, to.on.second.t)
-            val high = max(a.t, to.on.second.t)
+        if (from.on != null) {
+            if (moved) aimOpening(p)
+            end = null
+            openingStart = null
+            val made = aimed ?: run { said = "No room for a ${tool.label.lowercase()} here."; return }
+            aimed = null
             remember()
-            // Straight across, from one end to the other, even where the wall bends.
-            val o = Opening(Plan.newId(kind), kind, (low + high) / 2, max(SCALE, if (wall.control == null) (high - low) * distance(wall.start, wall.end) else distance(a, to.on.second)))
-            o.position = fitted(wall, o, o.position)
-            wall.openings += o
+            from.on.first.openings += Opening(Plan.newId(kind), kind, made.position, made.width)
+            return
         } else {
+            if (began && !moved) return
+            val to = openingEnd(p)
             if (distance(from.at, to.at) < 1) return
             remember()
             plan.free += FreeOpening(Plan.newId(kind), kind, from.at, to.at)
@@ -819,8 +830,10 @@ internal class PlanEditor {
         val d = doing
         val to = end ?: (d as? Doing.Rectangle)?.to ?: (d as? Doing.Moving)?.last
         val from = wallStart ?: openingStart?.at
+        val on = openingStart?.on?.first?.let { wall -> aimed?.let { wall.spot(Opening("", kind, it.position, it.width)) } }
         return Preview(
-            line = from?.let { it to (end ?: it) }, opening = openingStart != null, curve = curveStart?.second,
+            // The end by the finger comes last: its width is shown there.
+            line = on?.let { s -> if (end?.let { distance(it, s.a) < distance(it, s.b) } == true) s.b to s.a else s.a to s.b } ?: from?.let { it to (if (openingStart?.on != null) it else end ?: it) }, opening = openingStart != null, curve = curveStart?.second,
             rectangle = (d as? Doing.Rectangle)?.let { it.from to it.to }, marquee = (d as? Doing.Boxing)?.takeIf { moved }?.let { it.from to it.to },
             held = held, guides = if (to == null) emptyList() else snap.guides.map { it to to }, corner = (d as? Doing.Cornering)?.corner?.takeIf { moved },
         )

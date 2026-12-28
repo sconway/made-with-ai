@@ -2126,8 +2126,9 @@ class CoreTest {
         assertEquals("Floor plan with 4 walls, 1 room and 0 pieces of furniture", plan.described)
         assertTrue(plan.over.any { it is PlanText && it.text == "320 sq ft" }, plan.over.filterIsInstance<PlanText>().joinToString { it.text })
         app.plans.use(PlanTool.DOOR)
-        touch(170, 100); assertTrue(plan.drawing); touch(200, 100)
+        touch(185, 100)
         assertFalse(plan.drawing)
+        touch(186, 100); assertEquals("No room for a door here.", plan.said)
         app.plans.use(PlanTool.SELECT)
         touch(185, 100)
         assertEquals("Door" to "3", plan.picked?.title to plan.picked?.width)
@@ -2279,7 +2280,7 @@ class CoreTest {
 
     @Test fun anExportCutsNothingOff() = planning {
         app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260)
-        app.plans.use(PlanTool.DOOR); touch(170, 100); touch(200, 100)
+        app.plans.use(PlanTool.DOOR); touch(185, 100)
         app.plans.exportPng(); wait()
         val d = images.plans.last().first
         for (t in d.shapes.filterIsInstance<PlanText>()) assertTrue(t.x - t.size > d.x && t.x + t.size < d.x + d.width && t.y - t.size / 2 > d.y && t.y + t.size / 2 < d.y + d.height, t.text)

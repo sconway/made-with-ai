@@ -93,7 +93,7 @@ class CurveTest {
             val ends = listOf(0.3, 0.55).map(line::at)
             e.use(tool)
             // A finger isn't quite on the line.
-            for (p in if (backwards) ends.reversed() else ends) e.tap(Pt(p.x, p.y + 6))
+            (if (backwards) ends.reversed() else ends).map { Pt(it.x, it.y + 6) }.let { (from, to) -> e.drag(from, to) }
             val o = wall.openings.single()
             val s = wall.spot(o)
             assertEquals(type, o.type)
@@ -114,21 +114,80 @@ class CurveTest {
         val s = wall.spot(wall.openings.single())
         assertTrue(distance(s.a, from) < 5 && distance(s.b, wall.end) < 5, "${s.a} ${s.b}")
         assertTrue(e.plan.walls.drop(1).all { it.openings.isEmpty() } && e.plan.free.isEmpty())
-        // Two taps in one place make the narrowest there is, all of it on the wall.
+        // Hardly dragged at all, it's the narrowest there is, and all of it is on the wall.
         e.use(PlanTool.DOOR)
-        repeat(2) { e.tap(Pt(0.0, 0.0)) }
-        val door = e.plan.walls.flatMap { w -> w.openings.filter { it.type == "door" }.map { w to it } }.single()
-        door.first.spot(door.second).let { assertEquals(SCALE, it.width, 0.1); assertTrue(it.from > -0.01, "${it.from}") }
+        e.drag(Pt(0.0, 0.0), CurvedLine(wall).at(0.03))
+        val door = wall.openings.single { it.type == "door" }
+        wall.spot(door).let { assertEquals(SCALE, it.width, 0.1); assertTrue(it.from > -0.01, "${it.from}") }
     }
 
     @Test fun aStraightWallNearACurveStillGetsItsOwnDoors() {
         val e = editor(room("")).apply { snap.on = true }
         e.use(PlanTool.DOOR)
-        e.tap(Pt(700.0, 200.0))
-        e.tap(Pt(704.0, 350.0))
+        e.drag(Pt(700.0, 200.0), Pt(704.0, 350.0))
         val o = e.plan.walls.single { it.id == "r" }.openings.single()
         assertEquals(150.0, o.width, 0.01)
         assertEquals(275.0 / 600, o.position, 1e-6)
+    }
+
+    @Test fun aTapPutsTheUsualSizeWhereTheWebDoes() = rows.forEachIndexed { i, row ->
+        val plan = row.plan()
+        row.getValue("standard").list().zip(listOf(PlanUnit.FEET, PlanUnit.METRES)) { want, unit ->
+            plan.unit = unit
+            val got = plan.walls.flatMap { w -> listOf("door", "window", "garage").flatMap { type -> listOf(0.0, 0.2, 0.5, 0.83, 1.0).map { plan.standardOpening(w, it, type) } } }
+            want.list().map { it.numbers() }.zip(got) { w, g -> near(w, if (g == null) emptyList() else listOf(g.position, g.width), "$i $unit") }
+            assertEquals(want.list().size, got.size)
+        }
+    }
+
+    @Test fun oneTapIsADoorAndTwoNeverShareAPlace() {
+        val e = editor(room("")).apply { snap.on = true }
+        val wall = e.plan.walls.single { it.id == "r" }
+        fun spans() = wall.openings.map { wall.spot(it) }.sortedBy { it.from }
+        e.use(PlanTool.DOOR)
+        // It's shown while the finger's down.
+        val (x, y) = e.on(Pt(700.0, 300.0))
+        e.press(x, y)
+        val shown = e.preview().line!!
+        assertEquals(150.0, distance(shown.first, shown.second), 0.01)
+        e.lift(x, y)
+        assertEquals(150.0 to 0.5, wall.openings.single().let { it.width to it.position })
+        assertFalse(e.drawing)
+        e.tap(Pt(700.0, 310.0))
+        assertEquals("No room for a door here.", e.toSay())
+        assertEquals(1, wall.openings.size)
+        // The next goes beside it, and one dragged at it stops there.
+        e.tap(Pt(700.0, 385.0))
+        e.use(PlanTool.WINDOW)
+        e.drag(Pt(700.0, 60.0), Pt(700.0, 560.0))
+        assertEquals(listOf("window", "door", "door"), wall.openings.sortedBy { it.position }.map { it.type })
+        spans().let { s -> s.zipWithNext { a, b -> assertTrue(a.to <= b.from + 0.01, "${a.to} ${b.from}") }; assertEquals(s[1].from, s[0].to, 0.01) }
+        e.use(PlanTool.GARAGE)
+        e.tap(Pt(700.0, 580.0))
+        assertEquals("No room for a garage door here.", e.toSay())
+        // Dragged either way, its width is shown by the finger.
+        for (to in listOf(100.0, 500.0)) {
+            val from = e.on(Pt(0.0, 300.0))
+            val end = e.on(Pt(0.0, to))
+            e.press(from.first, from.second); e.moveTo(end.first, end.second)
+            assertEquals(to, e.preview().line!!.second.y, 0.01)
+            e.takeBack()
+        }
+        // A second finger takes it back, and an undo takes one away.
+        e.use(PlanTool.DOOR)
+        e.press(e.on(Pt(0.0, 300.0)).first, e.on(Pt(0.0, 300.0)).second); e.takeBack()
+        assertTrue(!e.drawing && e.plan.walls.single { it.id == "l" }.openings.isEmpty())
+        e.undo()
+        assertEquals(2, e.plan.walls.single { it.id == "r" }.openings.size)
+    }
+
+    @Test fun offTheWallsADoorStillTakesTwoPoints() {
+        val e = editor(room("")).apply { snap.on = true }
+        e.use(PlanTool.DOOR)
+        e.tap(Pt(300.0, 300.0))
+        assertTrue(e.drawing)
+        e.tap(Pt(450.0, 300.0))
+        assertEquals(150.0, e.plan.free.single().let { distance(it.start, it.end) }, 0.01)
     }
 
     @Test fun roundingByTouchKeepsADoorAndWhatTheWebKnowsOfIt() {
