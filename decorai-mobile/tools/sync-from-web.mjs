@@ -714,7 +714,10 @@ const curved = (() => {
       state, spots: editor('walls.flatMap((w) => w.openings.map((o) => { const s = openingOn(w, o); return [s.a.x, s.a.y, s.b.x, s.b.y, s.width, s.from, s.to]; }))'),
       paths: editor('walls.map((w) => wallPoints(w))').map(pairs),
       nearest: [[50, 40], [300, -100], [580, 30]].map(([x, y]) => editor('walls.map((w) => { const n = nearestOnWall(w, arg); return [n.x, n.y, n.t]; })', { x, y })),
-      slid: editor('walls.flatMap((w) => w.control ? w.openings.map((o) => [0, 0.2, 0.9, 1].map((t) => clampOpeningPositionOnWall(w, o, t))) : [])'),
+      // Slid to a place, made so many feet wide, and dragged out from one place to another: each stops at the next.
+      slid: editor('walls.flatMap((w) => w.openings.map((o) => [0, 0.2, 0.9, 1].map((t) => slideOpening(w, o, t))))'),
+      widened: editor('walls.flatMap((w) => w.openings.map((o) => [0.5, 2, 5, 9, 40].map((feet) => { const n = widenOpening(w, o, Math.max(1, feet) * scale, scale); return [n.position, n.width]; })))'),
+      between: editor('walls.flatMap((w) => [[0, 0.3], [0.35, 0.9], [0.8, 0.1], [0.5, 0.505], [1, 0.6]].map(([a, b]) => { const n = openingBetween(w, a, b, scale); return n ? [n.position, n.width] : []; }))'),
       // What a tap would put there, each kind, in feet and in metres.
       standard: ['ft', 'm'].map((u) => editor(`{ unit = arg; const r = walls.flatMap((w) => ['door', 'window', 'garage'].flatMap((type) => [0, 0.2, 0.5, 0.83, 1].map((t) => { const s = standardOpening(w, { t }, type); return s ? [(s.start.t + s.end.t) / 2, s.width] : []; }))); unit = 'ft'; r; }`, u)),
       rooms: editor('findEnclosedRoomFaces().map((r) => ({ key: r.key, area: r.areaPx }))'), solids: editor('solidSpaces().map((r) => r.points)').map(pairs),

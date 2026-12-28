@@ -268,6 +268,74 @@ export function openingOn(wall, { position, width }, line = alongWall(wall)) {
     };
 }
 
+/**
+ * A door or window dragged out from one place on a wall to another (0-1): its { position, width }, stopping at the next
+ * one, or null if it starts on one or there's less than `least` for it.
+ */
+export function openingBetween(wall, start, end, least) {
+    const line = alongWall(wall), { long, at } = line, taken = wall.openings.map((o) => openingOn(wall, o, line)), from = start * long;
+    if (taken.some((o) => from > o.from && from < o.to)) return null;
+    const low = Math.max(0, ...taken.filter((o) => o.to <= from).map((o) => o.to)), high = Math.min(long, ...taken.filter((o) => o.from >= from).map((o) => o.from));
+    const to = Math.max(Math.min(low, from), Math.min(Math.max(high, from), end * long)), a = at(start), b = at(to / long);
+    const width = Math.max(least, Math.hypot(a.x - b.x, a.y - b.y)), spot = openingOn(wall, { position: (from + to) / 2 / long, width }, line), half = (spot.to - spot.from) / 2;
+    if (half * 2 > high - low + 0.5 || spot.width < least - 0.5) return null;
+    const [first, last] = [low + half, high - half].sort((p, q) => p - q);
+    return { position: Math.max(first, Math.min(last, (from + to) / 2)) / long, width };
+}
+
+/** The wall there is for an opening, from the one before it to the one after. */
+function roomFor(wall, opening, line) {
+    const middle = (o) => o.from + o.to, own = middle(openingOn(wall, opening, line)), others = wall.openings.filter((o) => o !== opening).map((o) => openingOn(wall, o, line));
+    return { from: Math.max(0, ...others.filter((o) => middle(o) <= own).map((o) => o.to)), to: Math.min(line.long, ...others.filter((o) => middle(o) > own).map((o) => o.from)) };
+}
+const holds = (room, spot) => spot.from > room.from - 0.5 && spot.to < room.to + 0.5;
+
+/**
+ * The position (0-1) nearest `t` that a door or window can be slid to: on the wall, and not past or over the next one.
+ * One in a space too small for it already goes anywhere, to be got out.
+ */
+export function slideOpening(wall, opening, t, line = alongWall(wall)) {
+    const { long } = line;
+    if (long < 1e-6) return t;
+    const spotAt = (position) => openingOn(wall, { ...opening, position }, line);
+    const share = opening.width / 2 / long, on = wall.control ? spotAt(t) : null;
+    const at = on ? (on.from + on.to) / 2 / long : share >= 0.5 ? 0.5 : Math.max(share, Math.min(1 - share, t));
+    if (wall.openings.length < 2) return at;
+    const room = roomFor(wall, opening, line);
+    let position = at;
+    // Around a curve it's a little longer or shorter in another place, so it's done again there
+    for (let i = 0; i < (wall.control ? 4 : 1); i++) {
+        const { from, to } = spotAt(position), half = (to - from) / 2, low = room.from + half, high = room.to - half;
+        if (low - high > 0.5) return holds(room, openingOn(wall, opening, line)) ? opening.position : at;
+        position = Math.max(Math.min(low, high), Math.min(Math.max(low, high), (from + to) / 2)) / long;
+    }
+    return position;
+}
+
+/** A door or window made `wanted` wide: its { position, width }, moved along if it has to be, and no wider than the space it's in, or narrower than `least`. */
+export function widenOpening(wall, opening, wanted, least) {
+    const line = alongWall(wall), { long, at } = line, was = openingOn(wall, opening, line);
+    let whole = Math.max(least, Math.min(long, wanted));
+    if (wall.control) {
+        // Straight across a curve, never wider than fits on it
+        const { width } = openingOn(wall, { ...opening, width: wanted }, line);
+        whole = width < wanted - 1 ? width : wanted;
+    }
+    const room = roomFor(wall, opening, line);
+    let most = whole;
+    if (wall.openings.length > 1 && long >= 1e-6) {
+        const a = at(room.from / long), b = at(room.to / long);
+        most = room.to > room.from ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+    }
+    // In a space that was too small already it isn't made any narrower than it is, or was asked to be
+    const width = whole <= most ? whole : Math.max(least, most, Math.min(opening.width, whole));
+    const now = { ...opening, width }, changed = { ...wall, openings: wall.openings.map((o) => (o === opening ? now : o)) };
+    now.position = slideOpening(changed, now, opening.position, line);
+    // Where a curve is tighter it takes up more of it: then it fills the space
+    if (wall.control && holds(room, was) && !holds(room, openingOn(wall, now, line))) return { position: (room.from + room.to) / 2 / long, width: Math.min(width, most) };
+    return { position: now.position, width };
+}
+
 /** A curved wall as short straight pieces { a, b, openings }, each door and window on one its own size. */
 export function wallPieces(wall) {
     const line = alongWall(wall), { long, points, ends } = line, flat = [];

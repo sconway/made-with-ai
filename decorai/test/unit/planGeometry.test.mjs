@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-    CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
+    CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingBetween, openingSpot, slideOpening, widenOpening, scaleByDoors, scaleImageTo, standardOpeningFeet,
   alongWall, bendOf, bendWall, boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, findSolids, formatArea, formatLength, interiorPoint, joinWalls, nearestOnWall, openingOn, outerWalls, pieceInBox, planIn3D, roundCorner, wallPieces, roomTextSpot, stairsOver, stairsShape, wallEdges,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
@@ -719,4 +719,53 @@ test('a door at the very end of a curve stays there, however its length rounds',
     const { b, from, to } = openingOn(wall, { position: 0.77, width: 160.98 }), { long } = alongWall(wall);
     assert.ok(Math.hypot(b.x - wall.end.x, b.y - wall.end.y) < 0.01, JSON.stringify(b));
     assert.ok(from >= 0 && Math.abs(to - long) < 0.01, `${from} to ${to} of ${long}`);
+});
+
+/** A wall 1000 long with these on it, each its middle and how wide it is. */
+const fullWall = (on, control) => ({ start: { x: 0, y: 0 }, end: { x: 1000, y: 0 }, control, openings: on.map(([middle, width], i) => ({ id: 'abc'[i], position: middle / 1000, width })) });
+
+test('a door is slid up to the window beside it, not past it', () => {
+  const wall = fullWall([[200, 150], [600, 200]]), [door, win] = wall.openings;
+  assert.equal(slideOpening(wall, door, 0.3), 0.3);
+  assert.equal(slideOpening(wall, door, 0.5), 0.425);
+  assert.equal(slideOpening(wall, door, 1), 0.425);
+  assert.equal(slideOpening(wall, door, 0), 0.075);
+  assert.equal(slideOpening(wall, win, 0), 0.375);
+});
+
+test('a door is widened the way there is room, and no further than the next one', () => {
+  const wall = fullWall([[200, 150], [600, 200]]), [door] = wall.openings;
+  assert.deepEqual(widenOpening(wall, door, 400, 50), { position: 0.2, width: 400 });
+  assert.deepEqual(widenOpening(wall, door, 1500, 50), { position: 0.25, width: 500 });
+  assert.deepEqual(widenOpening(fullWall([[200, 150]]), fullWall([[200, 150]]).openings[0], 1500, 50), { position: 0.5, width: 1000 });
+});
+
+test('doors that overlap already can be pulled apart', () => {
+  const wall = fullWall([[300, 200], [450, 200], [600, 200]]), [, stuck] = wall.openings;
+  assert.equal(slideOpening(wall, stuck, 0.85), 0.85);
+  assert.equal(widenOpening(wall, stuck, 300, 50).width, 200);
+  assert.equal(widenOpening(wall, stuck, 100, 50).width, 100);
+});
+
+test('one dragged out stops at the next, and needs a foot', () => {
+  const wall = fullWall([[200, 150], [600, 200]]);
+  assert.deepEqual(openingBetween(wall, 0.3, 0.9, 50), { position: 0.4, width: 200 });
+  assert.deepEqual(openingBetween(wall, 0.45, 0, 50), { position: 0.3625, width: 175 });
+  assert.equal(openingBetween(wall, 0.2, 0.9, 50), null);
+  assert.equal(openingBetween(fullWall([[200, 150], [400, 200]]), 0.29, 0.9, 50), null);
+});
+
+test('nothing on a wall overlaps however it’s slid and widened, straight or curved', () => {
+  let n = 9;
+  const some = () => (n = (n * 48271) % 2147483647) / 2147483647;
+  for (const deep of [null, -300, 250, -900]) for (let k = 0; k < 60; k++) {
+    const wall = fullWall([[120, 150], [400, 200], [850, 100]], deep === null ? undefined : { x: 500, y: deep });
+    for (let i = 0; i < 15; i++) {
+      const o = wall.openings[Math.floor(some() * 3)];
+      if (some() < 0.4) Object.assign(o, widenOpening(wall, o, 50 + some() * 700, 50));
+      else o.position = slideOpening(wall, o, some());
+      const spots = wall.openings.map((p) => openingOn(wall, p));
+      assert.ok(spots[0].from > -0.5 && spots[0].to <= spots[1].from + 0.5 && spots[1].to <= spots[2].from + 0.5 && spots[2].to < alongWall(wall).long + 0.5, JSON.stringify([deep, k, i, spots.map((p) => [p.from, p.to])]));
+    }
+  }
 });

@@ -29,6 +29,14 @@ class CurveTest {
         }
     }
 
+    @Test fun doorsAndWindowsStopAtTheNextAlike() = rows.forEachIndexed { i, row ->
+        val on = row.plan().walls.flatMap { w -> w.openings.map { w to it } }
+        near(row.getValue("slid").points(), on.flatMap { (w, o) -> listOf(0.0, 0.2, 0.9, 1.0).map { slid(w, o, it) } }, "$i slid")
+        near(row.getValue("widened").list().flatMap { it.points() }, on.flatMap { (w, o) -> listOf(0.5, 2.0, 5.0, 9.0, 40.0).flatMap { feet -> widened(w, o, maxOf(1.0, feet) * SCALE).let { listOf(it.position, it.width) } } }, "$i widened")
+        val drags = listOf(0.0 to 0.3, 0.35 to 0.9, 0.8 to 0.1, 0.5 to 0.505, 1.0 to 0.6)
+        near(row.getValue("between").points(), row.plan().walls.flatMap { w -> drags.flatMap { (a, b) -> openingBetween(w, a, b, "door")?.let { listOf(it.position, it.width) }.orEmpty() } }, "$i between")
+    }
+
     @Test fun cornersAreFilledInAlike() {
         for ((i, row) in rows.withIndex()) {
             val plan = row.plan()

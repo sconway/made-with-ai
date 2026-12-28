@@ -7274,6 +7274,48 @@ test('curved walls have their length around the curve, on the plan, in its panel
 /** A 10 ft room with a bay on its right, bowing out 3 ft. */
 const BAY = () => square([{}, { control: { x: 1300, y: 750 } }]);
 
+test('doors and windows stop at the ones beside them, dragged, typed or drawn', async ({ page }) => {
+  await openEditor(page);
+  await load(page, {
+    corners: [[0, 0], [1000, 0], [1000, 600], [0, 600]].map(([x, y], i) => ({ id: `c${i}`, x, y })),
+    walls: [[{ id: 'd', type: 'door', position: 0.2, width: 150 }, { id: 'w', type: 'window', position: 0.7, width: 200 }], [], [], []].map((openings, i) => ({ id: `r${i}`, startId: `c${i}`, endId: `c${(i + 1) % 4}`, openings })),
+    labels: [], furniture: [],
+  });
+  await page.locator('#zoom-fit-btn').click();
+  const on = async () => (await state(page)).walls[0].openings.map((o) => [o.position * 1000 - o.width / 2, o.position * 1000 + o.width / 2].map(Math.round));
+  // Dragged over the window and beyond, the door stops at it, in one step to undo
+  await drag(page, 4, 0, 17, 0);
+  expect(await on()).toEqual([[450, 600], [600, 800]]);
+  await shot(page, 'openings-stop');
+  await undo(page);
+  expect(await on()).toEqual([[125, 275], [600, 800]]);
+  // Typed wider than there's room for
+  await page.mouse.click(...await at(page, 4, 0));
+  await page.locator('#prop-width').fill('30');
+  await page.locator('#prop-width').press('Enter');
+  expect(await on()).toEqual([[0, 600], [600, 800]]);
+  await expect(page.locator('.toast')).toContainText('as wide as fits here');
+  await expect(page.locator('#prop-width')).toHaveValue('12');
+  await undo(page);
+  // Two moved together stop together
+  await page.mouse.click(...await at(page, 4, 0));
+  await page.keyboard.down('Shift');
+  await page.mouse.click(...await at(page, 14, 0));
+  await page.keyboard.up('Shift');
+  await drag(page, 4, 0, 19, 0);
+  const [door, win] = await on();
+  expect(win).toEqual([800, 1000]);
+  expect(door[1]).toBeLessThanOrEqual(800);
+  await undo(page);
+  // A new one drawn from between them ends at the window
+  await tool(page, 'window');
+  await drag(page, 8, 0, 18, 0);
+  const all = await on();
+  expect(all).toHaveLength(3);
+  expect(all[2][1]).toBe(600);
+  expect(all[2][0]).toBeGreaterThan(380);
+});
+
 test('doors and windows go on a curved wall, by clicking, dragging and typing, and are kept', async ({ page }) => {
   const seen = await openEditor(page);
   await load(page, BAY());

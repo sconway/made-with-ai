@@ -6,8 +6,8 @@ import { searchFurniture } from './furnitureSearch.js';
 import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, findSolids, formatArea, formatLength,
     boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
-    openingSpot, outerWalls, overallLines, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
-    alongWall, bendOf, bendWall, isDownStairs, nearestOnWall, openingOn, roundCorner, wallPieces, pieceInBox, roomTextSpot, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
+    openingBetween, openingSpot, outerWalls, overallLines, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
+    alongWall, bendOf, bendWall, isDownStairs, nearestOnWall, openingOn, roundCorner, slideOpening, wallPieces, pieceInBox, roomTextSpot, widenOpening, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
@@ -1719,15 +1719,9 @@ const FloorPlanEditor = (() => {
                     selectedElements.length > 0 &&
                     selectedElements.every(s => s.type === 'opening');
                 if (onlyOpenings) {
-                    for (const sel of selectedElements) {
-                        if (sel.type !== 'opening') continue;
-                        const el = sel.element;
-                        if (el.freeform) {
-                            slideFreeformOpeningByDelta(el.opening, dx, dy);
-                        } else {
-                            slideWallOpeningByDelta(el.wall, el.opening, dx, dy);
-                        }
-                    }
+                    const [free, onWalls] = [true, false].map(is => selectedElements.map(s => s.element).filter(el => !!el.freeform === is));
+                    for (const { opening } of free) slideFreeformOpeningByDelta(opening, dx, dy);
+                    slideWallOpenings(onWalls, dx, dy);
                     redrawWalls();
                 } else {
                     moveSelectedElements(dx, dy);
@@ -1815,12 +1809,7 @@ const FloorPlanEditor = (() => {
         if (currentTool === 'door' || currentTool === 'window' || currentTool === 'garage') {
             const rawPos = getMousePos(e, true);
             if (openingPress) {
-                const end = openingDragEnd(e);
-                if (end) {
-                    showWallOpeningPreview(openingPress.wall, openingPress.projected, end, currentTool);
-                } else {
-                    previewOnWall(openingPress);
-                }
+                previewOnWall(openingPress, openingDragEnd(e));
             } else {
                 const resolved = resolveWallOpeningEndpoint(rawPos);
                 if (openingStartPoint) showFreeformOpeningPreview(openingStartPoint, freeformEnd(rawPos, resolved), currentTool);
@@ -5317,12 +5306,20 @@ const FloorPlanEditor = (() => {
         return { start, end, width: Math.abs(wide - width) < width * 0.02 ? width : wide };
     }
 
-    /** Show the standard door or window a click here would place. */
-    function previewOnWall({ wall, projected }) {
-        const spot = standardOpening(wall, projected, currentTool);
+    /** The one dragged out from `start` to `end` on a wall: its width and ends, or null if there's no room. It stops at the next one. */
+    function draggedOpening(wall, start, end) {
+        const line = alongWall(wall), to = openingBetween(wall, start.t, end.t, scale);
+        if (!to) return null;
+        const { from, to: until } = openingOn(wall, to, line), [a, b] = [from, until].map(along => ({ ...line.at(along / line.long), t: along / line.long }));
+        return { start: a, end: b, width: to.width };
+    }
+
+    /** Show the door or window that letting go here would place: a standard one, or as wide as it's dragged. */
+    function previewOnWall({ wall, projected }, end) {
+        const spot = end ? draggedOpening(wall, projected, end) : standardOpening(wall, projected, currentTool);
         if (spot) showWallOpeningPreview(wall, spot.start, spot.end, currentTool);
         else removeOpeningPreview();
-        document.getElementById('selection-info').textContent = spot ? 'Drag to set the width' : `No room for ${openingName()}`;
+        document.getElementById('selection-info').textContent = spot ? (end ? '' : 'Drag to set the width') : `No room for ${openingName()}`;
     }
 
     function clearOpeningHover() {
@@ -5342,7 +5339,7 @@ const FloorPlanEditor = (() => {
     function finishOpeningPress(e) {
         const { wall, projected } = openingPress;
         const end = openingDragEnd(e);
-        const spot = end ? { start: projected, end } : standardOpening(wall, projected, currentTool);
+        const spot = end ? draggedOpening(wall, projected, end) : standardOpening(wall, projected, currentTool);
         openingPress = null;
         if (!spot) {
             // Small and touch screens have no line under the plan to say so
@@ -5377,24 +5374,17 @@ const FloorPlanEditor = (() => {
         };
     }
     
-    /** Keep opening center (normalized `position`) so the gap stays fully on the wall segment. */
-    function clampOpeningPositionOnWall(wall, opening, t) {
-        if (wall.control) {
-            const { from, to } = openingOn(wall, { ...opening, position: t });
-            return (from + to) / 2 / wallLengthOf(wall);
+    /** Slide doors and windows along their walls, up to the next one. Those moved together go in turn, the one in front first. */
+    function slideWallOpenings(moving, dx, dy) {
+        for (const wall of new Set(moving.map(m => m.wall))) {
+            const line = alongWall(wall), to = moving.filter(m => m.wall === wall).map(({ opening }) => {
+                const { x, y } = line.at(opening.position);
+                return { opening, t: projectPointOnWall(wall, { x: x + dx, y: y + dy }).t };
+            });
+            const ahead = Math.sign(to.reduce((sum, { opening, t }) => sum + t - opening.position, 0));
+            to.sort((a, b) => ahead * (b.opening.position - a.opening.position));
+            for (const { opening, t } of to) opening.position = slideOpening(wall, opening, t, line);
         }
-        const wallLength = Math.sqrt((wall.end.x - wall.start.x) ** 2 + (wall.end.y - wall.start.y) ** 2);
-        if (wallLength < 1e-6) return t;
-        const halfNorm = (opening.width / 2) / wallLength;
-        if (halfNorm >= 0.5) return 0.5;
-        return Math.max(halfNorm, Math.min(1 - halfNorm, t));
-    }
-    
-    /** Slide a wall-attached opening by a screen delta (center moves, then re-projects onto wall). */
-    function slideWallOpeningByDelta(wall, opening, dx, dy) {
-        const { x: cx, y: cy } = alongWall(wall).at(opening.position);
-        const proj = projectPointOnWall(wall, { x: cx + dx, y: cy + dy });
-        opening.position = clampOpeningPositionOnWall(wall, opening, proj.t);
     }
     
     /** Move a freeform opening by translation. */
@@ -7896,17 +7886,7 @@ const FloorPlanEditor = (() => {
                     el.setAttribute('y', sel.element.y);
                 }
             } else if (sel.type === 'opening') {
-                const el = sel.element;
-                if (el.freeform) {
-                    slideFreeformOpeningByDelta(el.opening, dx, dy);
-                } else {
-                    const wallAlsoSelected = selectedElements.some(
-                        s => s.type === 'wall' && s.element === el.wall
-                    );
-                    if (!wallAlsoSelected) {
-                        slideWallOpeningByDelta(el.wall, el.opening, dx, dy);
-                    }
-                }
+                if (sel.element.freeform) slideFreeformOpeningByDelta(sel.element.opening, dx, dy);
             } else if (sel.type === 'referenceImage') {
                 const r = sel.element;
                 r.x += dx;
@@ -7919,6 +7899,9 @@ const FloorPlanEditor = (() => {
             }
         }
         
+        // Those on a wall that's moving go with it
+        slideWallOpenings(selectedElements.filter(s => s.type === 'opening' && !s.element.freeform && !selectedElements.some(w => w.type === 'wall' && w.element === s.element.wall)).map(s => s.element), dx, dy);
+
         // A curve bends round a point of its own, which goes along when both its ends do
         for (const w of walls) {
             if (w.control && movedCornerIds.has(w.start.id) && movedCornerIds.has(w.end.id)) w.control = { ...w.control, x: w.control.x + dx, y: w.control.y + dy };
@@ -8397,13 +8380,13 @@ const FloorPlanEditor = (() => {
             setOpeningHeight(element.opening, field === 'prop-sill' ? 'sill' : 'height', e.target.value);
         } else if (type === 'opening' && px > 0) {
             const { wall, opening } = element;
-            const width = Math.max(1 * scale, wall ? Math.min(Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y), px) : px);
+            const wanted = Math.max(1 * scale, px), to = wall && widenOpening(wall, opening, wanted, scale), width = to ? to.width : wanted;
+            if (width < wanted - 1) showToast('That’s as wide as fits here.', 'info');
             const old = openingWidth(opening);
             if (width !== old) {
                 addToHistory();
                 if (wall) {
-                    opening.width = width;
-                    opening.position = clampOpeningPositionOnWall(wall, opening, opening.position);
+                    Object.assign(opening, to);
                 } else {
                     setFreeWidth(opening, width);
                 }
