@@ -13,7 +13,7 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /** Turns a plan into shapes, as the web editor draws it (renderWall, renderOpening, buildFurnitureBody and so on). */
-internal class PlanDrawer(private val plan: Plan, private val usualWall: Double, private val unit: PlanUnit, /** The pictures that are lines from an imported file. */ private val drawn: Map<String, Underlay.Kept> = lines(plan)) {
+internal class PlanDrawer(private val plan: Plan, private val usualWall: Double, private val unit: PlanUnit, /** The pictures that are lines from an imported file. */ private val drawn: Map<String, Underlay.Kept> = lines(plan), /** The floor to draw faintly underneath. */ private val under: Plan? = null) {
     /** Where each traced picture is on this phone. */
     var files: Map<String, String> = emptyMap()
 
@@ -25,12 +25,13 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
 
     /** The plan itself. [picked] are drawn in the accent; [finished] is for a file, with the web's sizes for words. */
     fun plan(furniture: List<Item> = plan.furniture, picked: Set<String> = emptySet(), finished: Boolean = false, dimensions: Boolean = false): List<PlanShape> = Sketch().apply {
+        under?.let { faint(it) }
         for (r in plan.pictures) {
             val kept = drawn[r.id]
             if (kept != null) shapes += Underlay.placed(kept, r.x, r.y, r.width, r.height, r.opacity) else shapes += PlanPicture(r.id, files[r.id], r.x, r.y, r.width, r.height, r.opacity)
         }
-        // Over a drawing or a picture, the web's color, which what's beneath shows through.
-        rooms.forEachIndexed { i, r -> shape(r.points, fill = if (plan.pictures.isEmpty()) tint((i * 47 + 200) % 360) else 0x0D6366F1) }
+        // Over a drawing, a picture or another floor, the web's color, which what's beneath shows through.
+        rooms.forEachIndexed { i, r -> shape(r.points, fill = if (plan.pictures.isEmpty() && under == null) tint((i * 47 + 200) % 360) else 0x0D6366F1) }
         val ink = if (finished) INK else Tokens.textSecondary
         for (s in spaces) if (s.solid) shape(s.points, fill = ink)
         for (w in plan.walls) {
@@ -48,6 +49,12 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
             if (dimensions) for (w in plan.walls) dimension(w, 33.0, 24 + (w.thickness ?: usualWall) / 2, 0.0)
         }
     }.shapes
+
+    /** Its walls, and its stairs: those come up, or go down, in the same place. */
+    private fun Sketch.faint(floor: Plan) {
+        for (w in floor.walls) path(w.path().flatMapIndexed { i, p -> listOf(if (i == 0) 0.0 else 1.0, p.x, p.y) }, stroke = FAINT, width = w.thickness ?: usualWall, round = true)
+        for (f in floor.furniture) if (f.typeId == Plan.STAIRS) shape(f.cornersAround(), stroke = FAINT, width = 2.0, dash = listOf(8.0, 6.0))
+    }
 
     /** Its name and area, no larger than fits. */
     private fun Sketch.words(r: Room, wanted: Double) {
@@ -225,6 +232,8 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
 
         const val WHITE = 0xFFFFFFFF
         const val INK = 0xFF333333
+        /** The web's ink at 22%, but solid, so that it's no darker where two walls meet. */
+        const val FAINT = 0xFFD2D2D2
         const val MUTED = 0xFF666666
         const val DOOR = 0xFF8B4513
         const val WINDOW = 0xFF87CEEB

@@ -91,6 +91,9 @@ data class PickedPart(
     val unseen: Boolean = false,
 )
 
+/** A floor of the plan. */
+data class PlanFloor(val id: String, val name: String, val shown: Boolean)
+
 class PlanTip internal constructor(val name: String, val principle: String, val text: String, /** high, medium or low */ val priority: String)
 
 /** How the furniture stands by feng shui, and a better way when there is one. */
@@ -116,7 +119,17 @@ data class PlanState(
     // ── The editor ──
     val editing: Boolean = false,
     val name: String = "",
+    /** Nothing on this floor. */
     val empty: Boolean = true,
+    /** Nothing on any floor. */
+    val blank: Boolean = true,
+    /** The top one first. */
+    val floors: List<PlanFloor> = emptyList(),
+    /** A new floor starts with the outside walls of the one it's next to. */
+    val copiesOutside: Boolean = true,
+    /** The floor below is drawn faintly, or the one above when this is the lowest. */
+    val showsUnder: Boolean = true,
+    val underLabel: String = "",
     val unsaved: Boolean = false,
     val tool: PlanTool = PlanTool.SELECT,
     val hint: String = "",
@@ -159,6 +172,9 @@ data class PlanState(
     val withDimensions: Boolean = true,
 ) {
     val title get() = name.ifEmpty { "Untitled layout" }
+    val severalFloors get() = floors.size > 1
+    /** What the button for floors says: the one on screen, once there are several. */
+    val floorLabel get() = if (severalFloors) floors.first { it.shown }.name else "Floors"
     val zoomLabel get() = "${(zoom * 100).roundToInt()}%"
     val listTitle get() = if (!signedIn) "Sign in to draw floor plans" else if (failed) "Your floor plans didn’t load" else "No saved layouts yet"
     val listText get() = if (!signedIn) "Draw rooms, place furniture and see them in 3D. Your plans are kept on your account." else if (failed) "Check your connection and try again." else "Draw one here, and use Save to keep it on your account."
@@ -263,7 +279,7 @@ class PlanModel internal constructor(
         scope.launch {
             try {
                 try { api.deletePlan(planId) } catch (e: ApiException) { if (e.status != 404) throw e }
-                if (id == planId) { editor.kept.id = null; editor.unsaved = !editor.plan.empty; show(); store() }
+                if (id == planId) { editor.kept.id = null; editor.unsaved = !editor.plan.blank; show(); store() }
                 _state.update { s -> s.copy(saved = s.saved?.filter { it.id != planId }, said = "Layout deleted.") }
             } catch (_: ApiException) {
                 say("Couldn’t delete that layout. Try again in a moment.")
@@ -281,7 +297,7 @@ class PlanModel internal constructor(
     }
 
     private fun leaving(then: () -> Unit) {
-        if (editor.unsaved && !editor.plan.empty) ask(PlanAsk("Unsaved changes", "“${_state.value.title}” has changes you haven’t saved. Leave without saving?", "Leave", destructive = true) { then() }) else then()
+        if (editor.unsaved && !editor.plan.blank) ask(PlanAsk("Unsaved changes", "“${_state.value.title}” has changes you haven’t saved. Leave without saving?", "Leave", destructive = true) { then() }) else then()
     }
 
     private fun put(state: JsonObject?, planId: String?, name: String): Boolean {
@@ -313,9 +329,10 @@ class PlanModel internal constructor(
 
     private suspend fun write(over: String?, name: String) {
         val state = editor.plan.save()
+        val shown = editor.plan.saveShown()
         val at = editor.revision
         val plan = editor.kept
-        val preview = picture(state, false, PREVIEW, 75)
+        val preview = picture(shown, false, PREVIEW, 75)
         plan.id = try { api.savePlan(over, name, state, preview) } catch (e: ApiException) {
             // Deleted since it was opened, on another device say: it's saved as a new one.
             if (over == null || e.status != 404) throw e
@@ -334,13 +351,13 @@ class PlanModel internal constructor(
         keeping?.cancel()
         val user = account.value.email ?: return
         val now = StoredPlan(user, id, editor.kept.name, editor.unsaved, editor.plan.save())
-        val empty = editor.plan.empty && id == null
+        val empty = editor.plan.blank && id == null
         keeping = scope.launch { delay(SETTLE); withContext(worker) { if (empty) draft.delete() else draft.write(now) } }
     }
 
     private suspend fun reopen(user: String) {
         val last = withContext(worker) { draft.read() }?.takeIf { it.user == user } ?: return
-        if (!editor.plan.empty || !editor.open(last.state, PlanEditor.Kept(last.id, last.name))) return
+        if (!editor.plan.blank || !editor.open(last.state, PlanEditor.Kept(last.id, last.name))) return
         editor.unsaved = last.unsaved
         editor.use(PlanTool.SELECT)
         show()
@@ -395,10 +412,32 @@ class PlanModel internal constructor(
     fun wallThickness(halfInches: Int) = edit { thicken(halfInches.coerceIn(PlanState.WALLS) * SCALE / 24) }
     fun measure(unit: PlanUnit) = edit { measure(unit) }
 
-    fun clearAll() = ask(PlanAsk("Clear floor plan", "Clear the entire floor plan? You can undo this.", "Clear", destructive = true) {
+    fun clearAll() = ask(PlanAsk("Clear floor plan", if (editor.plan.several) "Clear ${editor.plan.level.name}? The other floors stay as they are. You can undo this." else "Clear the entire floor plan? You can undo this.", "Clear", destructive = true) {
         _state.update { it.copy(feng = null) }
         edit { replace(); use(PlanTool.WALL) }
     })
+
+    // ── Floors ──────────────────────────────────────────────────────────────
+
+    fun showFloor(id: String) = turnTo { editor.showFloor(id) }
+    fun addFloor(above: Boolean) = turnTo { editor.addFloor(above, _state.value.copiesOutside) }
+    fun copyOutside(on: Boolean) = _state.update { it.copy(copiesOutside = on) }
+    fun showUnder(on: Boolean) { editor.showsUnder = on; show() }
+
+    /** The one on screen. */
+    fun renameFloor() = ask(PlanAsk("Rename floor", null, "Save", editor.plan.level.name, "Floor name", 40) { edit { nameFloor(it) } })
+
+    fun deleteFloor() {
+        val name = editor.plan.level.name
+        ask(PlanAsk("Delete floor", "Delete $name and everything on it? You can undo this.", "Delete", destructive = true) { turnTo { editor.deleteFloor() }; say("$name deleted.") })
+    }
+
+    private fun turnTo(how: () -> Unit) {
+        tapped = null
+        _state.update { it.copy(feng = null) }
+        how()
+        changed()
+    }
 
     // ── What's picked ───────────────────────────────────────────────────────
 
@@ -478,26 +517,32 @@ class PlanModel internal constructor(
 
     fun withDimensions(on: Boolean) = _state.update { it.copy(withDimensions = on) }
 
-    fun exportPng() = export("floor-plan.png") { state ->
+    /** With several floors, a picture is of one, so it says which. */
+    private fun pictureName(ending: String): String {
+        val floor = if (editor.plan.several) editor.plan.level.name.lowercase().map { if (it.isLetterOrDigit()) it else '-' }.joinToString("").split('-').filter { it.isNotEmpty() }.joinToString("") { "-$it" } else ""
+        return "floor-plan$floor.$ending"
+    }
+
+    fun exportPng() = export(pictureName("png")) { state ->
         picture(state, _state.value.withDimensions, null, null)
     }
 
-    fun exportSvg() = export("floor-plan.svg") { state ->
+    fun exportSvg() = export(pictureName("svg")) { state ->
         val dimensions = _state.value.withDimensions
         val unit = _state.value.unit
         val wall = editor.usualWall
         withContext(worker) { copy(state).let { plan -> finished(plan, wall, unit, dimensions).svg(plan.pictures.associate { it.id to it.dataUrl }).encodeToByteArray() } }
     }
 
-    fun exportFile() = export("decorait-layout-${words.fullDay().second}.decorait-layout.json", "Layout saved as file.") { state ->
+    fun exportFile() = export("decorait-layout-${words.fullDay().second}.decorait-layout.json", "Layout saved as file.", whole = true) { state ->
         withContext(worker) { pretty.encodeToString(JsonObject.serializer(), buildJsonObject { put("format", FORMAT); put("version", 1); put("state", state) }).encodeToByteArray() }
     }
 
-    private fun export(name: String, done: String? = null, make: suspend (JsonObject) -> ByteArray?) {
+    private fun export(name: String, done: String? = null, whole: Boolean = false, make: suspend (JsonObject) -> ByteArray?) {
         if (!unlocked("Exporting")) return
-        if (editor.plan.empty) return say("There’s nothing to export yet. Draw something first.")
+        if (if (whole) editor.plan.blank else editor.plan.empty) return say("There’s nothing to export yet. Draw something first.")
         work("Preparing the file…", {
-            val path = make(editor.plan.save())?.let { withContext(worker) { keep(name, it) } }
+            val path = make(if (whole) editor.plan.save() else editor.plan.saveShown())?.let { withContext(worker) { keep(name, it) } }
             _state.update { if (path == null) it.copy(said = "The file couldn’t be made. This phone may be out of space.") else it.copy(file = path, said = done) }
         })
     }
@@ -530,7 +575,7 @@ class PlanModel internal constructor(
         })
         if (!replaces) leaving(::go)
         else if (editor.plan.empty) go()
-        else ask(PlanAsk("Import floor plan", "Replace the current layout with the imported floor plan? You can undo this.", "Replace") { go() })
+        else ask(PlanAsk("Import floor plan", if (editor.plan.several) "Replace ${editor.plan.level.name} with the imported floor plan? The other floors stay as they are. You can undo this." else "Replace the current layout with the imported floor plan? You can undo this.", "Replace") { go() })
     }
 
     /** One step to undo, when it's in a plan that was open. */
@@ -604,7 +649,7 @@ class PlanModel internal constructor(
             plan.furniture.isEmpty() && plan.walls.isEmpty() -> return say("Draw walls and add furniture in the layout editor before running feng shui analysis.")
             plan.furniture.isEmpty() -> return say("Add furniture to your floor plan first. Feng shui analysis rearranges furniture — it won’t modify walls, doors, or windows.")
         }
-        val state = plan.save()
+        val state = plan.saveShown()
         val wall = editor.usualWall
         val unit = _state.value.unit
         work("Checking the feng shui…", {
@@ -637,8 +682,9 @@ class PlanModel internal constructor(
     internal fun forRooms(): Pair<Plan, Double>? {
         if (!unlocked("Rendering a room")) return null
         if (drawer.rooms.isEmpty()) { say("Draw an enclosed room first to render it in 3D."); return null }
-        return copy(editor.plan.save()) to editor.usualWall
+        return copy(editor.plan.saveShown()) to editor.usualWall
     }
+    internal val onFloor get() = editor.plan.shown
 
     // ── Asking and saying ───────────────────────────────────────────────────
 
@@ -675,9 +721,9 @@ class PlanModel internal constructor(
         val s = _state.value
         val e = editor
         val plan = e.plan
-        val now = listOf(e.revision, e.picked.map { it.id })
+        val now = listOf(e.revision, e.picked.map { it.id }, e.showsUnder)
         val base = if (now == drawn) s.base else {
-            drawer = PlanDrawer(plan, e.usualWall, plan.unit, plan.pictures.mapNotNull { p -> lines.getOrPut(p.id) { Underlay.read(p.dataUrl) }?.let { p.id to it } }.toMap()).apply { files = plan.pictures.mapNotNull { p -> file(p.id, p.dataUrl)?.let { p.id to it } }.toMap() }
+            drawer = PlanDrawer(plan, e.usualWall, plan.unit, plan.pictures.mapNotNull { p -> lines.getOrPut(p.id) { Underlay.read(p.dataUrl) }?.let { p.id to it } }.toMap(), e.under).apply { files = plan.pictures.mapNotNull { p -> file(p.id, p.dataUrl)?.let { p.id to it } }.toMap() }
             drawn = now
             plan.followRooms(drawer.rooms)
             drawer.plan(picked = e.picked.map { it.id }.toSet())
@@ -688,12 +734,13 @@ class PlanModel internal constructor(
         _state.update {
             it.copy(
                 name = e.kept.name, unit = plan.unit,
-                working = if (plan.empty && id == null) null else it.copy(name = e.kept.name).title,
+                working = if (plan.blank && id == null) null else it.copy(name = e.kept.name).title,
+                blank = plan.blank, floors = plan.levels.asReversed().map { l -> PlanFloor(l.id, l.name, l.id == plan.shown) }, showsUnder = e.showsUnder, underLabel = if (plan.below != null) "Show the floor below faintly" else "Show the floor above faintly",
                 empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = e.tool.hint, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
                 picked = picked(), room = tapped?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" },
                 snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = (e.usualWall * 24 / SCALE).roundToInt(), wallLabel = wallLabel(e.usualWall / SCALE, plan.unit),
                 back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions), zoom = e.zoom, panX = e.panX, panY = e.panY,
-                described = "Floor plan with ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture",
+                described = (if (plan.several) "${plan.level.name}: floor plan with" else "Floor plan with") + " ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture",
             )
         }
     }

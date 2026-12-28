@@ -263,11 +263,13 @@ internal class Snapping(private val plan: Plan) {
     private val axis get() = reach * 0.9
 
     /** Lines to show from corners the point is level with. Upright if [upright]. */
-    class Guide(val corner: Corner, val upright: Boolean)
+    class Guide(val corner: At, val upright: Boolean)
     var guides: List<Guide> = emptyList()
 
     class Held(override val x: Double, override val y: Double, val corner: Corner? = null, val wall: Wall? = null) : At
     var held: Held? = null
+    /** Corners of the floor drawn faintly underneath, to line up with too. */
+    var beneath: List<At> = emptyList()
 
     fun corner(p: At, except: At? = null) = plan.corners.filter { it !== except }.minByOrNull { distance(it, p) }?.takeIf { distance(it, p) < reach }
 
@@ -299,7 +301,7 @@ internal class Snapping(private val plan: Plan) {
         }
         val corner = corner(p)
         held = if (corner != null && corner !== from) Held(corner.x, corner.y, corner)
-        else wall(p, from as? Corner)?.let { (wall, on) -> alongWall(wall, on, from).let { Held(it.x, it.y, wall = wall) } } ?: onPicture(p)?.let { Held(it.x, it.y) }
+        else wall(p, from as? Corner)?.let { (wall, on) -> alongWall(wall, on, from).let { Held(it.x, it.y, wall = wall) } } ?: (beneath.minByOrNull { distance(it, p) }?.takeIf { distance(it, p) < reach } ?: onPicture(p))?.let { Held(it.x, it.y) }
         return held
     }
 
@@ -355,15 +357,16 @@ internal class Snapping(private val plan: Plan) {
     fun align(to: At, from: At?): Pt {
         var x = to.x
         var y = to.y
-        val across = level(plan.corners.filter { it !== from }, x) { it.x }
-        val down = level(plan.corners.filter { it !== from }, y) { it.y }
+        val others = plan.corners.filter { it !== from } + beneath
+        val across = level(others, x) { it.x }
+        val down = level(others, y) { it.y }
         if (across != null && (from == null || x != from.x)) x = across.x
         if (down != null && (from == null || y != from.y)) y = down.y
         guides = listOfNotNull(across?.takeIf { it.x == x }?.let { Guide(it, true) }, down?.takeIf { it.y == y }?.let { Guide(it, false) })
         return Pt(x, y)
     }
 
-    private fun level(corners: List<Corner>, v: Double, of: (Corner) -> Double) = corners.minByOrNull { abs(v - of(it)) }?.takeIf { abs(v - of(it)) <= axis }
+    private fun level(corners: List<At>, v: Double, of: (At) -> Double) = corners.minByOrNull { abs(v - of(it)) }?.takeIf { abs(v - of(it)) <= axis }
 
     /** Where a corner being dragged goes: another corner, a wall, a square or straight angle, or the grid. */
     fun drag(corner: Corner, to: At): Pt {

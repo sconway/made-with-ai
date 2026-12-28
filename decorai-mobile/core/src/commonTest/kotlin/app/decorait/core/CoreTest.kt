@@ -2166,6 +2166,46 @@ class CoreTest {
         app.plans.undo(); assertTrue(plan.empty)
     }
 
+    @Test fun aPlanOfSeveralFloors() = planning {
+        fun names() = plan.floors.map { it.name }
+        assertEquals("Floors" to false, plan.floorLabel to plan.severalFloors)
+        app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260)
+        app.plans.addFloor(true)
+        assertEquals(listOf("2nd floor", "1st floor") to "2nd floor", names() to plan.floorLabel)
+        assertEquals("2nd floor: floor plan with 4 walls, 1 room and 0 pieces of furniture", plan.described)
+        assertEquals("Show the floor below faintly", plan.underLabel)
+        app.plans.copyOutside(false); app.plans.addFloor(false)
+        assertEquals(listOf(true, false, "Basement", "Show the floor above faintly"), listOf(plan.empty, plan.blank, plan.floorLabel, plan.underLabel))
+        // Drawn faintly under it, or not.
+        val with = plan.base.size; app.plans.showUnder(false); assertTrue(plan.base.size < with); app.plans.showUnder(true)
+        app.plans.renameFloor(); assertEquals("Basement", plan.ask?.field); app.plans.answer(" Cellar "); assertEquals("Cellar", plan.floorLabel)
+
+        // An empty floor can't be a picture, but the plan can be saved, with all of them.
+        app.plans.exportPng(); wait(); assertNull(plan.file); assertTrue(plan.said!!.startsWith("There’s nothing"))
+        answers["GET /api/layouts/by-name"] = { Reply(404, "{}") }
+        answers["POST /api/layouts"] = { Reply(201, """{"id":"p1","name":"House"}""") }
+        app.plans.save(); app.plans.answer("House"); wait()
+        val state = calls.last { it.method == HttpMethod.Post && it.url.encodedPath == "/api/layouts" }.json().getValue("state").jsonObject
+        assertEquals(4, state.getValue("walls").jsonArray.size)
+        assertEquals(listOf("Cellar", "1st floor", "2nd floor"), state.getValue("floors").jsonArray.map { it.jsonObject.str("name") })
+        assertFalse(plan.unsaved)
+
+        // Looking isn't a change; a picture says which floor it is.
+        app.plans.showFloor(plan.floors.first().id); assertFalse(plan.unsaved)
+        app.plans.exportPng(); wait(); assertEquals("floor-plan-2nd-floor.png", plan.file!!.toPath().name); app.plans.shared()
+
+        // Clearing asks about the one floor, and it's still the same plan.
+        app.plans.clearAll(); assertTrue(plan.ask!!.text!!.startsWith("Clear 2nd floor? The other floors stay")); app.plans.answer()
+        assertEquals(true to 3, plan.empty to plan.floors.size); assertEquals("House", plan.title)
+        app.plans.deleteFloor(); app.plans.answer(); assertEquals("2nd floor deleted." to "1st floor", plan.said to plan.floorLabel)
+        app.plans.undo(); assertEquals("2nd floor", plan.floorLabel)
+
+        // Closed and opened again, they're all there.
+        app.plans.close(); wait()
+        val again = Decorait(engine, fs, "https://web.test", "/data".toPath(), store, images, FakeText, "/cache".toPath(), test.backgroundScope, true, StandardTestDispatcher(test.testScheduler)) { clock }
+        wait(); assertEquals(names(), again.plans.state.value.floors.map { it.name })
+    }
+
     @Test fun plansAreSavedAndOpened() = planning {
         app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260)
         app.plans.save(); assertEquals("Untitled layout", plan.ask?.field)

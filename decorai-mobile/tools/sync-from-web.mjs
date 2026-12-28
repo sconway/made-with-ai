@@ -760,6 +760,33 @@ const roundings = (() => {
     };
   });
 })();
+// ── Floors ──
+/** Plans of several floors as the web saves them, what's outside a building, stairs over stairs, and what a new floor is called. */
+const floorRows = (() => {
+  let n = 31;
+  const upTo = (most) => { n = (n * 48271) % 2147483647; return n % most; };
+  const flight = (x, y, width, height, rotation = 0, direction = 'up') => ({ id: `s${x}-${y}`, typeId: 'stairs', name: 'Stairs', x, y, width, height, rotation, direction });
+  const floor = (shape, more = {}) => ({ ...planShapes[shape], furniture: [], labels: [], freeformOpenings: [], referenceImages: [], importedElementsHTML: [], roomNames: {}, ...more });
+  const saved = [0, 1, 2].map((main) => {
+    const all = [floor('one', { furniture: [flight(50, 50, 150, 400)] }), floor('bay', { ceiling: 9, roomFinishes: { 'room-300-250': { floor: 'oak' } }, roomNames: { 'room-300-250': 'Den' } }), floor('empty', { ceiling: 8 })];
+    return editor('{ wallsLayer = document.body; restoreState(arg); unit = arg.unit; const r = structuredClone(saveState()); floors = [{ ...ONE_FLOOR }]; floorId = mainFloorId = ONE_FLOOR.id; ceiling = null; homeStyle = ""; roomFinishes = {}; unit = "ft"; wallsLayer = undefined; r; }', {
+      ...all[main], unit: 'm', wallThickness: 25, homeStyle: 'coastal', floors: all.map((plan, i) => ({ id: `f${i}`, name: ['Cellar', '1st floor', '2nd floor'][i], ...(i === main ? {} : { plan }) })),
+    });
+  });
+  const outer = [...Object.values(planShapes), ...curved.map((r) => r.state)].map((state) => { openPlan(state); return { state, out: editor('outerWalls(walls, indoors()).map((w) => w.id)') }; });
+  const sizes = [[150, 400], [400, 150], [200, 200], [100, 300]];
+  const stairs = Array.from({ length: 200 }, (_, i) => {
+    const below = Array.from({ length: 1 + (i % 2) }, (_, j) => flight(j * 300 + upTo(60), upTo(60), ...sizes[upTo(4)], [0, 90, 180, 270, 20][upTo(5)], upTo(6) ? 'up' : 'down'));
+    const here = i % 5 ? [] : [flight(below[0].x + upTo(40), below[0].y, below[0].width, below[0].height, 0, 'down')];
+    const near = below[upTo(below.length)], drawn = flight(near.x + upTo(160) - 80, near.y + upTo(160) - 80, ...(upTo(2) ? [near.width + upTo(60), near.height + upTo(60)] : sizes[upTo(4)]));
+    const out = geometry.stairsOver(drawn, below, here);
+    return { drawn, below, here, out: out && (({ x, y, width, height, rotation }) => [x, y, width, height, rotation])({ ...drawn, ...out }) };
+  });
+  const names = [['1st floor'], ['1st floor', '2nd floor'], ['Basement', '1st floor'], ['Basement 2', 'Basement', 'Ground'], ['Ground', 'Loft'], ['1st floor', '3rd floor', 'Attic'], ['10th floor'], ['20th floor'], ['110th floor'], ['3rd floor', '1st floor', '2nd floor']]
+    .map((list) => ({ list, out: editor('{ floors = arg.map((name, i) => ({ id: String(i), name, plan: null })); const r = [floorName(true), floorName(false)]; floors = [{ ...ONE_FLOOR }]; r; }', list) }));
+  return { saved, outer, stairs, names };
+})();
+
 // ── Furniture ──
 /** Every piece as the 3D guide has it, and rooms with all kinds in them. */
 const pieceRows = (() => {
@@ -830,9 +857,9 @@ ${JSON.stringify(pieceRows, (_, v) => (typeof v === 'number' ? Math.round(v * 1e
 
 const curveTests = `${NOTE}package app.decorait.core
 
-/** JSON: plans with curved walls and corners rounded, and what the web editor makes of them. */
+/** JSON: plans with curved walls, corners rounded and several floors, and what the web editor makes of them. */
 internal val CURVE_VECTORS: String = listOf(
-${JSON.stringify({ curved, roundings }).match(/[\s\S]{1,12000}/g).map((c) => `    ${str(c)},`).join('\n')}
+${JSON.stringify({ curved, roundings, floors: floorRows }).match(/[\s\S]{1,12000}/g).map((c) => `    ${str(c)},`).join('\n')}
 ).joinToString("")
 `;
 

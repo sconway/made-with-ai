@@ -43,7 +43,7 @@ internal class FreeOpening(val id: String, val type: String, var start: Pt, var 
 internal class RefImage(val id: String, val dataUrl: String, var x: Double, var y: Double, var width: Double, var height: Double, var opacity: Double, /** What's drawn on it, to snap to, once found. */ var snaps: Snaps? = null, val rest: Map<String, JsonElement> = emptyMap())
 
 /**
- * One floor plan, kept just as the web app keeps it (saveState and
+ * One plan: the floor on screen, with its other [levels]. Kept just as the web app keeps it (saveState and
  * restoreState in src/floorPlanEditor.js), so a plan opens in either.
  * What this app doesn't know is kept and written back.
  */
@@ -61,10 +61,39 @@ internal class Plan {
     /** The rooms as last shown, so names can follow them when walls move. */
     var lastRooms: List<Room> = emptyList()
     private var rest: Map<String, JsonElement> = emptyMap()
+    /** What's the whole plan's rather than a floor's, and this app doesn't know. */
+    private var settings: Map<String, JsonElement> = emptyMap()
 
+    /** Every floor, lowest first. */
+    var levels = listOf(ONLY); private set
+    /** The one on screen. */
+    var shown = ONLY.id; private set
+    /** Saved where a plan with one floor has it, so an app that shows one floor shows this one. */
+    private var main = ONLY.id
+    val several get() = levels.size > 1
+    val level get() = levels.first { it.id == shown }
+    val below get() = levels.getOrNull(levels.indexOf(level) - 1)
+
+    /** Nothing on any floor. */
+    val blank get() = empty && !several
+    /** Nothing on this floor. */
     val empty get() = corners.isEmpty() && walls.isEmpty() && furniture.isEmpty() && labels.isEmpty() && free.isEmpty() && pictures.isEmpty() && (rest["importedElementsHTML"] as? JsonArray).isNullOrEmpty()
 
-    fun save() = JsonObject(rest + mapOf(
+    /** The whole plan. With one floor it's that floor and the settings, as it was before there were more. */
+    fun save(): JsonObject {
+        if (!several) return saveShown()
+        fun of(level: Level) = level.state ?: saveFloor()
+        return JsonObject(of(levels.first { it.id == main }) + common() + ("floors" to JsonArray(levels.map { l ->
+            JsonObject(mapOf("id" to JsonPrimitive(l.id), "name" to JsonPrimitive(l.name)) + if (l.id == main) emptyMap() else mapOf("plan" to of(l)))
+        })))
+    }
+
+    /** The floor on screen as a plan of its own. */
+    fun saveShown() = JsonObject(saveFloor() + common())
+
+    private fun common() = settings + mapOf("unit" to JsonPrimitive(unit.code), "wallThickness" to num(wallThickness))
+
+    private fun saveFloor() = JsonObject(rest + mapOf(
         "corners" to JsonArray(corners.map { c -> JsonObject(mapOf("id" to JsonPrimitive(c.id), "x" to num(c.x), "y" to num(c.y), "wallIds" to JsonArray(c.walls.map { JsonPrimitive(it.id) }))) }),
         "walls" to JsonArray(walls.map { w ->
             JsonObject(w.rest + buildMap {
@@ -83,13 +112,80 @@ internal class Plan {
             JsonObject(r.rest + mapOf("id" to JsonPrimitive(r.id), "dataUrl" to JsonPrimitive(r.dataUrl), "x" to num(r.x), "y" to num(r.y), "width" to num(r.width), "height" to num(r.height), "opacity" to num(r.opacity)) + listOfNotNull(r.snaps?.let { "snapData" to it.write() }))
         }),
         "roomNames" to JsonObject(roomNames.mapValues { JsonPrimitive(it.value) }),
-        "unit" to JsonPrimitive(unit.code), "wallThickness" to num(wallThickness),
     ))
 
     /** Plans from before they kept their unit and wall thickness leave those as they are. @return false, and nothing changed, when it isn't a plan. */
-    fun restore(state: JsonObject): Boolean {
-        val cornersIn = state["corners"] as? JsonArray ?: return false
-        val wallsIn = state["walls"] as? JsonArray ?: return false
+    fun restore(state: JsonObject, /** The floor to show, if it has it, or else its main one. */ show: String? = null): Boolean {
+        if (!isPlan(state)) return false
+        fun JsonObject.isMain() = this["plan"].let { it == null || it is JsonNull }
+        val saved = state.list("floors").filter { !it.str("id").isNullOrEmpty() }
+        val mine = saved.find { it.isMain() }
+        val own = JsonObject(state - SETTINGS)
+        val all = saved.filter { it === mine || isPlan(it["plan"]) }.map { Level(it.str("id")!!, it.str("name")?.ifEmpty { null } ?: "Floor", if (it === mine) own else it["plan"] as JsonObject) }
+        levels = (if (mine == null) listOf(Level(ONLY.id, ONLY.name, own)) else emptyList()) + all
+        if (!several) levels = levels.map { Level(it.id, ONLY.name, it.state) }
+        main = mine?.str("id") ?: ONLY.id
+        state.str("unit")?.let { code -> unit = PlanUnit.entries.find { it.code == code } ?: PlanUnit.FEET }
+        state.num("wallThickness")?.takeIf { it > 0 }?.let { wallThickness = it }
+        settings = state.filterKeys { it in SETTINGS && it != "floors" }
+        put(levels.find { it.id == show } ?: levels.first { it.id == main })
+        return true
+    }
+
+    /** On screen, out of the ones waiting. */
+    private fun put(level: Level) {
+        shown = level.id
+        levels = levels.map { if (it.id == level.id) Level(it.id, it.name) else it }
+        load(level.state!!)
+    }
+
+    // ── Floors ──────────────────────────────────────────────────────────────
+
+    fun show(id: String) {
+        val next = levels.find { it.id == id } ?: return
+        if (id == shown) return
+        val was = saveFloor()
+        levels = levels.map { if (it.id == shown) Level(it.id, it.name, was) else it }
+        put(next)
+    }
+
+    /** What's on this floor instead. The others stay, and so do the plan's settings. */
+    fun replaceShown(state: JsonObject) = load(JsonObject(state - SETTINGS))
+
+    /** This floor with nothing on it: its ceiling stays. */
+    fun clearShown() = load(JsonObject(rest.filterKeys { it == CEILING } + EMPTY))
+
+    /** A floor on top of the rest, or under them, and on screen: with the [outside] walls of the one it's next to, or with none. */
+    fun addLevel(above: Boolean, outside: Boolean) {
+        show((if (above) levels.last() else levels.first()).id)
+        val walls = if (outside) outerWalls() else emptyList()
+        val made = walls.flatMap { listOf(it.start, it.end) }.distinct().associateWith { newId("corner") }
+        val state = JsonObject(rest.filterKeys { it == CEILING } + mapOf(
+            "corners" to JsonArray(made.map { (c, id) -> JsonObject(mapOf("id" to JsonPrimitive(id), "x" to num(c.x), "y" to num(c.y))) }),
+            "walls" to JsonArray(walls.map { w ->
+                JsonObject(mapOf("id" to JsonPrimitive(newId("wall")), "startId" to JsonPrimitive(made.getValue(w.start)), "endId" to JsonPrimitive(made.getValue(w.end)), "openings" to JsonArray(emptyList()), "control" to (w.control?.let(::at) ?: JsonNull)) + listOfNotNull(w.thickness?.let { "thickness" to num(it) }))
+            }),
+        ))
+        val level = Level(newId("floor"), nextName(levels, above), state)
+        levels = if (above) levels + level else listOf(level) + levels
+        show(level.id)
+    }
+
+    fun nameLevel(name: String) { levels = levels.map { if (it.id == shown) Level(it.id, name, it.state) else it } }
+
+    /** Takes away the floor on screen, and shows the one below it, or else above. */
+    fun dropLevel() {
+        if (!several) return
+        val gone = shown
+        show((below ?: levels[1]).id)
+        levels = levels.filter { it.id != gone }
+        if (gone == main) main = levels.first().id
+        if (!several) nameLevel(ONLY.name)
+    }
+
+    private fun load(state: JsonObject) {
+        val cornersIn = state["corners"] as? JsonArray ?: return
+        val wallsIn = state["walls"] as? JsonArray ?: return
         corners = cornersIn.things().mapNotNull { c -> Corner(c.str("id") ?: return@mapNotNull null, c.num("x") ?: return@mapNotNull null, c.num("y") ?: return@mapNotNull null) }
         val byId = corners.associateBy { it.id }
         walls = wallsIn.things().mapNotNull { w ->
@@ -109,11 +205,8 @@ internal class Plan {
             RefImage(r.str("id") ?: newId("ref-image"), r.str("dataUrl") ?: "", r.num("x") ?: 0.0, r.num("y") ?: 0.0, r.num("width") ?: return@mapNotNull null, r.num("height") ?: return@mapNotNull null, r.num("opacity") ?: 0.5, Snaps.read(r["snapData"]), r)
         }
         roomNames = (state["roomNames"] as? JsonObject).orEmpty().mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap()
-        state.str("unit")?.let { code -> unit = PlanUnit.entries.find { it.code == code } ?: PlanUnit.FEET }
-        state.num("wallThickness")?.takeIf { it > 0 }?.let { wallThickness = it }
         lastRooms = emptyList()
         rest = state.filterKeys { it !in KNOWN }
-        return true
     }
 
     // ── Making and joining walls ────────────────────────────────────────────
@@ -230,7 +323,12 @@ internal class Plan {
     companion object {
         const val STAIRS = "stairs"
         private const val SMALLEST = 20
-        private val KNOWN = setOf("corners", "walls", "furniture", "labels", "freeformOpenings", "referenceImages", "roomNames", "unit", "wallThickness")
+        private val KNOWN = setOf("corners", "walls", "furniture", "labels", "freeformOpenings", "referenceImages", "roomNames")
+        private val SETTINGS = setOf("unit", "wallThickness", "homeStyle", "materials", "floors")
+        private const val CEILING = "ceiling"
+        private val ONLY = Level("floor-1", "1st floor")
+        val EMPTY = JsonObject(mapOf("corners" to JsonArray(emptyList()), "walls" to JsonArray(emptyList())))
+        private fun isPlan(state: JsonElement?) = state is JsonObject && state["corners"] is JsonArray && state["walls"] is JsonArray
 
         fun newId(kind: String) = "$kind-${Random.nextLong().toULong().toString(36)}"
 

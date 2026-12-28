@@ -257,7 +257,7 @@ private struct PlanEditorView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             icon("arrow.uturn.backward", "Undo") { plans.model.undo() }.disabled(!state.canUndo).opacity(state.canUndo ? 1 : 0.35)
             icon("arrow.uturn.forward", "Redo") { plans.model.redo() }.disabled(!state.canRedo).opacity(state.canRedo ? 1 : 0.35)
-            Button("Save") { plans.model.save() }.buttonStyle(Pill(look: .plain)).disabled(state.empty || state.busy != nil)
+            Button("Save") { plans.model.save() }.buttonStyle(Pill(look: .plain)).disabled(state.blank || state.busy != nil)
             Menu {
                 Section {
                     Button("Render a room", systemImage: "cube") { renders.model.open() }.disabled(state.empty)
@@ -267,7 +267,7 @@ private struct PlanEditorView: View {
                 Section {
                     Button("Export as PNG", systemImage: "square.and.arrow.up") { plans.model.exportPng() }.disabled(state.empty)
                     Button("Export as SVG", systemImage: "square.and.arrow.up") { plans.model.exportSvg() }.disabled(state.empty)
-                    Button("Save layout as file", systemImage: "doc") { plans.model.exportFile() }.disabled(state.empty)
+                    Button("Save layout as file", systemImage: "doc") { plans.model.exportFile() }.disabled(state.blank)
                     Button("Open a layout, DXF or PDF", systemImage: "folder", action: onOpenFile)
                 }
                 Section {
@@ -338,6 +338,7 @@ private struct Paper: View {
                 .multilineTextAlignment(.center).padding(T.shared.space6.pt).allowsHitTesting(false)
             }
         }
+        .overlay(alignment: .bottomLeading) { FloorsMenu(plans: plans) }
         .overlay(alignment: .bottomTrailing) {
             HStack(spacing: 0) {
                 if state.drawing { Button("Done") { plans.model.stopDrawing() }.buttonStyle(Pill(look: .plain)) }
@@ -355,6 +356,45 @@ private struct Paper: View {
     }
 
     private var blank: Bool { state.empty && !state.drawing }
+}
+
+/// Which floor is on screen, and the others.
+private struct FloorsMenu: View {
+    let plans: PlanStore
+    private var state: PlanState { plans.state }
+
+    var body: some View {
+        Menu {
+            if state.severalFloors {
+                Picker("Floor", selection: Binding { state.floors.first { $0.shown }?.id ?? "" } set: { plans.model.showFloor(id: $0) }) {
+                    ForEach(state.floors, id: \.id) { Text($0.name).tag($0.id) }
+                }
+                .pickerStyle(.inline).labelsHidden()
+            }
+            Section {
+                Button("Add a floor above", systemImage: "plus") { plans.model.addFloor(above: true) }
+                Button("Add a basement", systemImage: "plus") { plans.model.addFloor(above: false) }
+                Toggle("Start with the outside walls", isOn: Binding { state.copiesOutside } set: { plans.model.doCopyOutside(on: $0) })
+            }
+            if state.severalFloors {
+                Section {
+                    Toggle(state.underLabel, isOn: Binding { state.showsUnder } set: { plans.model.showUnder(on: $0) })
+                    Button("Rename \(state.floorLabel)", systemImage: "pencil") { plans.model.renameFloor() }
+                    Button("Delete \(state.floorLabel)", systemImage: "trash", role: .destructive) { plans.model.deleteFloor() }
+                }
+            }
+        } label: {
+            Label(state.floorLabel, systemImage: "square.3.layers.3d").font(.body).lineLimit(1)
+                .padding(.horizontal, T.shared.space2.pt).frame(minHeight: 44).frame(maxWidth: 160).fixedSize(horizontal: true, vertical: false).contentShape(.rect)
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel(state.severalFloors ? "Floors: \(state.floorLabel)" : "Floors")
+        .foregroundStyle(Color(token: T.shared.textPrimary))
+        .background(.white.opacity(0.92), in: .rect(cornerRadius: T.shared.radiusMd.pt))
+        .overlay { RoundedRectangle(cornerRadius: T.shared.radiusMd.pt).strokeBorder(Color(token: T.shared.borderSubtle)) }
+        .padding(T.shared.space2.pt)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
 }
 
 /// What's picked and what can be done with it, or how to add furniture.

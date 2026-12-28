@@ -94,6 +94,9 @@ class RoomModel internal constructor(
     private val _state = MutableStateFlow(RoomState())
     val state: StateFlow<RoomState> = _state.asStateFlow()
     private var floor: Floor? = null
+    /** Which of the plan's floors that is. Rooms one above another may have the same key. */
+    private var on = ""
+    private fun kept(room: String?) = "$on/$room"
     private var views: List<RoomView> = emptyList()
     private var guide: ByteArray? = null
     private var unit = PlanUnit.FEET
@@ -107,6 +110,7 @@ class RoomModel internal constructor(
 
     fun open() {
         val (plan, wall) = plans.forRooms() ?: return
+        on = plans.onFloor
         start(plan, wall)
     }
 
@@ -129,7 +133,7 @@ class RoomModel internal constructor(
         fun whole(v: Double) = jsRound(v).toLong()
         val windows = about.windows.size.let { if (it == 0) "" else ", $it window${if (it == 1) "" else "s"}" }
         val size = if (unit == PlanUnit.METRES) "${Measure.length(about.width, unit)} × ${Measure.length(about.depth, unit)}, ${Measure.areaOfFeet(about.area, unit)}" else "${whole(about.width)} × ${whole(about.depth)} ft, ${Measure.areaOfFeet(about.area, unit)}"
-        val renders = made[r.key].orEmpty()
+        val renders = made[kept(r.key)].orEmpty()
         _state.update {
             it.copy(roomId = r.key, facts = size + windows, views = views.map { v -> RoomChoice(v.id, v.label) }, renders = renders, shown = renders.lastOrNull(), error = null)
         }
@@ -217,6 +221,7 @@ class RoomModel internal constructor(
         val style = PlanCatalog.roomStyles.first { it.id == s.styleId }
         if (s.rendering) return
         if (premiumLeft() < 1) { onOut(); return _state.update { it.copy(error = ArrangeModel.OUT_OF_TOKENS) } }
+        val of = kept(r.key)
         _state.update { it.copy(rendering = true, shown = null, error = null) }
         rendering = scope.launch {
             try {
@@ -230,8 +235,8 @@ class RoomModel internal constructor(
                     keep("${name(r.name.ifEmpty { "room" })}-${name(style.name)}-${job.id.take(6)}.jpg", picture) ?: throw ApiException(null, "NO_SPACE", RedesignModel.NO_SPACE)
                 }
                 val new = RoomRender(path, path, "${style.name}, ${view.label.replaceFirstChar(Char::lowercase)}")
-                made[r.key] = made[r.key].orEmpty() + new
-                if (_state.value.roomId == r.key) _state.update { it.copy(renders = made.getValue(r.key), shown = new) }
+                made[of] = made[of].orEmpty() + new
+                if (kept(_state.value.roomId) == of) _state.update { it.copy(renders = made.getValue(of), shown = new) }
             } catch (e: ApiException) {
                 if (e.status == 402) onOut()
                 _state.update { it.copy(error = if (e.status == 402) ArrangeModel.OUT_OF_TOKENS else "Render failed: ${e.message}") }

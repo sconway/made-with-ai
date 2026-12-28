@@ -48,6 +48,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -92,6 +93,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.toggleableState
@@ -309,7 +311,7 @@ private fun Bar(state: PlanState, plans: PlanModel, rooms: RoomModel, onOpenFile
         Text(state.title + if (state.unsaved) " •" else "", Modifier.weight(1f).semantics { heading(); contentDescription = state.title + if (state.unsaved) ", not saved" else "" }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
         IconButton(plans::undo, Modifier.size(48.dp).semantics { contentDescription = "Undo" }, state.canUndo) { Text("↶", style = MaterialTheme.typography.titleLarge) }
         IconButton(plans::redo, Modifier.size(48.dp).semantics { contentDescription = "Redo" }, state.canRedo) { Text("↷", style = MaterialTheme.typography.titleLarge) }
-        TextButton(plans::save, enabled = !state.empty && state.busy == null) { Text("Save") }
+        TextButton(plans::save, enabled = !state.blank && state.busy == null) { Text("Save") }
         var menu by remember { mutableStateOf(false) }
         Box {
             IconButton({ menu = true }, Modifier.size(48.dp).semantics { contentDescription = "More" }) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
@@ -321,7 +323,7 @@ private fun Bar(state: PlanState, plans: PlanModel, rooms: RoomModel, onOpenFile
                 HorizontalDivider()
                 choice("Export as PNG", !state.empty, plans::exportPng)
                 choice("Export as SVG", !state.empty, plans::exportSvg)
-                choice("Save layout as file", !state.empty, plans::exportFile)
+                choice("Save layout as file", !state.blank, plans::exportFile)
                 choice("Open a layout, DXF or PDF", then = onOpenFile)
                 HorizontalDivider()
                 choice("Select all", !state.empty, plans::selectAll)
@@ -382,11 +384,40 @@ private fun Paper(state: PlanState, plans: PlanModel, modifier: Modifier) {
             Text("Start drawing, or trace a picture of a plan", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             Text(state.hint, color = Color(T.textSecondary), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
         } else Text(state.hint, Modifier.align(Alignment.TopStart).padding(T.space2.dp).widthIn(max = 260.dp).background(Color.White.copy(alpha = 0.8f)), color = Color(T.textSecondary), style = MaterialTheme.typography.bodySmall)
+        Floors(state, plans, Modifier.align(Alignment.BottomStart).padding(T.space2.dp))
         Row(Modifier.align(Alignment.BottomEnd).padding(T.space2.dp).clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium), verticalAlignment = Alignment.CenterVertically) {
             if (state.drawing) TextButton(plans::stopDrawing) { Text("Done") }
             IconButton(plans::zoomOut, Modifier.size(48.dp).semantics { contentDescription = "Zoom out" }) { Text("−", style = MaterialTheme.typography.titleLarge) }
             IconButton(plans::zoomIn, Modifier.size(48.dp).semantics { contentDescription = "Zoom in" }) { Text("+", style = MaterialTheme.typography.titleLarge) }
             TextButton(plans::fit) { Text("Fit") }
+        }
+    }
+}
+
+/** Which floor is on screen, and the others. */
+@Composable
+private fun Floors(state: PlanState, plans: PlanModel, modifier: Modifier) = Box(modifier.clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium)) {
+    var menu by remember { mutableStateOf(false) }
+    TextButton({ menu = true }, Modifier.heightIn(min = 48.dp).widthIn(max = 140.dp).semantics { contentDescription = if (state.severalFloors) "Floors: ${state.floorLabel}" else "Floors" }) { Text(state.floorLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    DropdownMenu(menu, { menu = false }) {
+        @Composable fun choice(text: String, red: Boolean = false, then: () -> Unit) = DropdownMenuItem({ Text(text, color = if (red) Color(T.statusError) else Color.Unspecified) }, { menu = false; then() })
+        // The menu stays, to turn one and then add a floor.
+        @Composable fun toggle(text: String, on: Boolean, set: (Boolean) -> Unit) =
+            DropdownMenuItem({ Text(text) }, { set(!on) }, Modifier.semantics { toggleableState = if (on) ToggleableState.On else ToggleableState.Off }, trailingIcon = { Checkbox(on, null, Modifier.clearAndSetSemantics {}) })
+        if (state.severalFloors) {
+            state.floors.forEach { f ->
+                DropdownMenuItem({ Text(f.name, fontWeight = if (f.shown) FontWeight.SemiBold else null) }, { menu = false; plans.showFloor(f.id) }, Modifier.semantics { selected = f.shown }, trailingIcon = if (f.shown) ({ Text("✓", Modifier.clearAndSetSemantics {}) }) else null)
+            }
+            HorizontalDivider()
+        }
+        choice("Add a floor above") { plans.addFloor(true) }
+        choice("Add a basement") { plans.addFloor(false) }
+        toggle("Start with the outside walls", state.copiesOutside, plans::copyOutside)
+        if (state.severalFloors) {
+            toggle(state.underLabel, state.showsUnder, plans::showUnder)
+            HorizontalDivider()
+            choice("Rename ${state.floorLabel}", then = plans::renameFloor)
+            choice("Delete ${state.floorLabel}", red = true, then = plans::deleteFloor)
         }
     }
 }
