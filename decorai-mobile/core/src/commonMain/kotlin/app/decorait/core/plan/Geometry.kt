@@ -427,11 +427,11 @@ internal class Snapping(private val plan: Plan) {
         return Pt(x, y)
     }
 
-    /** An end of a door or window on a wall near [p]. */
-    fun opening(p: At): Pair<Wall, OnWall>? {
-        corner(p)?.let { c -> c.walls.filter { it.control == null }.minByOrNull { toLine(p, it.start, it.end) }?.let { return it to nearestOnWall(it, c) } }
-        wall(p)?.let { (wall, at) -> return wall to nearestOnWall(wall, at) }
-        return plan.walls.filter { it.control == null && toLine(p, it.start, it.end) < reach }.minByOrNull { toLine(p, it.start, it.end) }?.let { it to nearestOnWall(it, p) }
+    /** An end of a door or window on a wall near [p]: at a corner, on [begun]'s wall if it's one of those that meet there. */
+    fun opening(p: At, begun: Wall? = null): Pair<Wall, OnWall>? {
+        fun nearest(walls: List<Wall>) = walls.map { it to nearestOnWall(it, p) }.minByOrNull { distance(it.second, p) }
+        corner(p)?.let { c -> (begun?.takeIf { it in c.walls } ?: nearest(c.walls)?.first)?.let { return it to nearestOnWall(it, c) } }
+        return nearest(plan.walls)?.takeIf { distance(it.second, p) < reach }
     }
 
     /** An end of one that's on no wall. */

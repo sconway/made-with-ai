@@ -555,7 +555,7 @@ internal class PlanEditor {
 
     private fun openingEnd(p: Pt): End {
         val from = openingStart ?: return End(p, null)
-        val on = snap.opening(p)
+        val on = snap.opening(p, from.on?.first)
         if (from.on != null && on != null && on.first === from.on.first) return End(Pt(on.second.x, on.second.y), on)
         val at = on?.let { Pt(it.second.x, it.second.y) } ?: snap.freeOpening(p)
         return End(if (snap.on) snap.line(from.at, at) else at, null)
@@ -574,7 +574,10 @@ internal class PlanEditor {
             val low = min(a.t, to.on.second.t)
             val high = max(a.t, to.on.second.t)
             remember()
-            wall.openings += Opening(Plan.newId(kind), kind, (low + high) / 2, max(SCALE, (high - low) * distance(wall.start, wall.end)))
+            // Straight across, from one end to the other, even where the wall bends.
+            val o = Opening(Plan.newId(kind), kind, (low + high) / 2, max(SCALE, if (wall.control == null) (high - low) * distance(wall.start, wall.end) else distance(a, to.on.second)))
+            o.position = fitted(wall, o, o.position)
+            wall.openings += o
         } else {
             if (distance(from.at, to.at) < 1) return
             remember()

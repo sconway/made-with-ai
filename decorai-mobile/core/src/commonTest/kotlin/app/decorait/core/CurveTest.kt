@@ -83,6 +83,54 @@ class CurveTest {
         }
     }
 
+    private fun PlanEditor.tap(p: At) { val (x, y) = on(p); press(x, y); lift(x, y) }
+
+    @Test fun doorsAndWindowsArePutOnCurves() {
+        for ((tool, type) in listOf(PlanTool.DOOR to "door", PlanTool.WINDOW to "window", PlanTool.GARAGE to "garage")) for (backwards in listOf(false, true)) {
+            val e = editor(room("")).apply { snap.on = true }
+            val wall = e.plan.walls.first()
+            val line = CurvedLine(wall)
+            val ends = listOf(0.3, 0.55).map(line::at)
+            e.use(tool)
+            // A finger isn't quite on the line.
+            for (p in if (backwards) ends.reversed() else ends) e.tap(Pt(p.x, p.y + 6))
+            val o = wall.openings.single()
+            val s = wall.spot(o)
+            assertEquals(type, o.type)
+            assertTrue(e.plan.free.isEmpty() && !e.drawing)
+            assertTrue(distance(s.a, ends[0]) < 8 && distance(s.b, ends[1]) < 8, "$type ${s.a} ${s.b}, not $ends")
+            assertEquals(1, e.plan.rooms().size)
+            e.undo()
+            assertTrue(e.plan.walls.first().openings.isEmpty())
+        }
+    }
+
+    @Test fun anOpeningCanBeDraggedOutOnACurveAndEndAtItsCorner() {
+        val e = editor(room("")).apply { snap.on = true }
+        val wall = e.plan.walls.first()
+        val from = CurvedLine(wall).at(0.8)
+        e.use(PlanTool.WINDOW)
+        e.drag(from, Pt(702.0, 3.0))
+        val s = wall.spot(wall.openings.single())
+        assertTrue(distance(s.a, from) < 5 && distance(s.b, wall.end) < 5, "${s.a} ${s.b}")
+        assertTrue(e.plan.walls.drop(1).all { it.openings.isEmpty() } && e.plan.free.isEmpty())
+        // Two taps in one place make the narrowest there is, all of it on the wall.
+        e.use(PlanTool.DOOR)
+        repeat(2) { e.tap(Pt(0.0, 0.0)) }
+        val door = e.plan.walls.flatMap { w -> w.openings.filter { it.type == "door" }.map { w to it } }.single()
+        door.first.spot(door.second).let { assertEquals(SCALE, it.width, 0.1); assertTrue(it.from > -0.01, "${it.from}") }
+    }
+
+    @Test fun aStraightWallNearACurveStillGetsItsOwnDoors() {
+        val e = editor(room("")).apply { snap.on = true }
+        e.use(PlanTool.DOOR)
+        e.tap(Pt(700.0, 200.0))
+        e.tap(Pt(704.0, 350.0))
+        val o = e.plan.walls.single { it.id == "r" }.openings.single()
+        assertEquals(150.0, o.width, 0.01)
+        assertEquals(275.0 / 600, o.position, 1e-6)
+    }
+
     @Test fun roundingByTouchKeepsADoorAndWhatTheWebKnowsOfIt() {
         fun state(width: Int) = JsonObject(room("").let { s ->
             s + ("walls" to JsonArray(s.getValue("walls").list().map { it.jsonObject }.map { w ->
@@ -92,7 +140,6 @@ class CurveTest {
                 }
             }))
         })
-        fun PlanEditor.tap(p: Pt) { val (x, y) = on(p); press(x, y); lift(x, y) }
         val e = editor(state(150))
         val before = e.plan.save()
         e.use(PlanTool.CURVE)
