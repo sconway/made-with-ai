@@ -356,6 +356,7 @@ const FloorPlanEditor = (() => {
         labelsLayer = document.getElementById('labels-layer');
         dimensionsLayer = document.getElementById('dimensions-layer');
         cornersLayer = document.getElementById('corners-layer');
+        followDimensions();
         
         // Button to open editor
         layoutEditorBtn.addEventListener('click', show);
@@ -6001,32 +6002,40 @@ const FloorPlanEditor = (() => {
     
     // Dimensions
     const LENGTH_PX = 15; // on screen, at any zoom
-    const EXPORT_LENGTH = 33; // on the plan, in exports
+    const EXPORT_LENGTHS = [33, 24, 17]; // on the plan, in exports: smaller where there's less space
 
-    /** Every wall's length that has space for it; the longest walls choose first. */
     function redrawDimensions() {
         dimensionsLayer.innerHTML = '';
+        if (showDimensions) drawLengths([LENGTH_PX / zoom], dimensionsLayer, roomsLayer);
+    }
 
-        if (!showDimensions) return;
+    /** Wall lengths go around furniture and doors, so they're placed again once any of those has changed. */
+    function followDimensions() {
+        let due = 0;
+        const watch = new MutationObserver(() => { due ||= requestAnimationFrame(() => { due = 0; redrawDimensions(); }); });
+        for (const layer of [wallsLayer, furnitureLayer, labelsLayer]) watch.observe(layer, { childList: true, subtree: true, attributes: true, attributeFilter: ['transform', 'x', 'y'] });
+    }
 
-        const size = LENGTH_PX / zoom;
-        const taken = [...roomsLayer.querySelectorAll('text')].map(text => {
-            const high = parseFloat(text.style.fontSize);
-            return textBox({ x: +text.getAttribute('x'), y: +text.getAttribute('y'), text: text.textContent }, high);
-        });
+    /** Every wall's length that has space for it at one of the `sizes`, the longest walls choosing first, and the whole building's. */
+    function drawLengths(sizes, layer, rooms) {
+        const taken = [...rooms.querySelectorAll('.room-name-label, .room-area-label')].map(text => (
+            textBox({ x: +text.getAttribute('x'), y: +text.getAttribute('y'), text: text.textContent }, parseFloat(text.style.fontSize))));
+        const things = [...doorBoxes(), ...furniture.map(furnitureBox), ...labels.map(l => textBox(l, 14))], lengths = [];
+        const over = (box, t) => box.left < t.right && box.right > t.left && box.top < t.bottom && box.bottom > t.top;
         const lengthOf = (wall) => Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
         for (const wall of walls.filter(w => !w.control).sort((a, b) => lengthOf(b) - lengthOf(a))) {
-            // Outside if there's space, or else on the wall's other side
-            const spot = wallLengthSpots(wall, size).find(s => {
-                const box = textBox(s, size);
-                return !taken.some(t => box.left < t.right && box.right > t.left && box.top < t.bottom && box.bottom > t.top)
-                    && !walls.some(w => w !== wall && wallCrosses(w, box));
-            });
-            if (!spot) continue;
-            taken.push(textBox(spot, size));
-            drawLength(spot, size, dimensionsLayer);
+            for (const size of sizes) {
+                const spot = wallLengthSpots(wall, size).find(s => {
+                    const box = textBox(s, size), hit = (t) => over(box, t);
+                    return !taken.some(hit) && !lengths.some(hit) && !things.some(hit) && !walls.some(w => w !== wall && wallCrosses(w, box));
+                });
+                if (!spot) continue;
+                lengths.push(textBox(spot, size));
+                drawLength(spot, size, layer);
+                break;
+            }
         }
-        drawOverall(size, dimensionsLayer, taken);
+        drawOverall(sizes[0], layer, [...lengths, ...things]);
     }
 
     /** What each door takes up when it's open, those in walls and those drawn on their own. */
@@ -6050,11 +6059,10 @@ const FloorPlanEditor = (() => {
         return { left: x + width / 2 - w, right: x + width / 2 + w, top: y + height / 2 - h, bottom: y + height / 2 + h };
     }
 
-    /** The whole building's width below it and depth to its left, each on a line clear of what's drawn there (`taken` has the wall lengths). */
-    function drawOverall(size, layer, taken) {
+    /** The whole building's width below it and depth to its left, each on a line clear of what's drawn there (`boxes`). */
+    function drawOverall(size, layer, boxes) {
         if (!building) return;
         const { left, right, top, bottom, across, down } = building;
-        const boxes = [...taken, ...doorBoxes(), ...furniture.map(furnitureBox), ...labels.map(l => textBox(l, 14))];
         const half = Math.max(...walls.map(thicknessOf)) / 2, gap = size * 0.5, text = size * 1.4;
         // Outward from the wall, past each thing in the way
         const past = (from, spans) => spans.sort((p, q) => p[0] - q[0]).reduce((at, [near, far]) => (near < at + text && far > at - gap ? far + gap : at), from + half + gap);
@@ -6109,18 +6117,21 @@ const FloorPlanEditor = (() => {
         });
     }
 
-    /** A straight wall's length and the two places for it, clear of the wall: away from the middle of the plan first. */
+    /**
+     * A straight wall's length and the places for it beside the wall, best first: on the side away from the middle of
+     * the plan before the other, and halfway along it before nearer an end.
+     */
     function wallLengthSpots(wall, size) {
         const dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y, long = Math.hypot(dx, dy);
         if (!long) return [];
         const mid = { x: (wall.start.x + wall.end.x) / 2, y: (wall.start.y + wall.end.y) / 2 }, center = getWallsCenter();
         const text = formatDimension(long / scale), half = thicknessOf(wall) / 2;
         const inward = -dy * (center.x - mid.x) + dx * (center.y - mid.y) > 0;
-        return (inward ? [-1, 1] : [1, -1]).map(side => ({
+        return (inward ? [-1, 1] : [1, -1]).flatMap(side => [0, -0.15, 0.15, -0.3, 0.3].map(along => ({
             text,
-            x: mid.x - side * dy / long * (half + size * (8 + text.length * 9) / 33),
-            y: mid.y + side * dx / long * (half + size * 24 / 33),
-        }));
+            x: mid.x + dx * along - side * dy / long * (half + size * (8 + text.length * 9) / 33),
+            y: mid.y + dy * along + side * dx / long * (half + size * 24 / 33),
+        })));
     }
 
     function drawLength(spot, size, layer) {
@@ -10021,15 +10032,13 @@ const FloorPlanEditor = (() => {
         for (const layer of [imageLayer, roomsLayer, wallsLayer, furnitureLayer, labelsLayer]) {
             appendClonedExportLayer(layer, content, ['.selection-handle', '.rotation-handle', '.opening-preview', '.wall-hit']);
         }
+        sizeRoomText(content, 0.5);
         if (dimensions) {
             const group = document.createElementNS('http://www.w3.org/2000/svg', 'g');
-            const spots = walls.filter(w => !w.control).flatMap(w => wallLengthSpots(w, EXPORT_LENGTH).slice(0, 1));
-            spots.forEach(s => drawLength(s, EXPORT_LENGTH, group));
-            drawOverall(EXPORT_LENGTH, group, spots.map(s => textBox(s, EXPORT_LENGTH)));
+            drawLengths(EXPORT_LENGTHS, group, content);
             content.appendChild(group);
         }
         applyInlineStylesToSVG(exportSvg);
-        sizeRoomText(content, 0.5);
 
         // Only a rendered SVG can be measured
         exportSvg.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;visibility:hidden';
@@ -10139,7 +10148,6 @@ const FloorPlanEditor = (() => {
         // Apply inline styles to dimension text
         svgElement.querySelectorAll('.dimension-text').forEach(el => {
             el.setAttribute('font-family', 'Arial, sans-serif');
-            el.setAttribute('font-size', EXPORT_LENGTH);
             el.setAttribute('fill', canvas().inkMuted);
         });
         svgElement.querySelectorAll('.dimension-text--overall').forEach(el => el.setAttribute('font-weight', 'bold'));

@@ -6620,3 +6620,82 @@ test('exported pictures with dimensions have the whole width and depth, and thos
   const ink = await inkBounds(page, `data:image/png;base64,${png.toString('base64')}`);
   for (const side of ['left', 'top', 'right', 'bottom']) expect(ink[side], side).toBeGreaterThan(20);
 });
+
+/** Lengths over a door's swing, furniture or a label. */
+const lengthsOverThings = (page) => page.evaluate(() => {
+  const things = [...document.querySelectorAll('.door-swing, .furniture-element, .room-label')].map((el) => el.getBoundingClientRect());
+  return [...document.querySelectorAll('#dimensions-layer text')].filter((t) => {
+    const a = t.getBoundingClientRect(), trim = t.hasAttribute('transform') ? 0 : a.height * 0.2;
+    return things.some((b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top + trim < b.bottom - 1 && a.bottom - trim > b.top + 1);
+  }).map((t) => t.textContent);
+});
+/** CLOSETS with a door in the middle of every wall, and furniture against some of them. */
+const CROWDED = {
+  ...CLOSETS,
+  walls: CLOSETS.walls.map((w) => ({ ...w, openings: [{ id: `d${w.id}`, type: 'door', position: 0.5, width: 100 }] })),
+  furniture: [
+    { id: 'f', typeId: 'sofa', name: 'Sofa', x: 100, y: 430, width: 350, height: 150, rotation: 0 }, { id: 'g', typeId: 'sofa', name: 'Sofa', x: 1300, y: 780, width: 350, height: 150, rotation: 20 },
+    { id: 'h', typeId: 'armchair', name: 'Armchair', x: 300, y: 1450, width: 150, height: 150, rotation: 0 },
+  ],
+  labels: [{ id: 'l', x: 1500, y: 580, text: 'Exposed beam here' }],
+};
+
+test('wall lengths keep off doors, furniture and labels, and move when those do', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, CROWDED);
+  for (const percent of [25, 50, 100, 200]) {
+    await zoomTo(page, percent);
+    expect(await lengthsOverThings(page), `${percent}%`).toEqual([]);
+    expect(await badLengths(page), `${percent}%`).toEqual([]);
+  }
+  expect(await lengthsShown(page), 'all of them, up close').toHaveLength(CLOSETS.walls.length);
+  await page.locator('#zoom-fit-btn').click();
+  expect((await lengthsShown(page)).length).toBeGreaterThan(CLOSETS.walls.length / 2);
+  await shot(page, 'crowded');
+
+  // A chair dragged onto a length pushes it aside, there and then, and it comes back
+  await load(page, { ...square(), furniture: [{ id: 'c', typeId: 'armchair', name: 'Armchair', x: 700, y: 700, width: 150, height: 150, rotation: 0 }] });
+  await makeSpace(page, 2);
+  const places = () => page.locator('#dimensions-layer text').evaluateAll((all) => all.map((t) => `${Math.round(t.getAttribute('x'))} ${Math.round(t.getAttribute('y'))}`));
+  const before = await places();
+  await page.mouse.move(...await at(page, 15.5, 15.5));
+  await page.mouse.down();
+  await page.mouse.move(...await at(page, 15, 21.5), { steps: 8 });
+  await expect.poll(places).not.toEqual(before);
+  await expect.poll(() => lengthsOverThings(page)).toEqual([]);
+  await page.mouse.up();
+  expect(await lengthsShown(page)).toHaveLength(4);
+  await undo(page);
+  await expect.poll(places).toEqual(before);
+  expect(seen.errors).toEqual([]);
+});
+
+test('exported pictures keep wall lengths off rooms’ sizes, doors, furniture and each other', async ({ page }) => {
+  await openEditor(page);
+  await load(page, CROWDED);
+  await page.locator('#export-include-dimensions').evaluate((el) => { el.checked = true; });
+  const file = async (id) => {
+    const download = page.waitForEvent('download');
+    await page.locator(id).evaluate((el) => el.click());
+    return readFile(await (await download).path());
+  };
+  const svg = String(await file('#export-svg-btn'));
+  if (process.env.SHOTS) await writeFile(`${process.env.SHOTS}/crowded-export.png`, await file('#export-png-btn'));
+  const { count, over } = await page.evaluate((text) => {
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;left:0;top:0;z-index:99999;background:#fff';
+    box.innerHTML = text;
+    document.body.append(box);
+    const rect = (el) => { const b = el.getBoundingClientRect(), trim = el.tagName === 'text' && !el.hasAttribute('transform') ? b.height * 0.2 : 0; return { name: el.textContent || el.getAttribute('class'), left: b.left, right: b.right, top: b.top + trim, bottom: b.bottom - trim }; };
+    const lengths = [...box.querySelectorAll('.dimension-text')].map(rect), rest = [...box.querySelectorAll('.room-area-label, .room-label, .door-swing, .furniture-element')].map(rect);
+    const hit = (a, b) => a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1;
+    const found = lengths.flatMap((a, i) => [...lengths.slice(i + 1), ...rest].filter((b) => hit(a, b)).map((b) => `${a.name} over ${b.name}`));
+    box.remove();
+    return { count: lengths.length, over: found };
+  }, svg);
+  expect(over).toEqual([]);
+  // With the two for the whole building; the closets' few smallest walls have a door on every side
+  expect(count).toBeGreaterThanOrEqual(CLOSETS.walls.length + 2 - 3);
+  await load(page, CLOSETS);
+  expect(String(await file('#export-svg-btn')).match(/class="dimension-text/g), 'every one, with nothing in the way').toHaveLength(CLOSETS.walls.length + 2);
+});
