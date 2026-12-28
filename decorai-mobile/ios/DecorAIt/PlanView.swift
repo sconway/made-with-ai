@@ -413,6 +413,7 @@ private struct PartPanel: View {
                     Button("Done") { plans.model.letGo() }.buttonStyle(Pill(look: .plain))
                 }
                 if part.width != nil { Sizes(part: part, unit: state.unit, plans: plans) }
+                if let heights = part.heights { Text(heights).font(.subheadline).secondary() }
                 Flow { actions(part) }
                 if let opacity = part.opacity?.doubleValue { picture(part, opacity) }
             } else {
@@ -432,10 +433,8 @@ private struct PartPanel: View {
             act("↺ 45°", "Rotate 45 degrees left") { plans.model.turn(degrees: -45) }
             act("↻ 45°", "Rotate 45 degrees right") { plans.model.turn(degrees: 45) }
         }
-        if part.isDoor {
-            act("Reverse swing") { plans.model.reverseDoor() }
-            act("Invert swing") { plans.model.invertDoor() }
-        }
+        if let reverse = part.reverse { act(reverse) { plans.model.reverseDoor() } }
+        if part.inverts { act("Invert swing") { plans.model.invertDoor() } }
         if let down = part.stairsDown?.boolValue { act(down ? "Make them go up" : "Make them go down") { plans.model.flipStairs() } }
         if part.isLabel { act("Edit text") { plans.model.renameLabel() } }
         if part.copies {

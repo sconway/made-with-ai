@@ -4,7 +4,6 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.contentOrNull
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -721,7 +720,7 @@ internal class PlanEditor {
 
     private fun sortOf(o: Opening) = when {
         o.type == "garage" -> "garage door"
-        o.type == "door" && (o.rest["kind"] as? JsonPrimitive)?.contentOrNull == "open" -> "opening"
+        o.type == "door" && o.kind == DoorKind.OPEN -> "opening"
         else -> o.type
     }
 

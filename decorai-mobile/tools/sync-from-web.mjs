@@ -760,6 +760,22 @@ const roundings = (() => {
     };
   });
 })();
+// ── Doors ──
+/** What each kind of door looks like, how deep its pocket can be, and how tall doors and windows are. */
+const doorRows = (() => {
+  const saved = [{}, { double: true }, ...['sliding', 'pocket', 'bifold', 'open', 'from-the-future'].map((kind) => ({ kind }))];
+  const shapes = saved.flatMap((door) => [60, 150, 175, 176, 400].flatMap((width) => [false, true].map((swingRight) => {
+    const { lines, arc, slot, out, sides } = geometry.doorShape({ ...door, swingRight }, width, 18.75, 50);
+    return { door, width, swingRight, lines: lines.flat(2), arc: arc.split(/[^\d.e-]+/).filter(Boolean).slice(-2).map(Number), slot: slot || [], out, sides };
+  })));
+  const clear = curved.map(({ state }) => { openPlan(state); return { state, out: editor('walls.flatMap((w) => w.openings.map((o) => { const c = clearOfOpenings(w, o.position * wallLengthOf(w), o); return [c.from, c.to]; }))') }; });
+  const heights = ['door', 'garage', 'window'].flatMap((type) => [{}, { height: 350 }, { height: 5000 }, { height: 1 }, { sill: 0 }, { sill: 75, height: 200 }, { sill: 900 }].flatMap((set) => [null, 300, 600, 5, 9999].map((ceiling) => {
+    const { height, sill } = editor('openingHeights(inFeet(arg.o), ceilingHeight(arg.ceiling / scale))', { o: { type, ...set }, ceiling });
+    return { type, set, ceiling, out: [height, sill] };
+  })));
+  return { shapes, clear, heights };
+})();
+
 // ── Floors ──
 /** Plans of several floors as the web saves them, what's outside a building, stairs over stairs, and what a new floor is called. */
 const floorRows = (() => {
@@ -859,7 +875,7 @@ const curveTests = `${NOTE}package app.decorait.core
 
 /** JSON: plans with curved walls, corners rounded and several floors, and what the web editor makes of them. */
 internal val CURVE_VECTORS: String = listOf(
-${JSON.stringify({ curved, roundings, floors: floorRows }).match(/[\s\S]{1,12000}/g).map((c) => `    ${str(c)},`).join('\n')}
+${JSON.stringify({ curved, roundings, floors: floorRows, doors: doorRows }).match(/[\s\S]{1,12000}/g).map((c) => `    ${str(c)},`).join('\n')}
 ).joinToString("")
 `;
 

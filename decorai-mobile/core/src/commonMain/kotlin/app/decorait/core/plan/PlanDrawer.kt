@@ -91,8 +91,9 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         at(s.middle.x, s.middle.y, if (w.control == null) degrees(w.end.y - w.start.y, w.end.x - w.start.x) else degrees(s.dy, s.dx)) {
             when (o.type) {
                 "door" -> {
-                    rect(-half, -thick / 2 - 1, s.width, thick + 2, WHITE, if (picked) PICKED else Tokens.textSecondary, if (picked) 3.0 else 2.0)
-                    swing(s.width, half, o.swingRight, o.swingInvert, 2.0)
+                    // For a plain opening there's only the wall above it.
+                    rect(-half, -thick / 2 - 1, s.width, thick + 2, WHITE, if (picked) PICKED else Tokens.textSecondary, if (picked) 3.0 else 2.0, if (o.kind == DoorKind.OPEN) OVERHEAD else emptyList())
+                    door(o.kind, s.width, thick, o.swingRight, o.swingInvert, 2.0, w.clearOf(o, usualWall))
                 }
                 "garage" -> garage(half, thick, if (picked) PICKED else INK, if (picked) 3.0 else 1.0, MUTED, 0.6)
                 else -> window(half, thick, picked)
@@ -105,8 +106,10 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         at((o.start.x + o.end.x) / 2, (o.start.y + o.end.y) / 2, degrees(o.end.y - o.start.y, o.end.x - o.start.x)) {
             when (o.type) {
                 "door" -> {
-                    line(-length / 2, 0.0, length / 2, 0.0, if (picked) PICKED else DOOR, usualWall, round = true)
-                    swing(length, length / 2, o.swingRight, o.swingInvert, 3.0)
+                    val edge = if (picked) PICKED else DOOR
+                    if (o.kind == DoorKind.SWING || o.kind == DoorKind.DOUBLE) line(-length / 2, 0.0, length / 2, 0.0, edge, usualWall, round = true)
+                    else rect(-length / 2, -usualWall / 2, length, usualWall, WHITE, edge, if (picked) 3.0 else 1.5, if (o.kind == DoorKind.OPEN) OVERHEAD else emptyList())
+                    door(o.kind, length, usualWall, o.swingRight, o.swingInvert, 3.0, -length / 2 to length / 2)
                 }
                 "garage" -> garage(length / 2, usualWall, if (picked) PICKED else GARAGE, if (picked) 3.0 else 1.5, GARAGE, 0.8)
                 else -> window(length / 2, usualWall, picked)
@@ -114,11 +117,19 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         }
     }
 
-    /** The door, open, and the quarter circle it swings through to the other side of the doorway. */
-    private fun Sketch.swing(r: Double, half: Double, right: Boolean, invert: Boolean, width: Double) = at(0.0, 0.0, sy = if (invert) -1.0 else 1.0) {
-        val hinge = if (right) half else -half
-        path(Sketch.arc(hinge, 0.0, r, -PI / 2, if (right) -PI / 2 else PI / 2), stroke = DOOR, width = 1.0, dash = listOf(4.0, 2.0))
-        line(hinge, 0.0, hinge, -r, DOOR, width)
+    /** The door, open, and where it swings, folds or slides. [clear] is how far the wall goes either way. */
+    private fun Sketch.door(kind: DoorKind, long: Double, thick: Double, right: Boolean, invert: Boolean, width: Double, clear: Pair<Double, Double>) {
+        val shape = doorShape(kind, right, long, thick)
+        fun within(x: Double) = max(clear.first, min(clear.second, x))
+        shape.slot?.let { (from, to) ->
+            val a = within(from)
+            val b = within(to)
+            if (b - a > 1) rect(a, -thick / 4, b - a, thick / 2, WHITE, Tokens.textSecondary, 1.0)
+        }
+        at(0.0, 0.0, sy = if (invert) -1.0 else 1.0) {
+            if (shape.arc.isNotEmpty()) path(shape.arc, stroke = DOOR, width = 1.0, dash = listOf(4.0, 2.0))
+            for ((a, b) in shape.lines) line(within(a.x), a.y, within(b.x), b.y, DOOR, width)
+        }
     }
 
     private fun Sketch.garage(half: Double, thick: Double, edge: Long, width: Double, tick: Long, thin: Double) {
@@ -242,6 +253,7 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         const val PICKED = 0xFF4F46E5
         const val SNAP_OK = 0xFF22C55E
         const val REFERENCE = 0xFF4A90E2
+        private val OVERHEAD = listOf(6.0, 4.0)
         private const val HALO = 0xCCFFFFFF
 
         /** hsl(hue 55% 94%): a pale floor, another for each room. */

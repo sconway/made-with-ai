@@ -66,7 +66,7 @@ internal fun FreeOpening.around(usual: Double): Box? {
     val length = distance(start, end)
     if (length < 1e-6) return null
     val pad = max(8.0, usual)
-    return tilted(Pt((start.x + end.x) / 2, (start.y + end.y) / 2), (end.x - start.x) / length, (end.y - start.y) / length, length / 2 + pad, (if (type == "door") -length else -usual / 2) - pad, usual / 2 + pad)
+    return tilted(Pt((start.x + end.x) / 2, (start.y + end.y) / 2), (end.x - start.x) / length, (end.y - start.y) / length, length / 2 + pad, (if (type == "door") -max(doorShape(kind, swingRight, length, usual).out, usual / 2) else -usual / 2) - pad, usual / 2 + pad)
 }
 
 private fun tilted(middle: Pt, ux: Double, uy: Double, half: Double, top: Double, bottom: Double) =

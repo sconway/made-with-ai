@@ -72,6 +72,8 @@ internal class Plan {
     private var main = ONLY.id
     val several get() = levels.size > 1
     val level get() = levels.first { it.id == shown }
+    /** How high this floor's ceiling is, in feet. It's set on the web. */
+    val ceiling get() = ceilingOf(JsonObject(rest).num(CEILING))
     val below get() = levels.getOrNull(levels.indexOf(level) - 1)
 
     /** Nothing on any floor. */

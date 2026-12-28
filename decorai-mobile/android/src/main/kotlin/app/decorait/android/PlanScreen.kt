@@ -444,11 +444,13 @@ private fun Part(state: PlanState, plans: PlanModel, onFurniture: (() -> Unit)?)
         TextButton(plans::letGo) { Text("Done") }
     }
     if (part.width != null) Sizes(part, state.unit, plans)
+    part.heights?.let { Text(it, color = Color(T.textSecondary), style = MaterialTheme.typography.bodyMedium) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(T.space1.dp)) {
         @Composable fun act(text: String, description: String = text, red: Boolean = false, then: () -> Unit) =
             TextButton(then, Modifier.heightIn(min = 48.dp).semantics { contentDescription = description }) { Text(text, color = if (red) Color(T.statusError) else MaterialTheme.colorScheme.primary) }
         if (part.turns) { act("↺ 45°", "Rotate 45 degrees left") { plans.turn(-45.0) }; act("↻ 45°", "Rotate 45 degrees right") { plans.turn(45.0) } }
-        if (part.isDoor) { act("Reverse swing", then = plans::reverseDoor); act("Invert swing", then = plans::invertDoor) }
+        part.reverse?.let { act(it, then = plans::reverseDoor) }
+        if (part.inverts) act("Invert swing", then = plans::invertDoor)
         part.stairsDown?.let { act(if (it) "Make them go up" else "Make them go down", then = plans::flipStairs) }
         if (part.isLabel) act("Edit text", then = plans::renameLabel)
         if (part.copies) { act("Duplicate", then = plans::duplicate); act("Copy", then = plans::copy) }

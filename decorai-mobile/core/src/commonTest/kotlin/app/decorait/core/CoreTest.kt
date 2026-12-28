@@ -2166,6 +2166,22 @@ class CoreTest {
         app.plans.undo(); assertTrue(plan.empty)
     }
 
+    @Test fun doorsAndWindowsSayTheirKindAndHeights() = planning {
+        fun shown(what: String): List<Any?> {
+            app.plans.openFile("plan.json", """{"format":"decorait-layout","version":1,"state":{"ceiling":400,"unit":"ft","corners":[{"id":"a","x":0,"y":0},{"id":"b","x":1000,"y":0}],"walls":[{"id":"w","startId":"a","endId":"b","openings":[{"id":"d","position":0.5,"width":300,$what}]}]}}""".encodeToByteArray())
+            plan.ask?.let { app.plans.answer() }
+            wait(); app.plans.selectAll(); app.plans.letGo()
+            touch((500 * plan.zoom + plan.panX).toInt(), plan.panY.toInt())
+            return plan.picked!!.run { listOf(title, heights, reverse, inverts) }
+        }
+        assertEquals(listOf("Door", "6' 8\" tall", "Reverse swing", true), shown(""""type":"door""""))
+        assertEquals(listOf("Double door", "7' tall", null, true), shown(""""type":"door","double":true,"height":350"""))
+        assertEquals(listOf("Pocket door", "6' 8\" tall", "Slide the other way", false), shown(""""type":"door","kind":"pocket""""))
+        // Under the 8-foot ceiling, whatever's set.
+        assertEquals(listOf("Opening", "8' tall", null, false), shown(""""type":"door","kind":"open","height":900"""))
+        assertEquals(listOf("Window", "5' tall, 2' off the floor", null, false), shown(""""type":"window","height":250,"sill":100"""))
+    }
+
     @Test fun aPlanOfSeveralFloors() = planning {
         fun names() = plan.floors.map { it.name }
         assertEquals("Floors" to false, plan.floorLabel to plan.severalFloors)

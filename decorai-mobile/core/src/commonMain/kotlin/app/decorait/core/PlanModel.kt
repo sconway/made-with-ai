@@ -5,6 +5,7 @@ import app.decorait.core.net.Api
 import app.decorait.core.net.ApiException
 import app.decorait.core.net.fromDataUrl
 import app.decorait.core.net.json
+import app.decorait.core.plan.DoorKind
 import app.decorait.core.plan.Item
 import app.decorait.core.plan.Measure
 import app.decorait.core.plan.Pick
@@ -29,8 +30,11 @@ import app.decorait.core.plan.USUAL_WALL
 import app.decorait.core.plan.around
 import app.decorait.core.plan.bounds
 import app.decorait.core.plan.distance
+import app.decorait.core.plan.doorShape
 import app.decorait.core.plan.followRooms
+import app.decorait.core.plan.heights
 import app.decorait.core.plan.inside
+import app.decorait.core.plan.kind
 import app.decorait.core.plan.read.Drawing
 import app.decorait.core.plan.read.Dxf
 import app.decorait.core.plan.read.Pdf
@@ -54,6 +58,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -83,12 +88,14 @@ class PlanAsk internal constructor(val title: String, val text: String?, val yes
 data class PickedPart(
     val title: String,
     val width: String? = null, val depth: String? = null, val rotation: String? = null,
-    val turns: Boolean = false, val isDoor: Boolean = false, val stairsDown: Boolean? = null, val isLabel: Boolean = false,
+    val turns: Boolean = false, /** What moving its hinge to the other side is called; null: it makes no difference to this door. */ val reverse: String? = null, /** It can open to the other side of the wall. */ val inverts: Boolean = false, val stairsDown: Boolean? = null, val isLabel: Boolean = false,
     val copies: Boolean = false, val detaches: Boolean = false,
     /** A picture to trace, from 0 to 1. */
     val opacity: Double? = null, val snapLabel: String? = null,
     /** This phone can't show the picture. */
     val unseen: Boolean = false,
+    /** How tall a door or window is, and how far off the floor. */
+    val heights: String? = null,
 )
 
 /** A floor of the plan. */
@@ -757,8 +764,8 @@ class PlanModel internal constructor(
             is Pick.OfWall -> PickedPart("Wall · ${Measure.length(distance(p.wall.start, p.wall.end) / SCALE, _state.value.unit)}", turns = true, detaches = e.canDetach)
             is Pick.OfItem -> PickedPart(p.item.name.ifEmpty { "Furniture" }, size(p.item.width), size(p.item.height), Measure.fixed(p.item.rotation, 0), turns = true, stairsDown = if (p.item.typeId == Plan.STAIRS) p.item.direction == "down" else null, copies = copies)
             is Pick.OfLabel -> PickedPart("Label · ${p.label.text}", isLabel = true, copies = copies)
-            is Pick.OfOpening -> PickedPart(opening(p.opening.type), size(p.opening.width), isDoor = p.opening.type == "door")
-            is Pick.OfFree -> PickedPart(opening(p.opening.type), size(distance(p.opening.start, p.opening.end)), isDoor = p.opening.type == "door")
+            is Pick.OfOpening -> p.opening.run { opening(type, kind, width, swingRight, rest) }
+            is Pick.OfFree -> p.opening.run { opening(type, kind, distance(start, end), swingRight, rest) }
             is Pick.OfPicture -> PickedPart(
                 if (lines[p.picture.id] != null) "Original drawing" else "Reference image", opacity = p.picture.opacity, unseen = traced[p.picture.id].isNullOrEmpty() && lines[p.picture.id] == null,
                 snapLabel = if (lines[p.picture.id] != null) null else p.picture.snaps?.let { if (it.on) "Snap: on · ${it.corners.size} pts" else "Snap: off" } ?: "Snap to image",
@@ -769,7 +776,17 @@ class PlanModel internal constructor(
     /** 4.5″, or 11 cm. */
     private fun wallLabel(feet: Double, unit: PlanUnit) = Measure.fixed(feet * 12, 1).toDouble().let { if (unit == PlanUnit.METRES) "${(it * 2.54).roundToInt()} cm" else "${Measure.fixed(it, 1).removeSuffix(".0")}″" }
 
-    private fun opening(type: String) = when (type) { "door" -> "Door"; "garage" -> "Garage door"; else -> "Window" }
+    private fun opening(type: String, kind: DoorKind, width: Double, right: Boolean, saved: Map<String, JsonElement>): PickedPart {
+        val plan = editor.plan
+        val shape = if (type == "door") doorShape(kind, right, width, editor.usualWall) else null
+        val at = heights(type, saved, plan.ceiling)
+        fun long(feet: Double) = Measure.length(feet, plan.unit)
+        return PickedPart(
+            when (type) { "door" -> kind.label; "garage" -> "Garage door"; else -> "Window" }, Measure.size(width, plan.unit),
+            reverse = if (shape?.sides != true) null else if (kind == DoorKind.POCKET) "Slide the other way" else "Reverse swing", inverts = (shape?.out ?: 0.0) > 0,
+            heights = long(at.tall) + " tall" + if (type == "window") ", ${long(at.sill)} off the floor" else "",
+        )
+    }
 
     /** Written once, for the app to draw. */
     private fun file(picture: String, dataUrl: String): String? = traced.getOrPut(picture) {
