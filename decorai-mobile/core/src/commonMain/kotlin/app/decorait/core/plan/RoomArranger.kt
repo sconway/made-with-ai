@@ -25,6 +25,9 @@ private val FIXED = setOf(
 )
 /** Tall enough to cover a window. */
 private val TALL = setOf("bookshelf", "wardrobe", "china-cabinet", "bunk-bed", "floor-mirror", "tv-stand")
+/** What stands with its back, or the head of a bed, to a wall. */
+private val BACKED = BEDS + SOFAS + setOf("dresser", "wardrobe", "bookshelf", "tv-stand", "buffet", "china-cabinet", "piano")
+private const val BACK_OUT = 3
 private val ALONG = listOf(0.5, 0.0, 1.0, 0.25, 0.75, 0.125, 0.875, 0.375, 0.625)
 private const val HAIR = 1e-6
 /** What a rug is laid for, those it goes with first. */
@@ -100,11 +103,23 @@ internal class RoomArranger(
         return order(list).filter { by[it.id] == null }.map { f -> Group(listOf(f.id) + list.filter { by[it.id] == f.id }.map { it.id }, f.typeId in FIXED) }
     }
 
+    /** Whether a piece's back is to a straight wall, and close to it. */
+    private fun backed(f: Item): Boolean {
+        val p = f.from(0.0, -f.height / 2)
+        val m = f.middle
+        return sides.any { w ->
+            val along = (p.x - w.a.x) * w.u.x + (p.y - w.a.y) * w.u.y
+            val off = (p.x - w.a.x) * w.n.x + (p.y - w.a.y) * w.n.y
+            ((m.x - p.x) * w.n.x + (m.y - p.y) * w.n.y) / (f.height / 2) > 0.7 && along > -HAIR && along < w.long + HAIR && off > -HAIR && off < 1.5 * SCALE + HAIR
+        }
+    }
+
     private fun cost(list: List<Item>): Double {
         var sum = judge(list)
         for (f in list) {
             val m = f.middle
             sum += distance(m, was.getValue(f.id).middle) / SCALE * PER_FOOT
+            if (f.typeId in BACKED && !backed(f)) sum += BACK_OUT
             if (f.typeId in TALL && windows.any { w -> f.cornersAround().any { distance(it, w) < 1.5 * SCALE } || distance(m, w) < 1.5 * SCALE }) sum += 1
             if (f.typeId != "nightstand" && f.typeId in PARTNERS && list.any { partners(f.typeId, it.typeId) } && partnerOf(f, list) == null) sum += 0.75
             val sofa = (if (f.typeId == "tv-stand") list.find { it.typeId in SOFAS } else null) ?: continue

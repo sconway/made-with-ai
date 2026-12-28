@@ -95,3 +95,19 @@ test('two rugs aren’t moved onto each other', () => {
   assert.deepEqual(still, other);
   assert.ok(moved.x !== under.x && moved.y >= 360 && inRoom(moved));
 });
+
+test('a bed with its foot or side to the wall is turned to have its head there', () => {
+  for (const [x, y, rotation] of [[30, 200, 90], [30, 345, 0], [200, 30, 180]]) {
+    const [bed] = arrangeRoom([piece('queen-bed', x, y, 5, 6.5, rotation)], room());
+    assert.equal(offTheWalls(['queen-bed'])([bed]), 0, `${x} ${y} ${rotation}`);
+  }
+});
+
+test('a back that’s near a wall but not to it doesn’t count, and a desk may stand free', () => {
+  // The end of the shelf is at the wall, with its back to the room
+  const [shelf] = arrangeRoom([piece('bookshelf', 100, 30, 1, 4, 180)], room()), r = (shelf.rotation * Math.PI) / 180, m = middle(shelf);
+  const back = { x: m.x + Math.sin(r) * (shelf.height / 2), y: m.y - Math.cos(r) * (shelf.height / 2) };
+  assert.ok(Math.min(back.x, back.y, W - back.x, H - back.y) <= 40);
+  const desk = piece('desk', 300, 300, 5, 2.5);
+  assert.deepEqual(arrangeRoom([desk], room()), [desk]);
+});

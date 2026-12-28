@@ -15,8 +15,10 @@ const FIXED = new Set(['stairs', 'fireplace', 'toilet', 'bathtub', 'shower', 'si
     'fridge', 'stove', 'sink-kitchen', 'dishwasher', 'counter', 'kitchen-island', 'wall-oven', 'pantry', 'washer', 'dryer']);
 /** Tall enough to cover a window. */
 const TALL = new Set(['bookshelf', 'wardrobe', 'china-cabinet', 'bunk-bed', 'floor-mirror', 'tv-stand']);
+/** What stands with its back, or the head of a bed, to a wall. */
+const BACKED = new Set([...BEDS, ...SOFAS, 'dresser', 'wardrobe', 'bookshelf', 'tv-stand', 'buffet', 'china-cabinet', 'piano']);
 const ALONG = [0.5, 0, 1, 0.25, 0.75, 0.125, 0.875, 0.375, 0.625];
-const HAIR = 1e-6, PASSES = 5, PER_FOOT = 0.02;
+const HAIR = 1e-6, PASSES = 5, PER_FOOT = 0.02, BACK_OUT = 3;
 
 /** Whether one of two pieces is meant to be right by the other. */
 export const belongTogether = (a, b) => !!(PARTNERS[a]?.includes(b) || PARTNERS[b]?.includes(a));
@@ -85,11 +87,21 @@ export function arrangeRoom(items, { sides, points, doors, windows, foot, margin
         return order(list).filter((f) => !by.get(f.id)).map((f) => ({ ids: [f.id, ...list.filter((g) => by.get(g.id) === f.id).map((g) => g.id)], fixed: FIXED.has(f.typeId) }));
     };
 
+    /** Whether a piece's back is to a straight wall, and close to it. */
+    const backed = (f) => {
+        const p = from(f, 0, -f.height / 2), m = middleOf(f), half = f.height / 2;
+        return sides.some(({ a, u, n, long }) => {
+            const along = (p.x - a.x) * u.x + (p.y - a.y) * u.y, off = (p.x - a.x) * n.x + (p.y - a.y) * n.y;
+            return ((m.x - p.x) * n.x + (m.y - p.y) * n.y) / half > 0.7 && along > -HAIR && along < long + HAIR && off > -HAIR && off < 1.5 * foot + HAIR;
+        });
+    };
+
     function cost(list) {
         let sum = judge(list);
         for (const f of list) {
             const m = middleOf(f), o = middleOf(was.get(f.id));
             sum += (Math.hypot(m.x - o.x, m.y - o.y) / foot) * PER_FOOT;
+            if (BACKED.has(f.typeId) && !backed(f)) sum += BACK_OUT;
             if (TALL.has(f.typeId) && windows.some((w) => cornersOf(f).some((c) => Math.hypot(c.x - w.x, c.y - w.y) < 1.5 * foot) || Math.hypot(m.x - w.x, m.y - w.y) < 1.5 * foot)) sum += 1;
             if (f.typeId !== 'nightstand' && PARTNERS[f.typeId] && list.some((g) => PARTNERS[f.typeId].includes(g.typeId)) && !partnerOf(f, list)) sum += 0.75;
             const sofa = f.typeId === 'tv-stand' && list.find((g) => SOFAS.includes(g.typeId));
