@@ -147,3 +147,17 @@ test('a curved wall has its length, around the curve, on a line that bends with 
   assert.ok(words(tight).some((w) => /^2\d'/.test(w)), `${words(tight)}`);
   assert.ok(!/NaN|Infinity/.test(tight));
 });
+
+test('a curved wall’s length stays outside the building with a window in the middle of it, and the window is numbered', () => {
+  const make = (openings) => {
+    const floor = lShape(); Object.assign(floor.walls[1], { control: { x: 1300, y: 250 }, openings });
+    floor.rooms = findRooms(floor.walls).map((r) => ({ ...r, name: 'Studio' }));
+    return Buffer.from(planPdf({ title: 'T', floors: [floor], perFoot: 50, unit: 'ft', paper: 'letter', date: '', sizes: true }).pdf).toString('latin1');
+  };
+  /** The furthest right the line that bends with the wall goes. */
+  const reach = (text) => Math.max(...[...text.matchAll(/ m\n((?:[\d.-]+ [\d.-]+ l\n?){10,})/g)].flatMap((m) => m[1].trim().split('\n').map((l) => parseFloat(l))));
+  const plain = make([]), held = make([{ id: 'w', type: 'window', position: 0.5, width: 300 }]);
+  // The page is centered a few points over; inside the wall it would be 40 off
+  assert.ok(Math.abs(reach(held) - reach(plain)) < 10, `${reach(held)} and ${reach(plain)}`);
+  assert.ok(words(held).includes('W1') && words(held).includes("6'"), `${words(held)}`);
+});

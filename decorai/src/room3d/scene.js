@@ -374,7 +374,7 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
         const at = (t) => ({ x: wall.a.x + (dx / L) * t, y: wall.a.y + (dy / L) * t });
         const t = Math.max(0.25, wall.thickness);
         // From outside, corners show: each wall runs on to the far face of the next
-        const reach = open ? t / 2 : 0;
+        const reach = open ? t / 2 : 0, first = wall.stopsAtA ? 0 : -reach, last = L + (wall.stopsAtB ? 0 : reach);
         const full = new THREE.Group(), low = new THREE.Group();
         if (open) { root.add(full, low); walls.push({ wall, full, low }); into = full; }
         const ops = (wall.openings || []).map(o => ({ ...o, s: Math.max(0, o.position * L - o.width / 2), e: Math.min(L, o.position * L + o.width / 2) }))
@@ -383,7 +383,7 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
             wallSlab(at(s), at(e), 0, ceiling, t);
             if (open) { into = low; slab(at(s), at(e), 0, LOW_WALL_FT, t, capMat); into = full; }
         };
-        let cursor = -reach;
+        let cursor = first;
         for (const o of ops) {
             if (o.s > cursor) solid(cursor, o.s);
             const { height, sill } = openingHeights(o, ceiling), head = sill + height;
@@ -409,8 +409,8 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
             }
             cursor = Math.max(cursor, o.e);
         }
-        if (cursor < L + reach) solid(cursor, L + reach);
-        if (open) slab(at(-reach), at(L + reach), ceiling, ceiling + 0.04, t, capMat);
+        if (cursor < last) solid(cursor, last);
+        if (open) slab(at(first), at(last), ceiling, ceiling + 0.04, t, capMat);
         into = root;
     }
 

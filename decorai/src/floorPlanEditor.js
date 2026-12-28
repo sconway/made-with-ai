@@ -6,7 +6,7 @@ import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
     boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, overallLines, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
-    alongWall, isDownStairs, pieceInBox, roomTextSpot, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
+    alongWall, isDownStairs, nearestOnWall, openingOn, wallPieces, pieceInBox, roomTextSpot, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
@@ -4643,8 +4643,8 @@ const FloorPlanEditor = (() => {
         let el;
         if (wall.control) {
             el = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-            const d = `M ${wall.start.x} ${wall.start.y} Q ${wall.control.x} ${wall.control.y} ${wall.end.x} ${wall.end.y}`;
-            el.setAttribute('d', d);
+            // Flat where there's a door or window
+            el.setAttribute('d', wall.openings.length ? wallPoints(wall).map((p, i) => `${i ? 'L' : 'M'} ${p.x} ${p.y}`).join(' ') : `M ${wall.start.x} ${wall.start.y} Q ${wall.control.x} ${wall.control.y} ${wall.end.x} ${wall.end.y}`);
             el.setAttribute('fill', 'none');
         } else {
             el = document.createElementNS('http://www.w3.org/2000/svg', 'line');
@@ -4670,12 +4670,7 @@ const FloorPlanEditor = (() => {
         hit.setAttribute('pointer-events', 'stroke');
         wallsLayer.insertBefore(hit, wallsLayer.firstChild);
 
-        // Render openings (doors/windows) — not yet supported on curved walls
-        if (!wall.control) {
-            for (const opening of wall.openings) {
-                renderOpening(wall, opening);
-            }
-        }
+        for (const opening of wall.openings) renderOpening(wall, opening);
     }
 
     function drawCurvePreview(start, control, end) {
@@ -5208,8 +5203,7 @@ const FloorPlanEditor = (() => {
         let minDist = Infinity;
         
         for (const wall of walls) {
-            if (wall.control) continue; // the straight line between its ends isn't the wall
-            const dist = pointToLineDistance(pos, wall.start, wall.end);
+            const dist = nearestOnWall(wall, pos).away;
             if (dist < minDist && dist < snapDistance()) {
                 minDist = dist;
                 nearestWall = wall;
@@ -5225,13 +5219,11 @@ const FloorPlanEditor = (() => {
      */
     function resolveWallOpeningEndpoint(rawPos) {
         const corner = findNearbyCorner(rawPos);
-        // Curved walls can't hold doors or windows
-        const straight = corner ? corner.walls.filter(w => !w.control) : [];
-        if (straight.length) {
-            let bestWall = straight[0];
+        if (corner?.walls.length) {
+            let bestWall = corner.walls[0];
             let bestDist = Infinity;
-            for (const wall of straight) {
-                const d = pointToLineDistance(rawPos, wall.start, wall.end);
+            for (const wall of corner.walls) {
+                const d = nearestOnWall(wall, rawPos).away;
                 if (d < bestDist) {
                     bestDist = d;
                     bestWall = wall;
@@ -5239,11 +5231,6 @@ const FloorPlanEditor = (() => {
             }
             const proj = projectPointOnWall(bestWall, { x: corner.x, y: corner.y });
             return { x: proj.x, y: proj.y, wall: bestWall, projected: proj };
-        }
-        const wallSnap = findSnapPointOnWall(rawPos, null);
-        if (wallSnap) {
-            const proj = projectPointOnWall(wallSnap.wall, wallSnap.point);
-            return { x: proj.x, y: proj.y, wall: wallSnap.wall, projected: proj };
         }
         const nearestWall = findNearestWall(rawPos);
         if (nearestWall) {
@@ -5309,24 +5296,22 @@ const FloorPlanEditor = (() => {
 
     /** Where a standard door or window goes on `wall` at `projected`: its width and ends, or null if there's no room. */
     function standardOpening(wall, projected, type) {
-        const length = Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
+        const line = alongWall(wall), length = line.long;
         // Clear of the walls it meets at each end
         const clear = (corner) => Math.max(0, ...corner.walls.filter(w => w !== wall).map(w => thicknessOf(w) / 2));
-        const width = standardOpeningFeet(type, unit, newDoorKind) * scale;
+        const width = standardOpeningFeet(type, unit, newDoorKind) * scale, across = openingOn(wall, { position: projected.t, width }, line);
         const spot = openingSpot({
             from: clear(wall.start),
             to: length - clear(wall.end),
-            taken: wall.openings.map(o => ({ from: o.position * length - o.width / 2, to: o.position * length + o.width / 2 })),
+            taken: wall.openings.map(o => openingOn(wall, o, line)),
             at: projected.t * length,
-            width,
+            width: across.to - across.from, // a little more than its width, around a curve
         });
         if (!spot) return null;
-        const point = (along) => ({
-            x: wall.start.x + (wall.end.x - wall.start.x) * along / length,
-            y: wall.start.y + (wall.end.y - wall.start.y) * along / length,
-            t: along / length,
-        });
-        return { start: point(spot.center - spot.width / 2), end: point(spot.center + spot.width / 2) };
+        const point = (along) => ({ ...line.at(along / length), t: along / length });
+        const start = point(spot.center - spot.width / 2), end = point(spot.center + spot.width / 2), wide = Math.hypot(end.x - start.x, end.y - start.y);
+        // Further along a curve the same stretch of it is a hair wider or narrower
+        return { start, end, width: Math.abs(wide - width) < width * 0.02 ? width : wide };
     }
 
     /** Show the standard door or window a click here would place. */
@@ -5362,7 +5347,7 @@ const FloorPlanEditor = (() => {
             return;
         }
         clearOpeningHover();
-        placeOpeningBetweenPoints(wall, spot.start, spot.end, currentTool);
+        placeOpeningBetweenPoints(wall, spot.start, spot.end, currentTool, spot.width);
     }
 
     /** The far end of a door or window drawn off the walls. */
@@ -5373,6 +5358,7 @@ const FloorPlanEditor = (() => {
 
     // Project a point onto a wall line and return the projected point
     function projectPointOnWall(wall, pos) {
+        if (wall.control) return nearestOnWall(wall, pos);
         const wallLength = Math.sqrt((wall.end.x - wall.start.x) ** 2 + (wall.end.y - wall.start.y) ** 2);
         const dx = (wall.end.x - wall.start.x) / wallLength;
         const dy = (wall.end.y - wall.start.y) / wallLength;
@@ -5390,6 +5376,10 @@ const FloorPlanEditor = (() => {
     
     /** Keep opening center (normalized `position`) so the gap stays fully on the wall segment. */
     function clampOpeningPositionOnWall(wall, opening, t) {
+        if (wall.control) {
+            const { from, to } = openingOn(wall, { ...opening, position: t });
+            return (from + to) / 2 / wallLengthOf(wall);
+        }
         const wallLength = Math.sqrt((wall.end.x - wall.start.x) ** 2 + (wall.end.y - wall.start.y) ** 2);
         if (wallLength < 1e-6) return t;
         const halfNorm = (opening.width / 2) / wallLength;
@@ -5399,8 +5389,7 @@ const FloorPlanEditor = (() => {
     
     /** Slide a wall-attached opening by a screen delta (center moves, then re-projects onto wall). */
     function slideWallOpeningByDelta(wall, opening, dx, dy) {
-        const cx = wall.start.x + opening.position * (wall.end.x - wall.start.x);
-        const cy = wall.start.y + opening.position * (wall.end.y - wall.start.y);
+        const { x: cx, y: cy } = alongWall(wall).at(opening.position);
         const proj = projectPointOnWall(wall, { x: cx + dx, y: cy + dy });
         opening.position = clampOpeningPositionOnWall(wall, opening, proj.t);
     }
@@ -5521,17 +5510,17 @@ const FloorPlanEditor = (() => {
         const centerX = (startX + endX) / 2;
         const centerY = (startY + endY) / 2;
         
-        // Wall direction for perpendicular offset
-        const wallDx = wall.end.x - wall.start.x;
-        const wallDy = wall.end.y - wall.start.y;
-        const wallLen = Math.sqrt(wallDx * wallDx + wallDy * wallDy);
+        // Which way the wall goes there
+        const line = alongWall(wall), share = (startPoint.t + endPoint.t) / 2, forward = endPoint.t < startPoint.t ? -1 : 1;
+        const { dx: wallDx, dy: wallDy } = width > 1 ? { dx: (endX - startX) * forward / width, dy: (endY - startY) * forward / width } : line.at(share);
+        const wallLen = 1;
         const perpX = -wallDy / wallLen;
         const perpY = wallDx / wallLen;
         
         if (type === 'door') {
             const onWall = group.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'g'));
             onWall.setAttribute('transform', `translate(${centerX}, ${centerY}) rotate(${Math.atan2(wallDy, wallDx) * 180 / Math.PI})`);
-            const door = newDoor(), at = ((centerX - wall.start.x) * wallDx + (centerY - wall.start.y) * wallDy) / wallLen;
+            const door = newDoor(), at = share * line.long;
             drawDoorFrame(onWall, door, width, wallThickness + 2);
             drawDoor(onWall, door, width, wallThickness, { arc: DOOR_ARC, line: 2, ...clearOfOpenings(wall, at) });
         } else if (type === 'garage') {
@@ -5807,8 +5796,7 @@ const FloorPlanEditor = (() => {
     }
     
     // Place an opening between two points on a wall
-    function placeOpeningBetweenPoints(wall, startPoint, endPoint, type) {
-        const wallLength = Math.sqrt((wall.end.x - wall.start.x) ** 2 + (wall.end.y - wall.start.y) ** 2);
+    function placeOpeningBetweenPoints(wall, startPoint, endPoint, type, exactly) {
         
         // Calculate positions along wall (0-1)
         const startT = startPoint.t;
@@ -5819,7 +5807,7 @@ const FloorPlanEditor = (() => {
         const maxT = Math.max(startT, endT);
         
         // Calculate width in pixels (with a minimum of 1 foot)
-        let width = (maxT - minT) * wallLength;
+        let width = exactly ?? Math.hypot(endPoint.x - startPoint.x, endPoint.y - startPoint.y);
         const minWidth = 1 * scale;
         if (width < minWidth) {
             width = minWidth;
@@ -5855,8 +5843,16 @@ const FloorPlanEditor = (() => {
 
     /** How far a wall goes either way of `at` before its end or another opening than `except`. */
     function clearOfOpenings(wall, at, except) {
-        const length = wallLengthOf(wall), others = wall.openings.filter(o => o !== except).map(o => [o.position * length - o.width / 2, o.position * length + o.width / 2]);
-        return { from: Math.max(0, ...others.map(([, to]) => to).filter(to => to <= at)) - at, to: Math.min(length, ...others.map(([start]) => start).filter(start => start >= at)) - at };
+        const line = alongWall(wall), length = line.long, others = wall.openings.filter(o => o !== except).map(o => { const { from, to } = openingOn(wall, o, line); return [from, to]; });
+        const clear = { from: Math.max(0, ...others.map(([, to]) => to).filter(to => to <= at)) - at, to: Math.min(length, ...others.map(([start]) => start).filter(start => start >= at)) - at };
+        if (!wall.control || !except) return clear;
+        // A pocket is straight: only as far as the curve is still around it
+        const { x, y, dx, dy, width } = openingOn(wall, except, line), inside = (along) => {
+            const p = line.at((at + along) / length);
+            return Math.abs((p.x - x) * dy - (p.y - y) * dx) < thicknessOf(wall) / 4;
+        };
+        const reach = (way, most) => { let along = width / 2; while (along < most && inside(way * along)) along += 2; return Math.min(along, Math.max(most, width / 2)); };
+        return { from: -reach(-1, -clear.from), to: reach(1, clear.to) };
     }
 
     /** A door's leaves, and the arc or the pocket that goes with them, on its frame. `from` and `to` are how far the wall goes either way. */
@@ -5879,18 +5875,9 @@ const FloorPlanEditor = (() => {
 
     function renderOpening(wall, opening) {
         const wallThickness = thicknessOf(wall);
-        const wallLength = Math.sqrt((wall.end.x - wall.start.x) ** 2 + (wall.end.y - wall.start.y) ** 2);
-        const dx = (wall.end.x - wall.start.x) / wallLength;
-        const dy = (wall.end.y - wall.start.y) / wallLength;
-        
-        // Calculate wall angle in degrees
-        const wallAngle = Math.atan2(wall.end.y - wall.start.y, wall.end.x - wall.start.x) * 180 / Math.PI;
-        
-        // Center position of the opening
-        const centerX = wall.start.x + opening.position * (wall.end.x - wall.start.x);
-        const centerY = wall.start.y + opening.position * (wall.end.y - wall.start.y);
-        
-        const halfWidth = opening.width / 2;
+        const { x: centerX, y: centerY, dx, dy, width } = openingOn(wall, opening);
+        const wallAngle = Math.atan2(dy, dx) * 180 / Math.PI;
+        const halfWidth = width / 2;
         const hitPadding = Math.max(8, wallThickness);
         
         if (opening.type === 'door') {
@@ -5905,7 +5892,7 @@ const FloorPlanEditor = (() => {
             const hitRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
             hitRect.setAttribute('x', -halfWidth - hitPadding);
             hitRect.setAttribute('y', -wallThickness / 2 - hitPadding);
-            hitRect.setAttribute('width', opening.width + hitPadding * 2);
+            hitRect.setAttribute('width', width + hitPadding * 2);
             hitRect.setAttribute('height', wallThickness + hitPadding * 2);
             hitRect.setAttribute('fill', 'transparent');
             hitRect.setAttribute('pointer-events', 'all');
@@ -5915,14 +5902,14 @@ const FloorPlanEditor = (() => {
             const frame = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
             frame.setAttribute('x', -halfWidth);
             frame.setAttribute('y', -wallThickness / 2 - 1);
-            frame.setAttribute('width', opening.width);
+            frame.setAttribute('width', width);
             frame.setAttribute('height', wallThickness + 2);
             frame.classList.add('door-frame');
             group.appendChild(frame);
             
             if (doorKind(opening) === 'open') frame.setAttribute('stroke-dasharray', '6,4'); // only the wall above it
             // A pocket is only as deep as there's wall for it
-            drawDoor(group, opening, opening.width, wallThickness, { arc: { class: 'door-swing' }, line: 2, ...clearOfOpenings(wall, opening.position * wallLength, opening) });
+            drawDoor(group, opening, width, wallThickness, { arc: { class: 'door-swing' }, line: 2, ...clearOfOpenings(wall, opening.position * wallLengthOf(wall), opening) });
 
             wallsLayer.appendChild(group);
             
@@ -5936,7 +5923,7 @@ const FloorPlanEditor = (() => {
             const hitRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
             hitRect.setAttribute('x', -halfWidth - hitPadding);
             hitRect.setAttribute('y', -wallThickness / 2 - hitPadding);
-            hitRect.setAttribute('width', opening.width + hitPadding * 2);
+            hitRect.setAttribute('width', width + hitPadding * 2);
             hitRect.setAttribute('height', wallThickness + hitPadding * 2);
             hitRect.setAttribute('fill', 'transparent');
             hitRect.setAttribute('pointer-events', 'all');
@@ -5946,7 +5933,7 @@ const FloorPlanEditor = (() => {
             const frame = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
             frame.setAttribute('x', -halfWidth);
             frame.setAttribute('y', -wallThickness / 2);
-            frame.setAttribute('width', opening.width);
+            frame.setAttribute('width', width);
             frame.setAttribute('height', wallThickness);
             frame.setAttribute('class', 'garage-frame');
             frame.setAttribute('fill', 'white');
@@ -5955,8 +5942,8 @@ const FloorPlanEditor = (() => {
             group.appendChild(frame);
 
             // Segmented panels — vertical tick marks along the opening
-            const panelCount = Math.max(4, Math.round(opening.width / scale));
-            const panelStep = opening.width / panelCount;
+            const panelCount = Math.max(4, Math.round(width / scale));
+            const panelStep = width / panelCount;
             for (let i = 1; i < panelCount; i++) {
                 const tick = document.createElementNS('http://www.w3.org/2000/svg', 'line');
                 const x = -halfWidth + i * panelStep;
@@ -5983,7 +5970,7 @@ const FloorPlanEditor = (() => {
             const hitRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
             hitRect.setAttribute('x', -halfWidth - hitPadding);
             hitRect.setAttribute('y', -wallThickness / 2 - hitPadding);
-            hitRect.setAttribute('width', opening.width + hitPadding * 2);
+            hitRect.setAttribute('width', width + hitPadding * 2);
             hitRect.setAttribute('height', wallThickness + hitPadding * 2);
             hitRect.setAttribute('fill', 'transparent');
             hitRect.setAttribute('pointer-events', 'all');
@@ -5993,7 +5980,7 @@ const FloorPlanEditor = (() => {
             const frame = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
             frame.setAttribute('x', -halfWidth);
             frame.setAttribute('y', -wallThickness / 2);
-            frame.setAttribute('width', opening.width);
+            frame.setAttribute('width', width);
             frame.setAttribute('height', wallThickness);
             frame.classList.add('window-frame');
             group.appendChild(frame);
@@ -7555,13 +7542,9 @@ const FloorPlanEditor = (() => {
     /** Axis-aligned bounds of a wall opening's hit rect (matches renderOpening hit area). */
     function getWallOpeningMarqueeBounds(wall, opening) {
         const wallThickness = thicknessOf(wall);
-        const wallLength = Math.sqrt((wall.end.x - wall.start.x) ** 2 + (wall.end.y - wall.start.y) ** 2);
-        if (wallLength < 1e-6) return null;
-        const ux = (wall.end.x - wall.start.x) / wallLength;
-        const uy = (wall.end.y - wall.start.y) / wallLength;
-        const cx = wall.start.x + opening.position * (wall.end.x - wall.start.x);
-        const cy = wall.start.y + opening.position * (wall.end.y - wall.start.y);
-        const halfWidth = opening.width / 2;
+        if (wallLengthOf(wall) < 1e-6) return null;
+        const { x: cx, y: cy, dx: ux, dy: uy, width } = openingOn(wall, opening);
+        const halfWidth = width / 2;
         const hitPadding = Math.max(8, wallThickness);
         const lxMin = -halfWidth - hitPadding;
         const lxMax = halfWidth + hitPadding;
@@ -8060,8 +8043,8 @@ const FloorPlanEditor = (() => {
 
     /** The nearest place along `wall` for another opening like this one, as a position (0-1), or null. */
     function besideOpening(wall, { position, width }) {
-        const length = Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y), at = position * length;
-        const taken = wall.openings.map(o => [o.position * length - o.width / 2, o.position * length + o.width / 2]);
+        const line = alongWall(wall), length = line.long, at = position * length;
+        const taken = wall.openings.map(o => { const { from, to } = openingOn(wall, o, line); return [from, to]; });
         const free = (c) => c - width / 2 >= 0 && c + width / 2 <= length && taken.every(([from, to]) => c + width / 2 <= from || c - width / 2 >= to);
         const gap = 0.5 * scale;
         const spots = [at, ...taken.flatMap(([from, to]) => [to + gap + width / 2, from - gap - width / 2])].filter(free);
@@ -8174,7 +8157,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('prop-rotation').value = Math.round(item.rotation);
     }
 
-    const wallLengthOf = (wall) => Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
+    const wallLengthOf = (wall) => alongWall(wall).long;
 
     function showPropertiesForWall(wall) {
         openProperties(wall.control ? 'Curved wall' : 'Wall', ['length']);
@@ -8295,7 +8278,7 @@ const FloorPlanEditor = (() => {
         if (wall && width !== old) {
             const length = wallLengthOf(wall), at = opening.position * length;
             const clear = (corner) => Math.max(0, ...corner.walls.filter(w => w !== wall).map(w => thicknessOf(w) / 2));
-            const taken = wall.openings.filter(o => o !== opening).map(o => ({ from: o.position * length - o.width / 2, to: o.position * length + o.width / 2 }));
+            const taken = wall.openings.filter(o => o !== opening).map(o => openingOn(wall, o));
             const spot = openingSpot({ from: clear(wall.start), to: length - clear(wall.end), taken, at, width });
             if (spot) { opening.position = spot.center / length; opening.width = spot.width; } // or it stays the width it is
         } else if (width !== old) setFreeWidth(opening, width);
@@ -8347,7 +8330,7 @@ const FloorPlanEditor = (() => {
             setOpeningHeight(element.opening, field === 'prop-sill' ? 'sill' : 'height', e.target.value);
         } else if (type === 'opening' && px > 0) {
             const { wall, opening } = element;
-            const width = Math.max(1 * scale, wall ? Math.min(wallLengthOf(wall), px) : px);
+            const width = Math.max(1 * scale, wall ? Math.min(Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y), px) : px);
             const old = openingWidth(opening);
             if (width !== old) {
                 addToHistory();
@@ -9191,7 +9174,7 @@ const FloorPlanEditor = (() => {
         for (const w of floor.plan.walls) {
             const start = byId.get(w.startId), end = byId.get(w.endId);
             if (!start || !end) continue;
-            add('polyline', { points: wallPoints({ start, end, control: w.control }).map(p => `${p.x},${p.y}`).join(' '), 'stroke-width': thicknessOf(w) });
+            add('polyline', { points: wallPoints({ start, end, control: w.control, openings: w.openings }).map(p => `${p.x},${p.y}`).join(' '), 'stroke-width': thicknessOf(w) });
         }
         // Stairs come up, or go down, in the same place
         for (const f of (floor.plan.furniture || []).filter(f => f.typeId === 'stairs')) {
@@ -10358,10 +10341,7 @@ const FloorPlanEditor = (() => {
 
         for (const w of walls) {
             for (const o of (w.openings || [])) {
-                const cx = w.start.x + o.position * (w.end.x - w.start.x);
-                const cy = w.start.y + o.position * (w.end.y - w.start.y);
-                const wallDx = w.end.x - w.start.x;
-                const wallDy = w.end.y - w.start.y;
+                const { x: cx, y: cy, dx: wallDx, dy: wallDy } = openingOn(w, o);
                 const wallAngle = Math.atan2(wallDy, wallDx) * 180 / Math.PI;
                 const normalAngle = wallAngle + 90;
                 const entry = {
@@ -10575,10 +10555,7 @@ const FloorPlanEditor = (() => {
         for (const w of walls) {
             for (const o of (w.openings || [])) {
                 if (o.type !== 'door') continue;
-                const cx = w.start.x + o.position * (w.end.x - w.start.x);
-                const cy = w.start.y + o.position * (w.end.y - w.start.y);
-                const dx = w.end.x - w.start.x;
-                const dy = w.end.y - w.start.y;
+                const { x: cx, y: cy, dx, dy } = openingOn(w, o);
                 const len = Math.sqrt(dx * dx + dy * dy);
                 doors.push({
                     cx, cy,
@@ -10609,8 +10586,7 @@ const FloorPlanEditor = (() => {
         for (const w of walls) {
             for (const o of (w.openings || [])) {
                 if (o.type !== 'window') continue;
-                const cx = w.start.x + o.position * (w.end.x - w.start.x);
-                const cy = w.start.y + o.position * (w.end.y - w.start.y);
+                const { x: cx, y: cy } = openingOn(w, o);
                 wins.push({ cx, cy, widthPx: o.width });
             }
         }
@@ -10890,6 +10866,10 @@ const FloorPlanEditor = (() => {
     function getAllObstacleSegments() {
         const segments = [];
         for (const w of walls) {
+            if (w.control) {
+                for (const { a, b, openings } of wallPieces(w)) if (!openings.length) segments.push({ x1: a.x, y1: a.y, x2: b.x, y2: b.y });
+                continue;
+            }
             const dx = w.end.x - w.start.x, dy = w.end.y - w.start.y;
             const len = Math.sqrt(dx * dx + dy * dy);
             if (len === 0) continue;
@@ -11509,15 +11489,10 @@ const FloorPlanEditor = (() => {
 
         for (const wall of walls) {
             const wallThickness = thicknessOf(wall);
-            svg += `<line x1="${wall.start.x}" y1="${wall.start.y}" x2="${wall.end.x}" y2="${wall.end.y}" stroke="${c.ink}" stroke-width="${wallThickness}" stroke-linecap="round"/>`;
+            svg += `<polyline points="${wallPoints(wall).map(p => `${p.x},${p.y}`).join(' ')}" fill="none" stroke="${c.ink}" stroke-width="${wallThickness}" stroke-linecap="round"/>`;
             for (const o of (wall.openings || [])) {
-                const cx = wall.start.x + o.position * (wall.end.x - wall.start.x);
-                const cy = wall.start.y + o.position * (wall.end.y - wall.start.y);
-                const dx = wall.end.x - wall.start.x;
-                const dy = wall.end.y - wall.start.y;
-                const len = Math.sqrt(dx * dx + dy * dy);
-                const ux = dx / len, uy = dy / len;
-                const hw = o.width / 2;
+                const { x: cx, y: cy, dx: ux, dy: uy, width } = openingOn(wall, o);
+                const hw = width / 2;
                 if (o.type === 'door') {
                     svg += `<line x1="${cx - ux * hw}" y1="${cy - uy * hw}" x2="${cx + ux * hw}" y2="${cy + uy * hw}" stroke="${c.paper}" stroke-width="${wallThickness + 2}"/>`;
                     svg += `<line x1="${cx - ux * hw}" y1="${cy - uy * hw}" x2="${cx + ux * hw}" y2="${cy + uy * hw}" stroke="${c.selectionAlt}" stroke-width="2" stroke-dasharray="4"/>`;

@@ -157,8 +157,12 @@ export function interiorPoint(pts) {
 
 const CURVE_STEPS = 16;
 
-/** The wall's line as points: two for a straight wall, more along a curved one. */
-export const wallPoints = (wall) => pointsOn(wall, CURVE_STEPS);
+/** The wall's line as points: two for a straight wall, more along a curved one, which is flat where a door or window is. */
+export function wallPoints(wall) {
+    if (!wall.control || !wall.openings?.length) return pointsOn(wall, CURVE_STEPS);
+    const pieces = wallPieces(wall);
+    return [pieces[0].a, ...pieces.map((p) => p.b)].map(({ x, y }) => ({ x, y }));
+}
 
 function pointsOn({ start: a, end: b, control: c }, steps) {
     if (!c) return [{ x: a.x, y: a.y }, { x: b.x, y: b.y }];
@@ -175,17 +179,90 @@ function pointsOn({ start: a, end: b, control: c }, steps) {
  * along it (0 to 1), with the way the wall runs there as `dx, dy` (one long).
  */
 export function alongWall(wall) {
-    const points = pointsOn(wall, 64), ends = [0];
+    const points = pointsOn(wall, CURVE_STEPS * 4), ends = [0];
     for (let i = 1; i < points.length; i++) ends.push(ends[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
     const long = ends.at(-1);
     return {
-        long,
+        long, points, ends,
         at(share) {
             const i = Math.max(1, ends.findIndex((end) => end > 0 && end >= share * long)), a = points[i - 1], b = points[i], piece = ends[i] - ends[i - 1] || 1;
             const dx = (b.x - a.x) / piece, dy = (b.y - a.y) / piece, on = share * long - ends[i - 1];
             return { x: a.x + dx * on, y: a.y + dy * on, dx, dy };
         },
     };
+}
+
+/** The nearest place on a wall's line to a point, with `t` how far along the wall it is (0 to 1), and how far `away`. */
+export function nearestOnWall(wall, p) {
+    const { long, points, ends } = alongWall(wall);
+    let best = null;
+    for (let i = 1; i < points.length; i++) {
+        const a = points[i - 1], b = points[i], dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+        const t = len2 ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) : 0;
+        const x = a.x + dx * t, y = a.y + dy * t, away = Math.hypot(p.x - x, p.y - y);
+        if (!best || away < best.away) best = { x, y, away, t: long ? (ends[i - 1] + (ends[i] - ends[i - 1]) * t) / long : 0 };
+    }
+    return best;
+}
+
+/**
+ * Where a wall's door or window is: its ends `a` and `b`, its middle, the way it runs (`dx, dy`, one long), how wide it
+ * is, and what it takes up along the wall, `from` and `to`. On a curved wall it's flat, straight from one place on the
+ * curve to another, and stays within the wall's ends.
+ */
+export function openingOn(wall, { position, width }, line = alongWall(wall)) {
+    const { long, at } = line;
+    if (!wall.control) {
+        const { x, y, dx, dy } = at(position), half = width / 2;
+        return { a: { x: x - dx * half, y: y - dy * half }, b: { x: x + dx * half, y: y + dy * half }, x, y, dx, dy, width, from: position * long - half, to: position * long + half };
+    }
+    // Around the curve it's a little further than straight across
+    let half = Math.min(width, long) / 2, middle, a, b, wide;
+    for (let i = 0; i < 24; i++) {
+        middle = Math.max(half, Math.min(long - half, position * long));
+        a = at((middle - half) / long); b = at((middle + half) / long);
+        wide = Math.hypot(b.x - a.x, b.y - a.y);
+        if (Math.abs(wide - width) < 1e-4 * width || !wide || (half >= long / 2 && wide < width)) break;
+        half = Math.min(long / 2, half * width / wide);
+    }
+    return {
+        a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y }, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, dx: (b.x - a.x) / (wide || 1), dy: (b.y - a.y) / (wide || 1),
+        width: wide, from: middle - half, to: middle + half,
+    };
+}
+
+/** A curved wall as short straight pieces { a, b, openings }, each door and window on one its own size. */
+export function wallPieces(wall) {
+    const line = alongWall(wall), { long, points, ends } = line, flat = [];
+    for (const o of wall.openings || []) flat.push({ ...openingOn(wall, o, line), openings: [o] });
+    flat.sort((p, q) => p.from - q.from);
+    // Two that overlap share a piece
+    for (let i = 1; i < flat.length; i++) {
+        const p = flat[i - 1], q = flat[i];
+        if (q.from >= p.to - 0.01) continue;
+        const last = q.to > p.to ? q : p;
+        flat.splice(i - 1, 2, { a: p.a, b: last.b, from: p.from, to: last.to, openings: [...p.openings, ...q.openings] });
+        i--;
+    }
+    // The curve between them, with no slivers beside them
+    const marks = [], near = long / CURVE_STEPS / 4;
+    for (let i = 0; i < points.length; i += 4) {
+        const at = ends[i], end = i === 0 || i === points.length - 1;
+        if (flat.every(({ from, to }) => (end ? at < from - 0.01 || at > to + 0.01 : at < from - near || at > to + near))) marks.push({ at, x: points[i].x, y: points[i].y });
+    }
+    for (const { a, b, from, to, openings } of flat) marks.push({ at: from, ...a, openings }, { at: to, ...b });
+    marks.sort((p, q) => p.at - q.at);
+    return marks.slice(1).map((b, i) => {
+        const a = marks[i], openings = a.openings || [], across = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+        return {
+            a: { x: a.x, y: a.y }, b: { x: b.x, y: b.y },
+            openings: openings.map((o) => {
+                if (openings.length === 1) return { ...o, position: 0.5, width: across };
+                const { x, y, width } = openingOn(wall, o, line);
+                return { ...o, position: ((x - a.x) * (b.x - a.x) + (y - a.y) * (b.y - a.y)) / across ** 2, width };
+            }),
+        };
+    });
 }
 
 // ── Rooms ──────────────────────────────────────────────────────────────────
@@ -374,10 +451,7 @@ export function edgeCrosses({ a, b, half }, box) {
  * bar `thickness` thick for a wall.
  */
 export function doorBoxes(walls, free, { perFoot, thickness }) {
-    const inWalls = walls.flatMap(({ start, end, openings }) => (openings || []).map((o) => {
-        const long = Math.hypot(end.x - start.x, end.y - start.y), at = (t) => ({ x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t });
-        return { door: o, a: at(o.position - o.width / 2 / long), b: at(o.position + o.width / 2 / long), bar: 0 };
-    }));
+    const inWalls = walls.flatMap((w) => (w.openings || []).map((o) => { const { a, b } = openingOn(w, o); return { door: o, a, b, bar: 0 }; }));
     return [...inWalls, ...free.map((o) => ({ door: o, a: o.start, b: o.end, bar: thickness / 2 }))].filter(({ door }) => door.type === 'door').map(({ door, a, b, bar }) => {
         const long = Math.hypot(b.x - a.x, b.y - a.y) || 1, out = doorShape(door, long, 0, perFoot).out * (door.swingInvert ? -1 : 1) / long;
         const off = { x: (b.y - a.y) * out, y: (a.x - b.x) * out };
@@ -755,7 +829,7 @@ export function resizeWall(wall, length) {
     // Doors and windows keep their distance from the end of the wall that stayed.
     for (const [w, was] of before) {
         const l = lengthOf(w);
-        if (Math.abs(l - was.length) < 1e-6) continue;
+        if (w.control || Math.abs(l - was.length) < 1e-6) continue; // around a curve they keep their share of it
         const fromEnd = moving.has(w.start) && !moving.has(w.end);
         for (const o of w.openings || []) {
             const px = fromEnd ? l - (1 - o.position) * was.length : o.position * was.length;
@@ -916,10 +990,12 @@ export function planIn3D({ walls, furniture, labels, freeformOpenings, roomNames
         rooms: findRooms(walls, perFoot * perFoot * 2).map(({ key, points }) => ({ id: key, key, name: roomNames[key] || '', finish: roomFinishes[key] || null, points: points.map(at) })),
         // Only straight walls are built, so a curved one goes over as short pieces
         walls: placeFreeOpenings(walls.flatMap((w) => {
-            const points = wallPoints(w);
-            return points.slice(1).map((b, i) => ({
-                a: at(points[i]), b: at(b), thickness: ft(w.thickness > 0 ? w.thickness : thickness),
-                openings: w.control ? [] : (w.openings || []).map((o) => ({ position: o.position, width: ft(o.width), ...lookOf(o, ft) })),
+            const pieces = w.control ? wallPieces(w) : [{ a: w.start, b: w.end, openings: w.openings || [] }];
+            return pieces.map(({ a, b, openings }, i) => ({
+                a: at(a), b: at(b), thickness: ft(w.thickness > 0 ? w.thickness : thickness),
+                openings: openings.map((o) => ({ position: o.position, width: ft(o.width), ...lookOf(o, ft) })),
+                // The pieces beside a door or window stop at it
+                ...(w.control && !openings.length && pieces[i - 1]?.openings.length ? { stopsAtA: true } : {}), ...(w.control && !openings.length && pieces[i + 1]?.openings.length ? { stopsAtB: true } : {}),
             }));
         }), freeformOpenings.map((o) => ({ start: at(o.start), end: at(o.end), ...lookOf(o, ft) })), ft(thickness)),
         unit,

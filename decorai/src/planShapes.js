@@ -1,6 +1,6 @@
 // The shapes of what's on a floor, in feet, and what gets in the way of what: for the
 // plan check (planCheck.js) and for finding a piece a place (placeFurniture.js).
-import { doorKind, furnitureFootprint, isDownStairs, isOutOfTheWay, isRug, pointInPolygon, signedArea, stairsWay } from './planGeometry.js';
+import { doorKind, furnitureFootprint, isDownStairs, isOutOfTheWay, isRug, openingOn, pointInPolygon, signedArea, stairsWay } from './planGeometry.js';
 
 export const FOOT = 50; // a saved plan's units to a foot
 /** How far into a wall a piece can be drawn before it's worth saying. */
@@ -71,7 +71,7 @@ export const piecesOf = (floor, labelOf = (id) => id.replace(/-/g, ' ')) => floo
 /** The doors, with `at(along, out)` for a point beside each: along its wall from its middle, and out to the side it opens to. */
 export function doorsOf(floor, types = ['door']) {
     const all = [
-        ...floor.walls.filter((w) => !w.control).flatMap((w) => w.openings.map((o) => ({ o, a: w.start, b: w.end, share: o.position, width: o.width, thickness: w.thickness > 0 ? w.thickness : floor.thickness }))),
+        ...floor.walls.flatMap((w) => w.openings.map((o) => ({ o, ...openingOn(w, o), share: 0.5, thickness: w.thickness > 0 ? w.thickness : floor.thickness }))),
         ...floor.freeformOpenings.map((o) => ({ o, a: o.start, b: o.end, share: 0.5, width: Math.hypot(o.end.x - o.start.x, o.end.y - o.start.y), thickness: floor.thickness, free: true })),
     ].filter(({ o }) => types.includes(o.type));
     const doors = [];

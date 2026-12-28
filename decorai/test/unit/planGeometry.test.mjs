@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
-  alongWall, boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls, pieceInBox, roomTextSpot, stairsOver, stairsShape, wallEdges,
+  alongWall, boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, nearestOnWall, openingOn, outerWalls, pieceInBox, planIn3D, wallPieces, roomTextSpot, stairsOver, stairsShape, wallEdges,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
 
@@ -458,4 +458,55 @@ test('a wall is measured along its line, around the curve if it has one', () => 
   assert.deepEqual([bend.at(0), bend.at(1)].map(({ x, y }) => [Math.round(x), Math.round(y)]), [[0, 0], [1000, 0]]);
   assert.equal(alongWall({ start: at(5, 5), end: at(5, 5) }).long, 0);
   assert.equal(alongWall({ start: at(5, 5), end: at(5, 5) }).at(0.5).x, 5);
+});
+
+// A bowed wall, bending as far as a bay does
+const bow = (openings = []) => ({ id: 'bow', start: { id: 'a', x: 0, y: 0 }, end: { id: 'b', x: 1000, y: 0 }, control: { x: 500, y: 600 }, openings });
+const apart = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+
+test('a door on a curved wall is flat and its own width, with both ends on the curve', () => {
+  const wall = bow(), { long } = alongWall(wall);
+  for (const position of [0.15, 0.4, 0.5, 0.77]) for (const width of [50, 150, 300]) {
+    const o = openingOn(wall, { position, width });
+    assert.ok(Math.abs(apart(o.a, o.b) - width) < 0.1 && Math.abs(o.width - width) < 0.1, `${position} ${width}: ${o.width}`);
+    for (const end of [o.a, o.b]) assert.ok(nearestOnWall(wall, end).away < 0.01);
+    assert.ok(o.to - o.from >= width - 0.1 && o.from >= 0 && o.to <= long);
+    assert.ok(Math.abs(Math.hypot(o.dx, o.dy) - 1) < 1e-6);
+  }
+  // Kept within the wall, and never wider than it reaches
+  assert.ok(Math.abs(openingOn(wall, { position: 0, width: 150 }).from) < 1e-6);
+  const most = openingOn(wall, { position: 0.2, width: 5000 });
+  assert.deepEqual([Math.round(most.a.x), Math.round(most.b.x), Math.round(most.width)], [0, 1000, 1000]);
+  // On a straight wall it's as ever
+  const { a, b, dx, dy } = openingOn({ start: { x: 0, y: 0 }, end: { x: 0, y: 400 } }, { position: 0.25, width: 50 });
+  assert.deepEqual([a, b, dx, dy], [{ x: 0, y: 75 }, { x: 0, y: 125 }, 0, 1]);
+});
+
+test('a curved wall in pieces: end to end, and one for each door and window', () => {
+  const wall = bow([{ id: 'w', type: 'window', position: 0.7, width: 200 }, { id: 'd', type: 'door', position: 0.3, width: 150 }]), pieces = wallPieces(wall);
+  pieces.slice(1).forEach((p, i) => assert.deepEqual(p.a, pieces[i].b));
+  assert.deepEqual([pieces[0].a, pieces.at(-1).b], [{ x: 0, y: 0 }, { x: 1000, y: 0 }]);
+  const held = pieces.filter((p) => p.openings.length);
+  assert.deepEqual(held.map((p) => [p.openings[0].id, p.openings[0].position, Math.round(apart(p.a, p.b))]), [['d', 0.5, 150], ['w', 0.5, 200]]);
+  assert.ok(pieces.every((p) => apart(p.a, p.b) > 5), 'no slivers');
+  assert.deepEqual(wallPoints(wall), [pieces[0].a, ...pieces.map((p) => p.b)]);
+  // At its very end, all the way across, and two on top of each other
+  for (const openings of [[{ position: 0, width: 150 }], [{ position: 1, width: 150 }], [{ position: 0.5, width: 1000 }], [{ position: 0.5, width: 150 }, { position: 0.52, width: 150 }]]) {
+    const some = wallPieces(bow(openings));
+    some.slice(1).forEach((p, i) => assert.deepEqual(p.a, some[i].b));
+    assert.equal(some.flatMap((p) => p.openings).length, openings.length);
+    assert.ok(some.flatMap((p) => p.openings).every((o) => o.position >= 0 && o.position <= 1));
+    assert.ok(apart(some[0].a, { x: 0, y: 0 }) < 0.01 && apart(some.at(-1).b, { x: 1000, y: 0 }) < 0.01);
+  }
+});
+
+test('a window on a curved wall reaches 3D in a piece of wall its own size, and the room follows it', () => {
+  const p = plan(box(0, 0, 1000, 500), [[0, 1], [1, 2, { control: { x: 1300, y: 250 }, openings: [{ id: 'w', type: 'window', position: 0.5, width: 200 }] }], [2, 3], [3, 0]]);
+  const made = planIn3D({ walls: p.walls, furniture: [], labels: [], freeformOpenings: [], roomNames: {}, roomFinishes: {} }, { perFoot: 50, unit: 'ft', thickness: 25 });
+  const at = made.walls.findIndex((w) => w.openings.length), wall = made.walls[at];
+  assert.deepEqual([wall.openings.length, wall.openings[0].type, wall.openings[0].position], [1, 'window', 0.5]);
+  assert.ok(Math.abs(wall.openings[0].width - 4) < 0.01 && Math.abs(apart(wall.a, wall.b) - 4) < 0.01);
+  assert.deepEqual([made.walls[at - 1].stopsAtB, made.walls[at + 1].stopsAtA, wall.stopsAtA], [true, true, undefined]);
+  assert.equal(made.rooms.length, 1);
+  for (const end of [wall.a, wall.b]) assert.ok(made.rooms[0].points.some((q) => apart(q, end) < 0.05));
 });

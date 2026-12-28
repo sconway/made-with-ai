@@ -2,7 +2,7 @@
 // link and in the comparison. The plan can be someone else's, so all of it goes on
 // the page as text and numbers, never as markup. Styles are in planDrawing.css.
 import {
-    buildingSize, doorBoxes, doorKind, doorShape, formatArea, formatLength, furnitureBox, interiorPoint, isRug, overallLines, planIn3D, roomTextSpot, savedFloors, stairsShape, wallEdges, wallPoints,
+    buildingSize, doorBoxes, doorKind, doorShape, formatArea, formatLength, furnitureBox, interiorPoint, isRug, openingOn, overallLines, planIn3D, roomTextSpot, savedFloors, stairsShape, wallEdges, wallPoints,
 } from './planGeometry.js';
 import { describeRoom, inferRoomName } from './room3d/scene.js';
 
@@ -74,7 +74,7 @@ export function drawPieces(layer, floor, outlines) {
 export function drawBuilding(layer, floor) {
     const { walls, thickness } = floor, thick = thickIn(floor);
     for (const w of walls) make(layer, 'path', { class: 'p-wall', 'stroke-width': thick(w), d: wallPoints(w).map((p, i) => `${i ? 'L' : 'M'}${p.x} ${p.y}`).join('') });
-    for (const w of walls) for (const o of w.openings) drawOpening(layer, o, w.start, w.end, o.position, o.width, thick(w));
+    for (const w of walls) for (const o of w.openings) { const { a, b, width } = openingOn(w, o); drawOpening(layer, o, a, b, 0.5, width, thick(w)); }
     for (const o of floor.freeformOpenings) drawOpening(layer, o, o.start, o.end, 0.5, Math.hypot(o.end.x - o.start.x, o.end.y - o.start.y), thickness);
 }
 

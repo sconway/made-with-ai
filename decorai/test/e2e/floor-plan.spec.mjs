@@ -2568,18 +2568,22 @@ test('dragging sets the width, off the walls takes two clicks, and Escape places
   expect((await state(page)).freeformOpenings).toHaveLength(1);
 });
 
-test('a curved wall takes no door, instead of saving one that is never drawn', async ({ page }) => {
+test('a door goes on a curved wall where it runs, not on the straight line between its ends', async ({ page }) => {
   await openEditor(page);
   await load(page, {
     corners: [{ id: 'a', x: 250, y: 250 }, { id: 'b', x: 1250, y: 250 }],
     walls: [{ id: 'w', startId: 'a', endId: 'b', openings: [], control: { x: 750, y: 700 } }], labels: [], furniture: [],
   });
   await tool(page, 'door');
-  for (const x of [15, 5]) {
-    await click(page, x, 5);
-    expect(await openingsPlaced(page)).toEqual([]);
-    await page.keyboard.press('Escape');
-  }
+  await click(page, 15, 5);
+  expect(await openingsPlaced(page)).toEqual([]);
+  await page.keyboard.press('Escape');
+  // At its corner, as near to that end as it goes
+  await click(page, 5, 5);
+  expect((await openingsPlaced(page)).map((o) => [o.type, o.width])).toEqual([['door', 3]]);
+  const [x, y] = await page.locator('.door-element').evaluate((g) => g.getAttribute('transform').match(/-?[\d.]+/g).map((v) => v / 50));
+  expect(Math.hypot(x - 5, y - 5)).toBeCloseTo(1.5, 1);
+  expect(y).toBeGreaterThan(5.7);
 });
 
 test('a tap places a door, and two fingers never do', async ({ page }) => {
@@ -7212,5 +7216,86 @@ test('curved walls have their length around the curve, on the plan, in its panel
   expect((await readFile(await (await download).path(), 'utf8')).match(/>11'</g)).toHaveLength(2);
   await page.locator('#unit-select').selectOption('m');
   await expect.poll(async () => (await said()).filter((t) => /^3\.[34]/.test(t)).length).toBe(2);
+  expect(seen.errors).toEqual([]);
+});
+
+/** A 10 ft room with a bay on its right, bowing out 3 ft. */
+const BAY = () => square([{}, { control: { x: 1300, y: 750 } }]);
+
+test('doors and windows go on a curved wall, by clicking, dragging and typing, and are kept', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, BAY());
+  await page.locator('#zoom-fit-btn').click();
+  const held = async () => (await state(page)).walls.find((w) => w.id === 'w1').openings;
+  await tool(page, 'window');
+  await page.mouse.click(...await at(page, 23, 15));
+  await tool(page, 'door');
+  await page.mouse.click(...await at(page, 21.9, 18));
+  const [win, door] = await held();
+  expect([win.type, door.type]).toEqual(['window', 'door']);
+  expect(win.position).toBeCloseTo(0.5, 2);
+  expect(win.width).toBe(200);
+  expect(door.width).toBe(150);
+  await tool(page, 'select');
+  // Each is on the curve, turned the way it goes there, and the wall is flat behind it
+  const drawn = (sort) => page.locator(`.${sort}-element`).evaluate((g) => g.getAttribute('transform').match(/-?[\d.]+/g).map(Number));
+  const [x, y, turn] = await drawn('window');
+  expect(x / 50).toBeGreaterThan(22.4); expect(x / 50).toBeLessThan(23.05);
+  expect(y).toBeCloseTo(750, 0);
+  expect(turn).toBeCloseTo(90, 0);
+  expect((await drawn('door'))[2]).toBeGreaterThan(105);
+  await shot(page, 'curve-openings');
+  // Dragged, it slides around the curve
+  await drag(page, 22.9, 15, 21.8, 12);
+  expect((await held())[0].position).toBeLessThan(0.35);
+  expect((await drawn('window'))[2]).toBeLessThan(75);
+  await undo(page);
+  expect((await held())[0].position).toBeCloseTo(0.5, 2);
+  // Typed, as wide as it says
+  await page.mouse.click(...await at(page, 22.9, 15));
+  await page.locator('#prop-width').fill('5');
+  await page.locator('#prop-width').press('Enter');
+  expect((await held())[0].width).toBe(250);
+  // A click where there isn't room is told so; a drag sets the width
+  await undo(page); await undo(page); await undo(page);
+  expect(await held()).toHaveLength(0);
+  await tool(page, 'window');
+  await drag(page, 21.8, 12, 22.9, 15);
+  const [wide] = await held();
+  expect(wide.width / 50).toBeCloseTo(Math.hypot(1.1, 3), 0);
+  // Saved and opened again
+  const kept = await state(page);
+  await load(page, kept);
+  expect(await held()).toEqual([wide]);
+  await expect(page.locator('.window-element')).toHaveCount(1);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a curved wall’s doors and windows are in 3D, the plan check, the PDF and on the shared page', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, BAY());
+  await page.locator('#zoom-fit-btn').click();
+  await expect(checkBtn(page)).toBeVisible();
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  let before = '';
+  await expect.poll(async () => { const last = before; before = await livePicture(page); return before === last; }).toBe(true);
+  const plan = BAY();
+  plan.walls[1].openings = [{ id: 'w', type: 'window', position: 0.5, width: 200 }, { id: 'd', type: 'door', position: 0.8, width: 150 }];
+  await load(page, plan);
+  await expect.poll(async () => (await livePicture(page)) !== before).toBe(true);
+  await shot(page, 'curve-openings-3d');
+  await page.locator('#plan-3d-btn').click();
+  // The room can be got into
+  await checkBtn(page).click();
+  await expect(page.locator('.plan-check')).toBeVisible();
+  await expect.poll(async () => (await problemTitles(page)).filter((t) => /no door/.test(t)).length).toBe(0);
+  const { pages } = await exportPdf(page, 'letter');
+  const words = pages.flatMap((p) => p.words);
+  expect(words).toEqual(expect.arrayContaining(['W1', 'D1', "4'", "3'"]));
+  await visit(page, publicPlan(plan));
+  await expect(page.locator('.p-window')).toHaveCount(1);
+  await expect(page.locator('.p-door').first()).toBeVisible();
+  await shot(page, 'curve-openings-shared');
   expect(seen.errors).toEqual([]);
 });
