@@ -9,7 +9,7 @@
  * test/unit/planPdf.test.mjs.
  */
 import { pdfFile } from './designSheet.js';
-import { DOOR_KINDS, alongWall, buildingSize, doorKind, doorShape, formatArea, formatLength, openingHeights, openingOn, outerWalls, pointInPolygon, roomTextSpot, wallEdges, wallPoints } from './planGeometry.js';
+import { DOOR_KINDS, alongWall, buildingSize, doorKind, doorShape, findSolids, formatArea, formatLength, openingHeights, openingOn, outerWalls, pointInPolygon, roomTextSpot, wallEdges, wallPoints } from './planGeometry.js';
 
 /** Portrait sizes in points (1/72 inch). */
 export const PAPERS = { letter: [612, 792], tabloid: [792, 1224], a4: [595.28, 841.89], a3: [841.89, 1190.55] };
@@ -323,7 +323,7 @@ export function roomSides(points) {
 
 /** Wall lengths: every outside wall on a line beside it, and inside walls no room's size already gives. */
 function drawLengths(ink, { walls, rooms }, { spot, k, perFoot, unit, sizes }) {
-    const outer = new Set(outerWalls(walls, rooms));
+    const solids = findSolids(walls, perFoot * perFoot * 2), indoors = [...rooms, ...solids], outer = new Set(outerWalls(walls, indoors));
     const squares = rooms.filter((r) => roomSides(r.points));
     for (const wall of walls) {
         const line = alongWall(wall), { long } = line;
@@ -341,11 +341,12 @@ function drawLengths(ink, { walls, rooms }, { spot, k, perFoot, unit, sizes }) {
             if (roomOn(1, squares) || roomOn(-1, squares)) continue;
             // On the upper side of the line, or its left
             if (ny > 0.01 || (Math.abs(ny) <= 0.01 && nx > 0)) { nx = -nx; ny = -ny; }
+            if (roomOn(1, solids)) { nx = -nx; ny = -ny; }
             const off = (wall.thickness || 0) / 2 * k + 6;
             ink.text(text, x + nx * off, y + ny * off, { size: 6.5, anchor: 'middle', angle, fill: SOFT, paper: true });
             continue;
         }
-        if (roomOn(1, rooms)) { nx = -nx; ny = -ny; }
+        if (roomOn(1, indoors)) { nx = -nx; ny = -ny; }
         // Clear of any door that opens outward
         const swings = (wall.openings || []).filter((o) => o.type === 'door').map((o) => {
             const out = -doorShape(o, o.width, 0, perFoot).out * (o.swingInvert ? -1 : 1);
@@ -381,7 +382,7 @@ function drawLengths(ink, { walls, rooms }, { spot, k, perFoot, unit, sizes }) {
     }
 
     // The whole building, unless one wall already says it
-    const whole = buildingSize(walls, rooms);
+    const whole = buildingSize(walls, indoors);
     if (!whole) return;
     const { left, right, top, bottom } = whole;
     const [l, t] = spot(left, top), [r, b] = spot(right, bottom);

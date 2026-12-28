@@ -1,6 +1,7 @@
 /* A plan drawn by planDrawing.js */
 .p-room { fill: #f4f3fb; }
 .p-wall { fill: none; stroke: #4a4438; stroke-linejoin: round; stroke-linecap: square; }
+.p-solid { fill: #4a4438; }
 .p-gap { fill: #fff; stroke: #4a4438; stroke-width: 1.5; }
 .p-window { fill: #cfe0f5; stroke: #4a4438; stroke-width: 1.5; }
 .p-door { fill: none; stroke: #9a5b3c; stroke-width: 2; }

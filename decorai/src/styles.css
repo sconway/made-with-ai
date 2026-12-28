@@ -6255,6 +6255,12 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   cursor: pointer;
 }
 
+/* A small space behind a curve, filled in like the walls around it */
+.wall-solid {
+  fill: var(--color-text-secondary);
+  pointer-events: none;
+}
+
 /* The part of a wall that takes clicks: thin walls are hard to hit when zoomed out. */
 .wall-hit {
   cursor: pointer;

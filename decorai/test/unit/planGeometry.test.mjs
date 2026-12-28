@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
-  alongWall, bendOf, bendWall, boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, nearestOnWall, openingOn, outerWalls, pieceInBox, planIn3D, roundCorner, wallPieces, roomTextSpot, stairsOver, stairsShape, wallEdges,
+  alongWall, bendOf, bendWall, boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, findSolids, formatArea, formatLength, interiorPoint, joinWalls, nearestOnWall, openingOn, outerWalls, pieceInBox, planIn3D, roundCorner, wallPieces, roomTextSpot, stairsOver, stairsShape, wallEdges,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
 
@@ -668,4 +668,47 @@ test('rounding a corner two rooms share leaves both closed', () => {
   const areas = findRooms(p.walls).map((r) => r.areaPx).sort((x, y) => x - y);
   assert.equal(areas.length, 2);
   assert.ok(Math.abs(areas[0] + areas[1] - 500000) < 1 && areas[0] < 250000 && areas[1] > 250000);
+});
+
+/** Four rooms 12 by 10 ft around a crossroads, with the corner of the first rounded `by` feet. */
+function crossroads(by, openings = []) {
+  const at = [0, 1, 2].flatMap((y) => [0, 1, 2].map((x) => [x * 600, y * 500]));
+  const p = plan(at, [[3, 4, { openings }], [1, 4], [4, 5], [4, 7], [0, 1], [1, 2], [2, 5], [5, 8], [7, 8], [6, 7], [3, 6], [0, 3]]);
+  const made = roundCorner(p, p.corners[4], [p.walls[0], { x: 600 - by * 50, y: 500 }], [p.walls[1], { x: 600, y: 500 - by * 50 }], newId, () => 20);
+  return { p, made };
+}
+const LEAST = 5000; // 2 sq ft
+
+test('a small space behind a curve is solid, not a room, unless something opens into it', () => {
+  for (const by of [1, 2, 4, 6]) {
+    const { p } = crossroads(by);
+    assert.equal(findRooms(p.walls, LEAST).length, 4, `${by} ft`);
+    const [solid, ...more] = findSolids(p.walls, LEAST);
+    assert.equal(more.length, 0);
+    assert.ok(Math.abs(solid.areaPx - (by * 50) ** 2 / 6) < 0.02 * solid.areaPx);
+    // The walls around it are still inside ones
+    const outside = outerWalls(p.walls, [...findRooms(p.walls, LEAST), solid]);
+    assert.equal(outside.length, 8);
+    const made = planIn3D({ walls: p.walls, furniture: [], labels: [], freeformOpenings: [], roomNames: {}, roomFinishes: {} }, { perFoot: 50, unit: 'ft', thickness: 25 });
+    assert.deepEqual([made.rooms.length, made.solids.length, made.solids[0].length], [4, 1, solid.points.length]);
+  }
+  // Large enough to be one
+  const large = crossroads(9.5).p;
+  assert.deepEqual([findRooms(large.walls, LEAST).length, findSolids(large.walls, LEAST).length], [5, 0]);
+  // A cupboard with a door
+  const { p } = crossroads(6), piece = p.walls.find((w) => !w.control && w.start.x === 600 && w.start.y === 500 && w.end.x === 300);
+  piece.openings.push({ id: 'd', type: 'door', position: 0.5, width: 120 });
+  assert.deepEqual([findRooms(p.walls, LEAST).length, findSolids(p.walls, LEAST).length], [5, 0]);
+  // A small room with a bow window isn't behind its curve, and one with straight walls has none
+  const bay = plan(box(0, 0, 150, 150), [[0, 1], [1, 2, { control: { x: 200, y: 75 } }], [2, 3], [3, 0]]);
+  assert.deepEqual([findRooms(bay.walls, LEAST).length, findSolids(bay.walls, LEAST).length], [1, 0]);
+  const closet = plan(box(0, 0, 150, 150), [[0, 1], [1, 2], [2, 3], [3, 0]]);
+  assert.deepEqual([findRooms(closet.walls, LEAST).length, findSolids(closet.walls, LEAST).length], [1, 0]);
+});
+
+test('rounding a crossroads moves a door along its wall, off the solid corner', () => {
+  const { p, made } = crossroads(4, [{ id: 'd', type: 'door', position: 0.8, width: 150 }]);
+  assert.deepEqual([made.lost, made.narrowed], [[], []]);
+  assert.deepEqual(p.walls.filter((w) => w.openings.length).map((w) => w.id), ['w0']);
+  assert.equal(findSolids(p.walls, LEAST).length, 1);
 });

@@ -330,8 +330,35 @@ function crossing(a, b, c, d) {
  * It works from where the walls actually run, not from which corners they
  * share: walls that cross, end on each other or lie on top of each other
  * (plans saved before walls were joined as they're drawn) still make rooms.
+ * With a least area for a room, the spaces findSolids gives are left out.
  */
 export function findRooms(walls, minAreaPx = 0) {
+    return enclosed(walls, minAreaPx).filter((r) => !r.solid && r.areaPx >= minAreaPx);
+}
+
+/**
+ * The small spaces behind a curve, as across the corner of a crossroads, that nothing opens into: filled in like the
+ * walls around them, not rooms. `minAreaPx` is the least area for a room; these are up to five times that.
+ */
+export const findSolids = (walls, minAreaPx) => (walls.some((w) => w.control) ? enclosed(walls, minAreaPx).filter((r) => r.solid) : []);
+
+function isSolid({ points, areaPx }, walls, minAreaPx) {
+    if (areaPx > minAreaPx * 5) return false;
+    const within = (x, y) => pointInPolygon(x, y, points), off = TOUCH * 2;
+    // The side of a curve its corner was on
+    const behind = walls.some((w) => {
+        if (!w.control) return false;
+        const { x, y } = alongWall(w).at(0.5), dx = w.control.x - x, dy = w.control.y - y, long = Math.hypot(dx, dy);
+        return long > off && within(x + dx / long * off, y + dy / long * off);
+    });
+    return behind && !walls.some((w) => (w.openings || []).some((o) => {
+        const { x, y, dx, dy } = openingOn(w, o);
+        return within(x - dy * off, y + dx * off) || within(x + dy * off, y - dx * off);
+    }));
+}
+
+/** Every space the walls enclose that's a room's size or `solid`. */
+function enclosed(walls, minAreaPx) {
     const nodes = [];
     const cells = new Map();
     const nodeAt = (p, cornerId) => {
@@ -417,13 +444,15 @@ export function findRooms(walls, minAreaPx = 0) {
             } while (u !== from || v !== to);
             const areaPx = signedArea(loop);
             // The outside of a group of walls is walked the other way round.
-            if (areaPx <= 0 || areaPx < minAreaPx) continue;
+            if (areaPx <= 0 || (areaPx < minAreaPx && !walls.some((w) => w.control))) continue;
             const points = loop.filter((p, i) => {
                 const a = loop[(i - 1 + loop.length) % loop.length], b = loop[(i + 1) % loop.length];
                 const cross = (p.x - a.x) * (b.y - p.y) - (p.y - a.y) * (b.x - p.x);
                 return Math.abs(cross) > 1e-6 * Math.hypot(p.x - a.x, p.y - a.y) * Math.hypot(b.x - p.x, b.y - p.y);
             }).map(({ x, y }) => ({ x, y }));
-            rooms.push({ points, areaPx, key: roomKey(points), cornerIds: loop.flatMap((n) => n.cornerIds) });
+            const solid = minAreaPx > 0 && isSolid({ points, areaPx }, walls, minAreaPx);
+            if (areaPx < minAreaPx && !solid) continue;
+            rooms.push({ points, areaPx, key: roomKey(points), cornerIds: loop.flatMap((n) => n.cornerIds), ...(solid ? { solid } : {}) });
         }
     }
     // An outline drawn separately around all the rooms (imported plans) isn't a room itself.
@@ -872,7 +901,7 @@ export function roundCorner(plan, corner, [wallA, pointA], [wallB, pointB], newI
     };
     const shortened = [], through = []; // `through`: straight walls from an end of the curve back past the corner
     const kept = [];
-    let joined = false;
+    let joined = false, behind = false; // `behind`: the walls that go on close off the space behind the curve
     for (const wall of [...corner.walls]) {
         const far = wall.end === corner ? wall.start : wall.end, long = lengthOf(wall), d = { x: (far.x - c.x) / long, y: (far.y - c.y) / long };
         const inside = !wall.control && long ? meets(d) : null;
@@ -893,6 +922,7 @@ export function roundCorner(plan, corner, [wallA, pointA], [wallB, pointB], newI
             if (!on) continue;
             const joint = jointAt(on.t), side = sides.find(({ end }) => end === joint);
             if (!corner.walls.some((w) => w.start === joint || w.end === joint)) through.push(add(corner, joint, thick(side?.wall || wall)));
+            behind = true;
             joined = true;
         }
         if (kept.length && !joined) add(corner, jointAt(0.5), thick(kept[0].wall));
@@ -950,9 +980,10 @@ export function roundCorner(plan, corner, [wallA, pointA], [wallB, pointB], newI
             }
             const share = Math.max(0, at - cut) / (long - cut || 1) / 2;
             places.push(...onCurve(o, i ? 1 - share : share, i ? from : !from));
-            places.splice(at <= cut ? 0 : places.length, 0, back(wall, from, cut, o, at));
+            // Nothing should open into the space behind the curve, if there's room elsewhere
+            places.splice(at <= cut || (on && behind) ? 0 : places.length, 0, back(wall, from, cut, o, at));
             // One that doesn't have to move goes before any that do
-            waiting.push({ o, moves: at + o.width / 2 <= cut || (on && at - o.width / 2 >= cut) ? 0 : Math.abs(at - cut), places });
+            waiting.push({ o, moves: at + o.width / 2 <= cut || (on && !behind && at - o.width / 2 >= cut) ? 0 : Math.abs(at - cut), places });
         }
     });
     for (const { wall, from, held, cut } of shortened) {
@@ -1182,6 +1213,7 @@ export function planIn3D({ walls, furniture, labels, freeformOpenings, roomNames
     const ft = (v) => v / perFoot, at = (p) => ({ x: ft(p.x), y: ft(p.y) });
     const plan = {
         rooms: findRooms(walls, perFoot * perFoot * 2).map(({ key, points }) => ({ id: key, key, name: roomNames[key] || '', finish: roomFinishes[key] || null, points: points.map(at) })),
+        solids: findSolids(walls, perFoot * perFoot * 2).map(({ points }) => points.map(at)),
         // Only straight walls are built, so a curved one goes over as short pieces
         walls: placeFreeOpenings(walls.flatMap((w) => {
             const pieces = w.control ? wallPieces(w) : [{ a: w.start, b: w.end, openings: w.openings || [] }];

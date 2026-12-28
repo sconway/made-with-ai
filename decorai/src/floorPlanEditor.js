@@ -3,7 +3,7 @@ import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { searchFurniture } from './furnitureSearch.js';
 import {
-    CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
+    CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, findSolids, formatArea, formatLength,
     boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, overallLines, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
     alongWall, bendOf, bendWall, isDownStairs, nearestOnWall, openingOn, roundCorner, wallPieces, pieceInBox, roomTextSpot, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
@@ -4652,6 +4652,8 @@ const FloorPlanEditor = (() => {
             renderWall(wall);
         }
         
+        renderSolids();
+
         // Also re-render freeform openings (doors/windows not attached to walls)
         for (const opening of freeformOpenings) {
             renderFreeformOpening(opening);
@@ -6014,13 +6016,13 @@ const FloorPlanEditor = (() => {
     function drawLengths(sizes, layer, rooms) {
         const taken = [...rooms.querySelectorAll('.room-name-label, .room-area-label')].map(text => (
             textBox({ x: +text.getAttribute('x'), y: +text.getAttribute('y'), text: text.textContent }, parseFloat(text.style.fontSize))));
-        const things = thingBoxes(), lengths = [], edges = new Map(walls.map(w => [w, wallEdges([w], thicknessOf)]));
+        const things = thingBoxes(), solids = solidSpaces(), lengths = [], edges = new Map(walls.map(w => [w, wallEdges([w], thicknessOf)]));
         const lines = new Map(walls.map(w => [w, alongWall(w)]));
         for (const wall of [...walls].sort((a, b) => lines.get(b).long - lines.get(a).long)) {
             for (const size of sizes) {
                 const spot = wallLengthSpots(wall, lines.get(wall), size).find(s => {
                     const box = textBox(s, size), hit = (t) => boxesMeet(box, t);
-                    return !taken.some(hit) && !lengths.some(hit) && !things.some(hit) && !walls.some(w => (w !== wall || w.control) && edges.get(w).some(e => edgeCrosses(e, box)));
+                    return !solids.some(({ points }) => pointInPolygon(s.x, s.y, points)) && !taken.some(hit) && !lengths.some(hit) && !things.some(hit) && !walls.some(w => (w !== wall || w.control) && edges.get(w).some(e => edgeCrosses(e, box)));
                 });
                 if (!spot) continue;
                 lengths.push(textBox(spot, size));
@@ -9163,7 +9165,7 @@ const FloorPlanEditor = (() => {
         addToHistory();
         const beside = floors.at(above ? -1 : 0);
         showFloor(beside.id);
-        const outer = document.getElementById('floor-copy-outer').checked ? outerWalls(walls, findEnclosedRoomFaces()) : [];
+        const outer = document.getElementById('floor-copy-outer').checked ? outerWalls(walls, indoors()) : [];
         const made = new Map(outer.flatMap(w => [w.start, w.end]).map(c => [c, { id: newId('corner'), x: c.x, y: c.y }]));
         const plan = {
             ...(ceiling ? { ceiling } : {}), // as high as the one it's next to
@@ -9297,6 +9299,22 @@ const FloorPlanEditor = (() => {
     /** The rooms the walls enclose, from 2 sq ft up. */
     function findEnclosedRoomFaces() {
         return findRooms(walls, scale * scale * 2);
+    }
+
+    /** The small spaces behind curves that are filled in, not rooms. */
+    const solidSpaces = () => findSolids(walls, scale * scale * 2);
+
+    /** What's indoors, for telling outside walls from the rest. */
+    const indoors = () => [...findEnclosedRoomFaces(), ...solidSpaces()];
+
+    /** Fill those spaces in, under the walls around them. */
+    function renderSolids() {
+        for (const { points } of solidSpaces()) {
+            const el = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+            el.setAttribute('points', points.map(p => `${p.x},${p.y}`).join(' '));
+            el.setAttribute('class', 'wall-solid');
+            wallsLayer.prepend(el);
+        }
     }
 
     // ── Render a room (3D) ────────────────────────────────────────────────
@@ -9576,7 +9594,7 @@ const FloorPlanEditor = (() => {
         if (!roomsLayer) return;
         roomsLayer.innerHTML = '';
         const faces = roomFaces = findEnclosedRoomFaces();
-        building = buildingSize(walls, faces);
+        building = buildingSize(walls, [...faces, ...solidSpaces()]);
         roomNames = carryRoomNames(roomNames, lastRooms, faces);
         roomFinishes = carryRoomFinishes(roomFinishes, lastRooms, faces);
         const shown = new Set(faces.map(f => f.key));
@@ -9722,6 +9740,7 @@ const FloorPlanEditor = (() => {
         referenceImages.forEach(img => renderReferenceImage(img));
         renderRoomFills();
         walls.forEach(wall => renderWall(wall));
+        renderSolids();
         freeformOpenings.forEach(opening => renderFreeformOpening(opening));
         furniture.forEach(item => renderFurniture(item));
         labels.forEach(label => renderLabel(label));
@@ -10085,6 +10104,8 @@ const FloorPlanEditor = (() => {
             el.setAttribute('stroke-linecap', 'round');
         });
         
+        svgElement.querySelectorAll('.wall-solid').forEach(el => el.setAttribute('fill', canvas().ink));
+
         // Apply inline styles to door elements
         svgElement.querySelectorAll('.door-frame, .door-slot').forEach(el => {
             el.setAttribute('fill', 'white');

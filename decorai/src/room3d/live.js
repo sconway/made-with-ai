@@ -310,7 +310,7 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
             // From inside, light comes in at the windows
             level.root.traverse((o) => { if (o.isMesh) { o.castShadow = !o.material.transparent && !(person && o.material.emissiveIntensity < 1); o.receiveShadow = true; } });
             scene.add(level.root);
-            return Object.assign(level, { key: keys[i], cut: person ? wholeWalls(level) : outsideWalls(level, plan.rooms) });
+            return Object.assign(level, { key: keys[i], cut: person ? wholeWalls(level) : outsideWalls(level, [...plan.rooms, ...plan.solids.map((points) => ({ points }))]) });
         });
         // Each stands on the ones below, whose ceilings may have moved
         let up = 0;

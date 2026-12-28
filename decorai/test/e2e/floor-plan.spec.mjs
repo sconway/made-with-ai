@@ -7538,3 +7538,40 @@ test('rounding a corner where a third wall meets keeps it joined, and both rooms
   expect((await state(page)).walls.length).toBe(7);
   expect(seen.errors).toEqual([]);
 });
+
+test('the small space behind a rounded crossroads is solid: no room, floor area or furniture', async ({ page }) => {
+  const seen = await openEditor(page);
+  const spots = [0, 1, 2].flatMap((r) => [0, 1, 2].map((c) => [5 + c * 12, 5 + r * 10]));
+  const pairs = [[0, 1], [1, 2], [3, 4], [4, 5], [6, 7], [7, 8], [0, 3], [3, 6], [1, 4], [4, 7], [2, 5], [5, 8]];
+  await load(page, { corners: spots.map(([x, y], i) => ({ id: `c${i}`, x: x * 50, y: y * 50 })), walls: pairs.map(([a, b]) => ({ id: `w${a}${b}`, startId: `c${a}`, endId: `c${b}`, openings: [] })), labels: [], furniture: [] });
+  await page.locator('#zoom-fit-btn').click();
+  await expect(page.locator('.wall-solid')).toHaveCount(0);
+  await tool(page, 'curve');
+  await page.mouse.click(...await at(page, 13, 15));
+  await page.mouse.click(...await at(page, 17, 11));
+  await tool(page, 'select');
+  await expect(page.locator('.wall-solid')).toHaveCount(1);
+  await expect(page.locator('.room-area-label')).toHaveCount(4);
+  await expect(page.locator('.room-area-label', { hasText: /^3 sq ft$/ })).toHaveCount(0);
+  await shot(page, 'solid-corner');
+  // It's in exports, as dark as the walls, and the PDF gives four rooms
+  const download = page.waitForEvent('download');
+  await page.locator('#export-svg-btn').evaluate((el) => el.click());
+  const svg = await readFile(await (await download).path(), 'utf8');
+  expect(svg).toMatch(/<polygon[^>]*class="wall-solid"[^>]*fill="#/);
+  const { pages } = await exportPdf(page);
+  expect(JSON.stringify(pages)).toMatch(/120 sq ft/);
+  expect(JSON.stringify(pages)).not.toMatch(/\D3 sq ft/);
+  const saved = await state(page);
+  await page.locator('#plan-3d-btn').click();
+  await page.waitForTimeout(1500);
+  await shot(page, 'solid-3d');
+  await undo(page);
+  await expect(page.locator('.wall-solid')).toHaveCount(0);
+  expect(seen.errors).toEqual([]);
+  // And on the page behind a share link
+  await visit(page, publicPlan(saved));
+  await expect(page.locator('.p-solid')).toHaveCount(1);
+  await expect(page.locator('.p-room')).toHaveCount(4);
+  await shot(page, 'solid-shared');
+});

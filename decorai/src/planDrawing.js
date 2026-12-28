@@ -73,6 +73,7 @@ export function drawPieces(layer, floor, outlines) {
 
 export function drawBuilding(layer, floor) {
     const { walls, thickness } = floor, thick = thickIn(floor);
+    for (const points of floor.in3D.solids) make(layer, 'polygon', { class: 'p-solid', points: points.map((p) => `${p.x * FOOT},${p.y * FOOT}`).join(' ') });
     for (const w of walls) make(layer, 'path', { class: 'p-wall', 'stroke-width': thick(w), d: wallPoints(w).map((p, i) => `${i ? 'L' : 'M'}${p.x} ${p.y}`).join('') });
     for (const w of walls) for (const o of w.openings) { const { a, b, width } = openingOn(w, o); drawOpening(layer, o, a, b, 0.5, width, thick(w)); }
     for (const o of floor.freeformOpenings) drawOpening(layer, o, o.start, o.end, 0.5, Math.hypot(o.end.x - o.start.x, o.end.y - o.start.y), thickness);
@@ -179,7 +180,7 @@ export function drawFloor(floor, unit, { onRoom, overall = false } = {}) {
     drawBuilding(svg, floor);
     const { rooms, doors, pieces } = surroundings(floor);
     const around = { rooms: [...rooms.values()], edges: wallEdges(walls, thick), things: [...doors, ...pieces], doors };
-    const written = [], sizes = overall && { building: buildingSize(walls, around.rooms), layer: make(svg, 'g') };
+    const written = [], sizes = overall && { building: buildingSize(walls, [...around.rooms, ...in3D.solids.map((points) => ({ points: points.map((p) => ({ x: p.x * FOOT, y: p.y * FOOT })) }))]), layer: make(svg, 'g') };
     drawings.set(svg, { written, around, overall: sizes, frame, half: Math.max(0, ...walls.map(thick)) / 2, unit });
     for (const room of in3D.rooms) {
         const { widthFt, depthFt, areaFt } = describeRoom(in3D, room), shape = rooms.get(room), name = floor.names.get(room.key);

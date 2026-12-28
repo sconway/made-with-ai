@@ -414,6 +414,16 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
         into = root;
     }
 
+    // The small spaces behind curves are as solid as the walls around them
+    for (const points of plan.solids || []) {
+        const from = wells ? -BETWEEN_FLOORS_FT : 0, shape = new THREE.Shape(points.map((p) => new THREE.Vector2(p.x, p.y)));
+        const block = new THREE.ExtrudeGeometry(shape, { depth: ceiling + (open ? 0.04 : 0) - from, bevelEnabled: false });
+        block.rotateX(-Math.PI / 2);
+        block.translate(0, from, 0);
+        disposables.push(block);
+        root.add(new THREE.Mesh(block, [open ? capMat : wallMat, wallMat]));
+    }
+
     // Floors and ceilings for every room; the chosen room gets the warmer floor
     for (const r of plan.rooms) {
         const shape = new THREE.Shape();
