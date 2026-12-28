@@ -5184,7 +5184,7 @@ const FloorPlanEditor = (() => {
             rotation: 0,
             direction: 'up'
         };
-        const under = floors[floors.indexOf(currentFloor()) - 1], top = under && stairsOver(item, under.plan.furniture || [], furniture);
+        const under = floorBelow(), top = under && stairsOver(item, under.plan.furniture || [], furniture);
         if (top) Object.assign(item, top);
 
         addToHistory();
@@ -6357,8 +6357,10 @@ const FloorPlanEditor = (() => {
         return rooms.find(r => r.key === chosenRoom) || (last && at({ x: last.x + last.width / 2, y: last.y + last.height / 2 })) || (rooms.length === 1 ? rooms[0] : at(view));
     }
 
+    const floorBelow = () => floors[floors.indexOf(currentFloor()) - 1];
+
     /** The floor on screen, as findPlace has it. */
-    const floorToFurnish = () => ({ walls, furniture, freeformOpenings, thickness: wallThickness, in3D: planIn3D(onScreen(), { perFoot: scale, unit, thickness: wallThickness }) });
+    const floorToFurnish = () => ({ walls, furniture, fromBelow: (floorBelow()?.plan.furniture || []).filter(f => f.typeId === 'stairs' && !isDownStairs(f)), freeformOpenings, thickness: wallThickness, in3D: planIn3D(onScreen(), { perFoot: scale, unit, thickness: wallThickness }) });
 
     /** What "Furnish this room" last put in each room, by its key: { kind, go, pieces, was, before }. `was` is the pieces as text, to tell if they've been changed, and `before` the plan until then. */
     const furnished = new Map();

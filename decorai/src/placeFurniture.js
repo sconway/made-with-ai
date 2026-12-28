@@ -51,7 +51,8 @@ function sidesOf(room, floor) {
 /**
  * @param {object} layout from layOut (furnitureSets.js)
  * @param {{ points: Array<{ x: number, y: number }> }} room one of `floor.in3D.rooms`
- * @param {object} floor its walls, furniture, freeformOpenings and thickness as saved, with `in3D` as planIn3D has it
+ * @param {object} floor its walls, furniture, freeformOpenings and thickness as saved, with `in3D` as planIn3D has it,
+ *   and `fromBelow`, any stairs that come up through it from the floor below
  * @param {{ away?: number[], strict?: boolean, afloat?: boolean }} [options] `away` are ways to face that are better not used again;
  *   `strict` takes no place that leaves a way through too narrow, or that's away from the walls for what goes to one, unless it's fine `afloat`
  * @returns {Array<{ x: number, y: number, rotation: number }> | null} where each piece's top left corner goes, in
@@ -60,7 +61,8 @@ function sidesOf(room, floor) {
 export function findPlace(layout, room, floor, { away = [], strict = false, afloat = false } = {}) {
     const first = layout.pieces.map((p) => p.template.id).find((id) => !isRug(id) && !isOutOfTheWay(id)) || layout.pieces[0].template.id;
     const flat = layout.pieces.every((p) => isRug(p.template.id) || isOutOfTheWay(p.template.id));
-    const pieces = piecesOf(floor), walls = solids({ walls: floor.in3D.walls, furniture: [] }), doors = doorsOf(floor, ['door', 'garage']);
+    // Stairs from below leave an opening: nothing can stand there, and nobody can walk through it
+    const pieces = piecesOf({ furniture: [...floor.furniture, ...(floor.fromBelow || [])] }), walls = solids({ walls: floor.in3D.walls, furniture: [] }), doors = doorsOf(floor, ['door', 'garage']);
     const keptClear = doors.flatMap((d) => [
         ...[1, -1].map((side) => [[-d.width / 2, side * d.half], [d.width / 2, side * d.half], [d.width / 2, side * (d.half + DOORWAY)], [-d.width / 2, side * (d.half + DOORWAY)]]),
         ...sweeps(d),
@@ -74,6 +76,7 @@ export function findPlace(layout, room, floor, { away = [], strict = false, aflo
             if (!corners.every((p) => pointInPolygon(p.x, p.y, room.points))) return false;
             const box = { x: (f.x + f.width / 2) / FOOT, y: (f.y + f.height / 2) / FOOT, cos: Math.cos(turn), sin: Math.sin(turn), w: f.width / FOOT / 2, h: f.height / FOOT / 2 };
             if (walls.some((w) => depth(box, w) > TOUCH)) return false;
+            if (pieces.some((p) => p.way && depth(box, p.boxes[0]) > TOUCH)) return false; // not even a rug
         }
         const own = piecesOf({ furniture: set }).flatMap((p) => p.boxes);
         return own.every((b) => !pieces.some((p) => p.boxes.some((q) => depth(b, q) > TOUCH)) && !keptClear.some((zone) => areaOf(common(cornersOf(b), zone)) > 0.02));

@@ -3,6 +3,7 @@
 import { test, expect } from '@playwright/test';
 import { readFile, writeFile } from 'node:fs/promises';
 import { publicPlan } from '../../lib/planShares.js';
+import { furnitureBox, pieceInBox } from '../../src/planGeometry.js';
 
 const USER = {
   id: '11111111-1111-1111-1111-111111111111', aud: 'authenticated', role: 'authenticated', email: 'smoke@example.com',
@@ -1150,7 +1151,8 @@ test('a door’s and a window’s height can be set, seen in 3D, undone and save
   await expect(tall).toHaveValue('');
   await expect(tall).toHaveAttribute('placeholder', "4'");
   await expect(sill).toHaveAttribute('placeholder', "3'");
-  const before = await livePicture(page);
+  let before = '';
+  await expect.poll(async () => { const last = before; before = await livePicture(page); return before === last; }).toBe(true); // once it's still
   await set(sill, '0');
   await set(tall, '8');
   expect(await window()).toEqual([8, 0]);
@@ -7101,4 +7103,30 @@ test('the plan check follows stairs from floor to floor, until they meet', async
   await page.locator('#prop-rotation').press('Enter');
   await expect(problems(page)).toHaveCount(1);
   expect(await problemTitles(page)).toEqual(['The stairs down point the wrong way']);
+});
+
+test('upstairs, furnishing and new pieces keep off the opening for the stairs', async ({ page }) => {
+  await openEditor(page, { subscribed: true });
+  // The stairs come up in the middle of the bigger room, where a sofa or a table would go
+  const stairs = { id: 'st', typeId: 'stairs', name: 'Stairs', x: 800, y: 775, width: 300, height: 150, rotation: 0 }, [first, second] = HOUSE.floors;
+  await load(page, { ...HOME, furniture: [stairs], floors: [first, { ...second, plan: { ...HOME, furniture: [] } }] });
+  await goTo(page, '2nd floor');
+  const box = furnitureBox({ ...stairs, x: stairs.x + 2, y: stairs.y + 2, width: stairs.width - 4, height: stairs.height - 4 });
+  const look = async () => {
+    const s = await state(page), pieces = (s.floors.find((f) => f.name === '2nd floor').plan || s).furniture;
+    return { pieces, over: pieces.filter((f) => f.typeId !== 'chandelier' && pieceInBox(f, box, 50)).map((f) => f.name) };
+  };
+  await furnishAllBtn(page).click();
+  let now = await look();
+  expect(now.pieces.length).toBeGreaterThan(4);
+  expect(now.over).toEqual([]);
+  await shot(page, 'furnish-stairs');
+  await undo(page);
+
+  await click(page, 13, 21); // the bigger room
+  await page.locator('.category-btn[data-category="dining"]').click();
+  await page.locator('.furniture-item[data-furniture-type="dining-table"]').click();
+  now = await look();
+  expect(now.pieces).toHaveLength(1);
+  expect(now.over).toEqual([]);
 });

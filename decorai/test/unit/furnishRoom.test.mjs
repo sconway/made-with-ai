@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { ROOM_KINDS, furnishRoom, guessKind, kindsOf } from '../../src/furnishRoom.js';
 import { FURNITURE_SETS } from '../../src/furnitureSets.js';
 import { checkPlan } from '../../src/planCheck.js';
+import { furnitureBox, pieceInBox } from '../../src/planGeometry.js';
 import { readPlan } from '../../src/planDrawing.js';
 import { STARTERS, starterPlan } from '../../src/starterPlans.js';
 
@@ -99,4 +100,25 @@ test('every ready-made home, emptied and furnished again, has nothing wrong with
     }
     assert.deepEqual(checkPlan(readPlan(state)).map((i) => i.title), [], starter.id);
   }
+});
+
+test('nothing is put over the opening where stairs come up from the floor below', () => {
+  const flight = (x, y, rotation = 0) => ({ id: 'st', typeId: 'stairs', name: 'Stairs', x: x * 50, y: y * 50, width: 450, height: 150, rotation, direction: 'up' });
+  let without = 0, laid = 0;
+  for (const kind of ['living', 'bedroom', 'dining', 'office']) for (const [w, h] of [[18, 16], [22, 16]]) for (const stairs of [flight(0.4, 0.4), flight(w / 2 - 4.5, h / 2 - 1.5), flight(w - 6.4, h / 2 - 1.5, 90)]) {
+    const upper = plan(w, h), floor = readPlan(upper).floors[0], furnish = (fromBelow, from, last) => furnishRoom(kind, floor.in3D.rooms[0], { ...floor, fromBelow }, library, from, last);
+    const wrong = (made) => checkPlan(readPlan({ ...plan(w, h, [stairs]), walls: [], corners: [], floors: [{ id: 'a', name: '1st floor' }, { id: 'b', name: '2nd floor', plan: filled(upper, made.pieces) }] })).filter((i) => i.floorId === 'b').map((i) => i.title);
+    const plain = furnish([]);
+    if (wrong(plain).some((t) => /over the stairs/.test(t))) without++;
+    let made = null;
+    for (let i = 0; i < 3; i++) {
+      made = furnish([stairs], made?.go, made?.pieces);
+      if (!made) break;
+      laid++;
+      assert.deepEqual(wrong(made), [], `${kind} ${w} by ${h}, stairs at ${stairs.x}, ${stairs.y}, layout ${i + 1}`);
+      // Rugs too, which the check says nothing about
+      for (const rug of made.pieces.filter((p) => p.typeId === 'area-rug')) assert.ok(!pieceInBox(rug, furnitureBox({ ...stairs, x: stairs.x + 2, y: stairs.y + 2, width: 446, height: 146 }), 50), `${kind}: the rug`);
+    }
+  }
+  assert.ok(without > 5 && laid > 24, `${without} would have been over it, and ${laid} were laid out`);
 });
