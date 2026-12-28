@@ -131,3 +131,19 @@ test('the table has heights, marked where none was set, and how far windows are 
   floor.walls[0].openings.pop();
   assert.ok(!make().some((w) => w.includes('*')));
 });
+
+test('a curved wall has its length, around the curve, on a line that bends with it', () => {
+  const make = (control) => {
+    const floor = lShape(); Object.assign(floor.walls[1], { control });
+    floor.rooms = findRooms(floor.walls).map((r) => ({ ...r, name: 'Studio' }));
+    return Buffer.from(planPdf({ title: 'T', floors: [floor], perFoot: 50, unit: 'ft', paper: 'letter', date: '' }).pdf).toString('latin1');
+  };
+  const bent = make({ x: 1250, y: 250 }), lines = (text) => [...text.matchAll(/ m\n((?:[\d.-]+ [\d.-]+ l\n?)+)/g)].map((m) => m[1].trim().split('\n').length);
+  assert.ok(words(bent).includes("11' 6\""), `${words(bent)}`); // and 10' straight across
+  assert.ok(Math.max(...lines(bent)) > 10);
+  assert.ok(Math.max(...lines(make(undefined))) < 10);
+  // Bent sharply into the room, the line would cross itself: the length alone
+  const tight = make({ x: 0, y: 250 });
+  assert.ok(words(tight).some((w) => /^2\d'/.test(w)), `${words(tight)}`);
+  assert.ok(!/NaN|Infinity/.test(tight));
+});

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
-  boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls, pieceInBox, roomTextSpot, stairsOver, stairsShape, wallEdges,
+  alongWall, boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls, pieceInBox, roomTextSpot, stairsOver, stairsShape, wallEdges,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
 
@@ -444,4 +444,18 @@ test('stairs drawn over a flight from below are its top, going back down it', ()
   assert.equal(over(drawn(100, 100, 300, 150), [flight()], [flight({ direction: 'down' })]), null);
   // Two side by side: the one it's mostly over
   assert.equal(over(drawn(100, 240, 300, 160), [flight(), flight({ y: 250 })]).y, 250);
+});
+
+test('a wall is measured along its line, around the curve if it has one', () => {
+  const at = (x, y) => ({ x, y }), straight = alongWall({ start: at(0, 0), end: at(300, 400) });
+  assert.equal(straight.long, 500);
+  assert.deepEqual(straight.at(0.5), { x: 150, y: 200, dx: 0.6, dy: 0.8 });
+  // A bend whose exact length is known
+  const bend = alongWall({ start: at(0, 0), end: at(1000, 0), control: at(500, 500) });
+  assert.ok(Math.abs(bend.long - 500 * (Math.SQRT2 + Math.asinh(1))) < 0.2, `${bend.long}`);
+  const top = bend.at(0.5);
+  assert.ok(Math.abs(top.x - 500) < 0.01 && Math.abs(top.y - 250) < 0.01 && Math.abs(top.dx - 1) < 0.01);
+  assert.deepEqual([bend.at(0), bend.at(1)].map(({ x, y }) => [Math.round(x), Math.round(y)]), [[0, 0], [1000, 0]]);
+  assert.equal(alongWall({ start: at(5, 5), end: at(5, 5) }).long, 0);
+  assert.equal(alongWall({ start: at(5, 5), end: at(5, 5) }).at(0.5).x, 5);
 });

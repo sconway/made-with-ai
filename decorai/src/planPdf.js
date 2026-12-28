@@ -9,7 +9,7 @@
  * test/unit/planPdf.test.mjs.
  */
 import { pdfFile } from './designSheet.js';
-import { DOOR_KINDS, buildingSize, doorKind, doorShape, formatArea, formatLength, openingHeights, outerWalls, pointInPolygon, roomTextSpot, wallEdges } from './planGeometry.js';
+import { DOOR_KINDS, alongWall, buildingSize, doorKind, doorShape, formatArea, formatLength, openingHeights, outerWalls, pointInPolygon, roomTextSpot, wallEdges } from './planGeometry.js';
 
 /** Portrait sizes in points (1/72 inch). */
 export const PAPERS = { letter: [612, 792], tabloid: [792, 1224], a4: [595.28, 841.89], a3: [841.89, 1190.55] };
@@ -326,13 +326,12 @@ function drawLengths(ink, { walls, rooms }, { spot, k, perFoot, unit, sizes }) {
     const outer = new Set(outerWalls(walls, rooms));
     const squares = rooms.filter((r) => roomSides(r.points));
     for (const wall of walls) {
-        if (wall.control) continue;
-        const { start: a, end: b } = wall, long = Math.hypot(b.x - a.x, b.y - a.y);
+        const line = alongWall(wall), { long } = line;
         if (long < perFoot / 4) continue;
-        const text = formatLength(long / perFoot, unit), middle = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-        let nx = -(b.y - a.y) / long, ny = (b.x - a.x) / long;
+        const text = formatLength(long / perFoot, unit), middle = line.at(0.5), { dx, dy } = middle;
+        let nx = -dy, ny = dx;
         const roomOn = (side, list) => list.some((r) => pointInPolygon(middle.x + nx * 4 * side, middle.y + ny * 4 * side, r.points));
-        let angle = Math.atan2(b.y - a.y, b.x - a.x);
+        let angle = Math.atan2(dy, dx);
         if (angle > Math.PI / 2 - 0.01 || angle <= -Math.PI / 2 - 0.01) angle += angle > 0 ? -Math.PI : Math.PI;
         const [x, y] = spot(middle.x, middle.y);
 
@@ -348,23 +347,35 @@ function drawLengths(ink, { walls, rooms }, { spot, k, perFoot, unit, sizes }) {
         // Clear of any door that opens outward
         const swings = (wall.openings || []).filter((o) => o.type === 'door').map((o) => {
             const out = -doorShape(o, o.width, 0, perFoot).out * (o.swingInvert ? -1 : 1);
-            return out * (-(b.y - a.y) / long * nx + (b.x - a.x) / long * ny);
+            return out * (-dy * nx + dx * ny);
         });
         const off = Math.max(sizes ? 22 : 18, Math.max(0, ...swings) * k + 8);
-        const [x1, y1] = spot(a.x, a.y), [x2, y2] = spot(b.x, b.y);
-        ink.line(x1 + nx * off, y1 + ny * off, x2 + nx * off, y2 + ny * off);
-        for (let t = 0, n = Math.ceil(long * k / 4); t <= n; t++) {
-            const [px, py] = [x1 + (x2 - x1) * t / n + nx * off, y1 + (y2 - y1) * t / n + ny * off];
-            ink.taken.push([px - 0.5, py - 0.5, px + 0.5, py + 0.5]);
-        }
-        for (const [ex, ey] of [[x1, y1], [x2, y2]]) {
-            ink.line(ex + nx * 6, ey + ny * 6, ex + nx * (off + 3), ey + ny * (off + 3), SOFT, 0.35);
-            const tx = (b.x - a.x) / long * 2.2 + nx * 2.2, ty = (b.y - a.y) / long * 2.2 + ny * 2.2;
-            ink.line(ex + nx * off - tx, ey + ny * off - ty, ex + nx * off + tx, ey + ny * off + ty, INK, 0.8);
+        // The line runs beside the wall, bending with it
+        const side = -dy * nx + dx * ny, n = Math.ceil(long * k / 4), beside = Array.from({ length: n + 1 }, (_, i) => {
+            const on = line.at(i / n), [px, py] = spot(on.x, on.y);
+            return { on, x: px - on.dy * side * off, y: py + on.dx * side * off };
+        });
+        // Inside a bend tighter than that there's no space for one, only for the length
+        const fits = beside.every((p, i) => !i || (p.x - beside[i - 1].x) * p.on.dx + (p.y - beside[i - 1].y) * p.on.dy > 0);
+        if (fits) {
+            const [first, last] = [beside[0], beside[n]];
+            if (wall.control) ink.path(beside.map((p, i) => [i ? 'L' : 'M', p.x, p.y]), { stroke: SOFT, width: 0.5 });
+            else ink.line(first.x, first.y, last.x, last.y);
+            for (const { x: px, y: py } of beside) ink.taken.push([px - 0.5, py - 0.5, px + 0.5, py + 0.5]);
+            for (const { on, x: px, y: py } of [first, last]) {
+                const ox = -on.dy * side, oy = on.dx * side, tx = on.dx * 2.2 + ox * 2.2, ty = on.dy * 2.2 + oy * 2.2;
+                ink.line(px - ox * (off - 6), py - oy * (off - 6), px + ox * 3, py + oy * 3, SOFT, 0.35);
+                ink.line(px - tx, py - ty, px + tx, py + ty, INK, 0.8);
+            }
         }
         let size = 7.5;
         while (size > 5 && ink.width(text, size) > long * k - 3) size -= 0.5;
-        ink.text(text, x + nx * (off + 6), y + ny * (off + 6), { size, anchor: 'middle', angle });
+        let out = fits ? off + 6 : (wall.thickness || 0) / 2 * k + 7;
+        // Inside a bend, the line or the wall comes around the ends of the text: further out, until it's clear of them
+        const wide = ink.width(text, size) / 2 + 1.5, bend = fits ? beside : beside.map(({ on }) => { const [px, py] = spot(on.x, on.y); return { x: px, y: py }; }), space = size / 2 + (fits ? 1 : (wall.thickness || 0) / 2 * k + 1);
+        const touches = () => bend.some((p) => { const px = p.x - x - nx * out, py = p.y - y - ny * out; return Math.abs(px * dx + py * dy) < wide && Math.abs(px * nx + py * ny) < space; });
+        if (wall.control) for (const most = out + 40; out < most && touches();) out += 1;
+        ink.text(text, x + nx * out, y + ny * out, { size, anchor: 'middle', angle });
     }
 
     // The whole building, unless one wall already says it

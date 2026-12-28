@@ -6,7 +6,7 @@ import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
     boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, overallLines, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
-    isDownStairs, pieceInBox, roomTextSpot, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
+    alongWall, isDownStairs, pieceInBox, roomTextSpot, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
@@ -6032,12 +6032,12 @@ const FloorPlanEditor = (() => {
         const taken = [...rooms.querySelectorAll('.room-name-label, .room-area-label')].map(text => (
             textBox({ x: +text.getAttribute('x'), y: +text.getAttribute('y'), text: text.textContent }, parseFloat(text.style.fontSize))));
         const things = thingBoxes(), lengths = [], edges = new Map(walls.map(w => [w, wallEdges([w], thicknessOf)]));
-        const lengthOf = (wall) => Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
-        for (const wall of walls.filter(w => !w.control).sort((a, b) => lengthOf(b) - lengthOf(a))) {
+        const lines = new Map(walls.map(w => [w, alongWall(w)]));
+        for (const wall of [...walls].sort((a, b) => lines.get(b).long - lines.get(a).long)) {
             for (const size of sizes) {
-                const spot = wallLengthSpots(wall, size).find(s => {
+                const spot = wallLengthSpots(wall, lines.get(wall), size).find(s => {
                     const box = textBox(s, size), hit = (t) => boxesMeet(box, t);
-                    return !taken.some(hit) && !lengths.some(hit) && !things.some(hit) && !walls.some(w => w !== wall && edges.get(w).some(e => edgeCrosses(e, box)));
+                    return !taken.some(hit) && !lengths.some(hit) && !things.some(hit) && !walls.some(w => (w !== wall || w.control) && edges.get(w).some(e => edgeCrosses(e, box)));
                 });
                 if (!spot) continue;
                 lengths.push(textBox(spot, size));
@@ -6077,20 +6077,18 @@ const FloorPlanEditor = (() => {
     }
 
     /**
-     * A straight wall's length and the places for it beside the wall, best first: on the side away from the middle of
-     * the plan before the other, and halfway along it before nearer an end.
+     * A wall's length (around the curve, if it's curved) and the places for it beside the wall, best first: on the side
+     * away from the middle of the plan before the other, and halfway along it before nearer an end.
      */
-    function wallLengthSpots(wall, size) {
-        const dx = wall.end.x - wall.start.x, dy = wall.end.y - wall.start.y, long = Math.hypot(dx, dy);
+    function wallLengthSpots(wall, { long, at }, size) {
         if (!long) return [];
-        const mid = { x: (wall.start.x + wall.end.x) / 2, y: (wall.start.y + wall.end.y) / 2 }, center = getWallsCenter();
+        const mid = at(0.5), center = getWallsCenter();
         const text = formatDimension(long / scale), half = thicknessOf(wall) / 2;
-        const inward = -dy * (center.x - mid.x) + dx * (center.y - mid.y) > 0;
-        return (inward ? [-1, 1] : [1, -1]).flatMap(side => [0, -0.15, 0.15, -0.3, 0.3].map(along => ({
-            text,
-            x: mid.x + dx * along - side * dy / long * (half + size * (8 + text.length * 9) / 33),
-            y: mid.y + dy * along + side * dx / long * (half + size * 24 / 33),
-        })));
+        const inward = -mid.dy * (center.x - mid.x) + mid.dx * (center.y - mid.y) > 0;
+        return (inward ? [-1, 1] : [1, -1]).flatMap(side => [0.5, 0.35, 0.65, 0.2, 0.8].map(share => {
+            const { x, y, dx, dy } = at(share);
+            return { text, x: x - side * dy * (half + size * (8 + text.length * 9) / 33), y: y + side * dx * (half + size * 24 / 33) };
+        }));
     }
 
     function drawLength(spot, size, layer) {
@@ -8179,8 +8177,11 @@ const FloorPlanEditor = (() => {
     const wallLengthOf = (wall) => Math.hypot(wall.end.x - wall.start.x, wall.end.y - wall.start.y);
 
     function showPropertiesForWall(wall) {
-        openProperties(wall.control ? 'Curved wall' : 'Wall', wall.control ? [] : ['length']);
-        document.getElementById('prop-length').value = formatLength(wallLengthOf(wall) / scale, unit, 1);
+        openProperties(wall.control ? 'Curved wall' : 'Wall', ['length']);
+        const field = document.getElementById('prop-length');
+        field.value = formatLength(alongWall(wall).long / scale, unit, 1);
+        field.readOnly = !!wall.control; // it goes by where its ends are and how far it bends
+        field.title = wall.control ? 'Measured around the curve' : '';
     }
     
     function showPropertiesForOpening({ opening }) {

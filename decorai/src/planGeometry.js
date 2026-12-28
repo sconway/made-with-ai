@@ -158,15 +158,34 @@ export function interiorPoint(pts) {
 const CURVE_STEPS = 16;
 
 /** The wall's line as points: two for a straight wall, more along a curved one. */
-export function wallPoints(wall) {
-    const { start: a, end: b, control: c } = wall;
+export const wallPoints = (wall) => pointsOn(wall, CURVE_STEPS);
+
+function pointsOn({ start: a, end: b, control: c }, steps) {
     if (!c) return [{ x: a.x, y: a.y }, { x: b.x, y: b.y }];
     const out = [];
-    for (let i = 0; i <= CURVE_STEPS; i++) {
-        const t = i / CURVE_STEPS, u = 1 - t;
+    for (let i = 0; i <= steps; i++) {
+        const t = i / steps, u = 1 - t;
         out.push({ x: u * u * a.x + 2 * u * t * c.x + t * t * b.x, y: u * u * a.y + 2 * u * t * c.y + t * t * b.y });
     }
     return out;
+}
+
+/**
+ * A wall measured along its line, around the curve if it has one: `long`, and `at(share)` for the point that far
+ * along it (0 to 1), with the way the wall runs there as `dx, dy` (one long).
+ */
+export function alongWall(wall) {
+    const points = pointsOn(wall, 64), ends = [0];
+    for (let i = 1; i < points.length; i++) ends.push(ends[i - 1] + Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y));
+    const long = ends.at(-1);
+    return {
+        long,
+        at(share) {
+            const i = Math.max(1, ends.findIndex((end) => end > 0 && end >= share * long)), a = points[i - 1], b = points[i], piece = ends[i] - ends[i - 1] || 1;
+            const dx = (b.x - a.x) / piece, dy = (b.y - a.y) / piece, on = share * long - ends[i - 1];
+            return { x: a.x + dx * on, y: a.y + dy * on, dx, dy };
+        },
+    };
 }
 
 // ── Rooms ──────────────────────────────────────────────────────────────────

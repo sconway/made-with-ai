@@ -7177,3 +7177,40 @@ test('furniture is found by its other names', async ({ page }) => {
   await page.locator('#furniture-search').fill('Fridge');
   await expect.poll(types).toEqual(['fridge', 'set-kitchen']);
 });
+
+test('curved walls have their length around the curve, on the plan, in its panel, exports and the PDF', async ({ page }) => {
+  const seen = await openEditor(page);
+  const said = () => page.locator('.dimension-text:not(.dimension-text--overall)').evaluateAll((els) => els.map((e) => e.textContent).sort());
+  await load(page, square([{}, { control: { x: 1200, y: 750 } }, {}, { control: { x: 700, y: 750 } }]));
+  await page.locator('#zoom-fit-btn').click();
+  await expect.poll(said).toEqual(["10'", "10'", "11'", "11'"]);
+  await shot(page, 'curve-lengths');
+  // None of them is on a wall
+  const over = await page.evaluate(() => [...document.querySelectorAll('.dimension-text')].filter((text) => {
+    const box = text.getBoundingClientRect();
+    return [...document.querySelectorAll('#layout-svg path')].filter((p) => / Q /.test(p.getAttribute('d'))).some((path) => {
+      const m = path.getScreenCTM(), long = path.getTotalLength();
+      for (let i = 0; i <= 100; i++) { const { x, y } = path.getPointAtLength(long * i / 100).matrixTransform(m); if (x > box.left && x < box.right && y > box.top && y < box.bottom) return true; }
+      return false;
+    });
+  }).map((t) => t.textContent));
+  expect(over).toEqual([]);
+  // The panel says it too, to read; a straight wall's is still for typing in
+  const field = page.locator('#prop-length');
+  await page.mouse.click(...await at(page, 22, 15));
+  await expect(page.locator('#property-item-name')).toHaveText('Curved wall');
+  await expect(field).toHaveValue(`10' 11.8"`);
+  await expect(field).toHaveJSProperty('readOnly', true);
+  await page.mouse.click(...await at(page, 13, 10));
+  await expect(field).toHaveValue("10'");
+  await expect(field).toHaveJSProperty('readOnly', false);
+  const { pages: [sheet] } = await exportPdf(page, 'letter');
+  expect(sheet.words.filter((w) => /^11'/.test(w))).toHaveLength(2);
+  await page.locator('#export-include-dimensions').evaluate((el) => { el.checked = true; });
+  const download = page.waitForEvent('download');
+  await page.locator('#export-svg-btn').evaluate((el) => el.click());
+  expect((await readFile(await (await download).path(), 'utf8')).match(/>11'</g)).toHaveLength(2);
+  await page.locator('#unit-select').selectOption('m');
+  await expect.poll(async () => (await said()).filter((t) => /^3\.[34]/.test(t)).length).toBe(2);
+  expect(seen.errors).toEqual([]);
+});
