@@ -7575,3 +7575,44 @@ test('the small space behind a rounded crossroads is solid: no room, floor area 
   await expect(page.locator('.p-room')).toHaveCount(4);
   await shot(page, 'solid-shared');
 });
+
+test('a bend that doors and windows stop says so, at the furthest that fits', async ({ page }) => {
+  const seen = await openEditor(page);
+  // On a flatter wall they'd be into each other
+  const windows = (...list) => list.map(([position, width], i) => ({ id: `o${i}`, type: 'window', position, width }));
+  await load(page, square([{}, { control: { x: 1400, y: 750 }, openings: windows([0.35, 180], [0.65, 180]) }]));
+  await page.locator('#zoom-fit-btn').click();
+  await page.mouse.click(...await at(page, 20.67, 10.44));
+  const toast = page.locator('.toast.show'), handle = page.locator('.bend-handle'), deep = async () => { const { control } = (await state(page)).walls[1]; return control ? (control.x - 1000) / 100 : 0; };
+  await expect(handle).toHaveCount(1);
+  await page.mouse.move(...await at(page, 24, 15));
+  await page.mouse.down();
+  await page.mouse.move(...await at(page, 23.5, 15));
+  await expect(page.locator('.toast')).toHaveCount(0);
+  // In one jump, past what fits
+  await page.mouse.move(...await at(page, 20, 15));
+  await expect(toast).toHaveText(/can’t bend further that way: its doors and windows wouldn’t fit/);
+  await expect(handle).toHaveClass(/is-stopped/);
+  const least = await deep();
+  expect(least).toBeGreaterThan(0);
+  expect(least).toBeLessThan(3.5);
+  await shot(page, 'bend-stopped');
+  // Said once, however long it's held there
+  await page.evaluate(() => { window.said = 0; new MutationObserver((list) => { window.said += list.flatMap((m) => [...m.addedNodes]).filter((n) => n.classList?.contains('toast')).length; }).observe(document.body, { childList: true }); });
+  for (const x of [20.1, 20.2, 20]) await page.mouse.move(...await at(page, x, 15));
+  expect(await page.evaluate(() => window.said)).toBe(0);
+  expect(await deep()).toBe(least);
+  // Back the other way it's free again, and the message goes
+  await page.mouse.move(...await at(page, 24, 15));
+  await expect(handle).not.toHaveClass(/is-stopped/);
+  await expect(page.locator('.toast')).toHaveCount(0);
+  // Let go while stopped: the dot is as it was, and it's one step to undo
+  await page.mouse.move(...await at(page, 20, 15));
+  await page.mouse.up();
+  await expect(handle).toHaveCount(1);
+  await expect(handle).not.toHaveClass(/is-stopped/);
+  expect(await deep()).toBe(least);
+  await undo(page);
+  expect(await deep()).toBe(4);
+  expect(seen.errors).toEqual([]);
+});

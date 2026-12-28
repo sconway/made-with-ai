@@ -6293,6 +6293,14 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   pointer-events: none;
 }
 
+/* A door or window keeps the wall from bending further */
+.bend-handle.is-stopped,
+.bend-handle.is-stopped:hover {
+  fill: var(--error-500);
+  stroke: var(--error-500);
+  cursor: not-allowed;
+}
+
 .bend-handle:hover {
   fill: var(--primary-color);
 }

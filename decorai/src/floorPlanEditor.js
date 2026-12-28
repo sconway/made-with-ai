@@ -7240,8 +7240,18 @@ const FloorPlanEditor = (() => {
         const x = pos.x - grab.x - (wall.start.x + wall.end.x) / 2, y = pos.y - grab.y - (wall.start.y + wall.end.y) / 2;
         const deep = x * -u.y + y * u.x, along = x * u.x + y * u.y, step = gridStepFeet(unit) * scale;
         const near = [was, 0].find(v => Math.abs(along - v) < axisSnapThreshold());
-        // Where its doors and windows wouldn't fit, it stays as it was
-        if (bendWall(wall, { deep: snapToGrid ? Math.round(deep / step) * step : deep, along: near ?? along })) redrawAll();
+        const onGrid = (v) => (snapToGrid ? Math.round(v / step) * step : v), to = near ?? along;
+        // As far that way as its doors and windows fit
+        const from = bendOf(wall), TRIES = 24;
+        let tries = 0;
+        while (tries < TRIES && !bendWall(wall, { deep: onGrid(deep + (from.deep - deep) * tries / TRIES), along: to + (from.along - to) * tries / TRIES })) tries++;
+        const stopped = tries > 0, changed = stopped !== !!dragTarget.stopped;
+        dragTarget.stopped = stopped;
+        if (tries < TRIES) redrawAll();
+        else if (changed) showScaleHandles();
+        if (!changed) return;
+        dragTarget.unsay?.();
+        dragTarget.unsay = stopped ? showToast('The wall can\u2019t bend further that way: its doors and windows wouldn\u2019t fit.', 'info') : null;
     }
 
     function showScaleHandles() {
@@ -7310,7 +7320,7 @@ const FloorPlanEditor = (() => {
                 floorPlanGroup.appendChild(stem);
             }
             const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
-            for (const [name, value] of Object.entries({ cx: middle.x, cy: middle.y, r: bendDotSize() / zoom, 'stroke-width': 2.5 / zoom, class: 'scale-handle-group bend-handle' })) dot.setAttribute(name, value);
+            for (const [name, value] of Object.entries({ cx: middle.x, cy: middle.y, r: bendDotSize() / zoom, 'stroke-width': 2.5 / zoom, class: `scale-handle-group bend-handle${held && dragTarget.stopped ? ' is-stopped' : ''}` })) dot.setAttribute(name, value);
             dot.appendChild(document.createElementNS('http://www.w3.org/2000/svg', 'title')).textContent = bent.control ? 'Drag to change the bend' : 'Drag to bend this wall';
             floorPlanGroup.appendChild(dot);
         };
