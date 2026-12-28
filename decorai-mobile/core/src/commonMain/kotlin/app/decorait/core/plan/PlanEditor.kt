@@ -227,7 +227,7 @@ internal class PlanEditor {
         val near = min(12 / zoom, FURTHEST)
         fun Item.covers(pad: Double) = rotated(p, middle, -rotation).let { it.x in x - pad..x + width + pad && it.y in y - pad..y + height + pad }
         plan.labels.asReversed().find { l -> abs(p.x - l.x) <= max(l.text.length * 4.0, near * 1.5) && abs(p.y - l.y + 5) <= max(12.0, near) }?.let { return Pick.OfLabel(it) }
-        plan.furniture.asReversed().find { it.covers(0.0) }?.let { return Pick.OfItem(it) }
+        plan.furniture.layered().asReversed().find { it.covers(0.0) }?.let { return Pick.OfItem(it) }
         plan.free.asReversed().find { o -> toLine(p, o.start, o.end) <= max(near, usualWall) }?.let { return Pick.OfFree(it) }
         for (w in plan.walls) w.openings.find { o ->
             val s = w.spot(o)
@@ -236,7 +236,7 @@ internal class PlanEditor {
             abs(dx * s.dy - dy * s.dx) <= max(near, w.thickness ?: usualWall) && abs(dx * s.dx + dy * s.dy) <= s.width / 2
         }?.let { return Pick.OfOpening(w, it) }
         wallNear(p, near)?.let { return Pick.OfWall(it) }
-        plan.furniture.asReversed().find { it.covers(near) }?.let { return Pick.OfItem(it) }
+        plan.furniture.layered().asReversed().find { it.covers(near) }?.let { return Pick.OfItem(it) }
         return plan.pictures.asReversed().find { p.x in it.x..it.x + it.width && p.y in it.y..it.y + it.height }?.let { Pick.OfPicture(it) }
     }
 

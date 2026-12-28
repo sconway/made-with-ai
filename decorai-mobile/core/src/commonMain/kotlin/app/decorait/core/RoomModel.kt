@@ -127,7 +127,7 @@ class RoomModel internal constructor(
         views = RoomViews.views(f, r)
         val about = RoomViews.facts(f, r)
         fun whole(v: Double) = jsRound(v).toLong()
-        val windows = if (about.windows == 0) "" else ", ${about.windows} window${if (about.windows == 1) "" else "s"}"
+        val windows = about.windows.size.let { if (it == 0) "" else ", $it window${if (it == 1) "" else "s"}" }
         val size = if (unit == PlanUnit.METRES) "${Measure.length(about.width, unit)} × ${Measure.length(about.depth, unit)}, ${Measure.areaOfFeet(about.area, unit)}" else "${whole(about.width)} × ${whole(about.depth)} ft, ${Measure.areaOfFeet(about.area, unit)}"
         val renders = made[r.key].orEmpty()
         _state.update {

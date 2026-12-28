@@ -15,7 +15,7 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
     class Space(val key: String, var name: String, val points: List<Pt>)
     class Hole(val type: String, val position: Double, val width: Double)
     class Side(val a: Pt, val b: Pt, val thickness: Double, val holes: List<Hole>)
-    class Piece(val type: String, val x: Double, val y: Double, val w: Double, val h: Double, val rotation: Double)
+    class Piece(val type: String, val x: Double, val y: Double, val w: Double, val h: Double, val rotation: Double, /** Stairs to the floor below. */ val down: Boolean = false)
 
     companion object {
         fun of(plan: Plan, usualWall: Double): Floor {
@@ -28,7 +28,7 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
                     val pieces = if (w.control == null) listOf(WallPiece(Pt(w.start.x, w.start.y), Pt(w.end.x, w.end.y), w.openings.map { WallPiece.Held(it, it.position, it.width) })) else w.pieces()
                     pieces.map { p -> Side(feet(p.a), feet(p.b), (w.thickness ?: usualWall) / SCALE, p.openings.map { Hole(it.of.type, it.position, it.width / SCALE) }) }
                 }, plan.free.map { FreeOpening(it.id, it.type, feet(it.start), feet(it.end)) }, usualWall / SCALE),
-                plan.furniture.map { Piece(it.typeId, it.middle.x / SCALE, it.middle.y / SCALE, it.width / SCALE, it.height / SCALE, it.rotation) },
+                plan.furniture.map { Piece(it.typeId, it.middle.x / SCALE, it.middle.y / SCALE, it.width / SCALE, it.height / SCALE, it.rotation, it.typeId == Plan.STAIRS && it.direction == "down") },
                 spaces.filter { it.solid }.map { it.points.map(::feet) },
             )
             for (r in floor.rooms) if (r.name.isEmpty()) r.name = plan.labels.find { inside(feet(Pt(it.x, it.y)), r.points) }?.text ?: RoomViews.guessName(floor, r)
@@ -83,20 +83,26 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
 /** Where the camera stands and looks; [fov] is how wide it sees, in degrees. */
 internal class RoomView(val id: String, val at: Pt, val look: Pt, val fov: Double, val label: String)
 
-internal class RoomFacts(val width: Double, val depth: Double, val area: Double, /** What's on the other side of each doorway. */ val doors: List<Door>, val windows: Int, val furniture: Map<String, Int>) {
-    class Door(val center: Pt, val ux: Double, val uy: Double, val beyond: Floor.Space?)
+internal class RoomFacts(val width: Double, val depth: Double, val area: Double, /** What's on the other side of each doorway. */ val doors: List<Door>, val windows: List<Door>, val furniture: Map<String, Int>) {
+    class Door(val hole: Floor.Hole, val wall: Double, val center: Pt, val ux: Double, val uy: Double, val beyond: Floor.Space?)
 }
 
 internal object RoomViews {
     private const val CLEAR = 0.6
-    private val NAMES = mapOf("tv-stand" to "TV stand", "buffet" to "sideboard", "fridge" to "refrigerator", "sink-kitchen" to "kitchen sink", "sink-bath" to "bathroom sink", "towel-holder" to "towel rail", "floor-mat" to "rug", "light-fixture" to "lamp", "office-chair" to "desk chair", "stairs" to "staircase")
+    private val NAMES = mapOf(
+        "tv-stand" to "TV stand", "buffet" to "sideboard", "fridge" to "refrigerator", "sink-kitchen" to "kitchen sink", "sink-bath" to "bathroom sink", "towel-holder" to "towel rail",
+        "floor-mat" to "rug", "light-fixture" to "lamp", "office-chair" to "desk chair", "stairs" to "staircase", "sectional" to "corner sectional sofa", "ottoman" to "footstool",
+        "side-table" to "round side table", "area-rug" to "large rug", "full-bed" to "double bed", "vanity" to "dressing table", "bench" to "bedroom bench seat", "floor-mirror" to "full-length mirror",
+        "round-table" to "round dining table", "dining-set" to "dining table with six chairs", "wall-oven" to "tall built-in oven", "pantry" to "tall pantry cabinet", "washer" to "washing machine", "dryer" to "tumble dryer",
+        "double-vanity" to "double bathroom sink", "freestanding-tub" to "freestanding bathtub", "walk-in-shower" to "walk-in shower",
+    )
 
-    fun furnitureName(type: String) = NAMES[type] ?: type.replace('-', ' ')
+    fun furnitureName(f: Floor.Piece) = if (f.down) "stairwell going down" else NAMES[f.type] ?: f.type.replace('-', ' ')
 
     fun facts(floor: Floor, room: Floor.Space): RoomFacts {
         val box = Box.around(room.points)!!
         val doors = mutableListOf<RoomFacts.Door>()
-        var windows = 0
+        val windows = mutableListOf<RoomFacts.Door>()
         for (w in floor.walls) {
             val dx = w.b.x - w.a.x
             val dy = w.b.y - w.a.y
@@ -104,15 +110,15 @@ internal object RoomViews {
             for (h in w.holes) {
                 val c = Pt(w.a.x + dx * h.position, w.a.y + dy * h.position)
                 if (room.points.indices.none { toLine(c, room.points[it], room.points[(it + 1) % room.points.size]) <= w.thickness / 2 + 0.4 }) continue
-                if (h.type == "window") { windows += 1; continue }
                 val ux = dx / length
                 val uy = dy / length
+                if (h.type == "window") { windows += RoomFacts.Door(h, w.thickness, c, ux, uy, null); continue }
                 val out = listOf(1, -1).map { Pt(c.x - uy * it * 2, c.y + ux * it * 2) }.find { !inside(it, room.points) }
-                doors += RoomFacts.Door(c, ux, uy, out?.let { p -> floor.rooms.find { it !== room && inside(p, it.points) } })
+                doors += RoomFacts.Door(h, w.thickness, c, ux, uy, out?.let { p -> floor.rooms.find { it !== room && inside(p, it.points) } })
             }
         }
         val furniture = LinkedHashMap<String, Int>()
-        for (f in floor.furniture) if (inside(Pt(f.x, f.y), room.points)) furnitureName(f.type).let { furniture[it] = (furniture[it] ?: 0) + 1 }
+        for (f in floor.furniture) if (inside(Pt(f.x, f.y), room.points)) furnitureName(f).let { furniture[it] = (furniture[it] ?: 0) + 1 }
         return RoomFacts(box.width, box.height, abs(Floor.area(room.points)), doors, windows, furniture)
     }
 
@@ -206,34 +212,52 @@ internal object RoomViews {
     }
 
     private fun inFurniture(floor: Floor, p: Pt) = floor.furniture.any { f ->
-        if (f.type == "floor-mat") return@any false
+        if (f.type == "floor-mat" || isOutOfTheWay(f.type)) return@any false
         val at = rotated(p, Pt(f.x, f.y), -f.rotation)
-        abs(at.x - f.x) <= f.w / 2 + 0.3 && abs(at.y - f.y) <= f.h / 2 + 0.3
+        footprint(f.type, f.w, f.h).any { abs(at.x - f.x - it.middle.x) <= it.width / 2 + 0.3 && abs(at.y - f.y - it.middle.y) <= it.height / 2 + 0.3 }
     }
 
-    /** What the image model is told about the room. */
+    /** Where a piece is in the picture, in words. */
+    private fun place(it: RoomSight.Seen): String {
+        val across = if (it.x < 0.2) "at the far left" else if (it.x < 0.4) "left of center" else if (it.x <= 0.6) "in the center" else if (it.x <= 0.8) "right of center" else "at the far right"
+        val f = it.piece
+        val angled = max(f.w, f.h) > min(f.w, f.h) * 1.2 && (f.rotation % 90 + 90) % 90 > 10 && (f.rotation % 90 + 90) % 90 < 80
+        return listOfNotNull(across, if (it.back < 0.35) "in the foreground" else if (it.back > 0.7) "at the back" else null, if (angled) "set at an angle" else null, if (it.cut) "partly out of frame" else null).joinToString()
+    }
+
+    private fun one(what: String) = "${if (what.first().lowercaseChar() in "aeiou") "an" else "a"} $what"
+
+    /** What the image model is told about the room. Only what's in the picture: told of a piece that isn't, it finds somewhere to put it. */
     fun brief(floor: Floor, room: Floor.Space, view: RoomView): String {
         val f = facts(floor, room)
+        val seen = RoomSight(floor, room, view).seen(f)
         fun round(v: Double) = jsRound(v).toLong()
         fun s(n: Int) = if (n == 1) "" else "s"
         val parts = mutableListOf("${if (room.name.isNotEmpty()) "${room.name}, " else ""}about ${round(f.area)} sq ft (${round(f.width)} ft by ${round(f.depth)} ft) with an 8.5 ft ceiling")
-        if (f.windows > 0) parts += "${f.windows} window${s(f.windows)}"
-        val beyond = f.doors.mapNotNull { d -> d.beyond?.name?.takeIf { it.isNotEmpty() } }.distinct()
-        if (f.doors.isNotEmpty()) parts += "${f.doors.size} doorway${s(f.doors.size)}" + if (beyond.isEmpty()) "" else " leading to the ${beyond.joinToString(", the ")}"
-        if (f.furniture.isNotEmpty()) parts += "furnished with " + f.furniture.entries.joinToString { (name, n) -> if (n > 1) "$n ${name}s" else "a $name" }
-        return "${parts.joinToString("; ")}. The photo is taken ${view.label.lowercase()}."
+        if (seen.windows.isNotEmpty()) parts += "${seen.windows.size} window${s(seen.windows.size)} in view" else if (f.windows.isNotEmpty()) parts += "no windows in view"
+        val beyond = seen.doors.mapNotNull { d -> d.beyond?.name?.takeIf { it.isNotEmpty() } }.distinct()
+        if (seen.doors.isNotEmpty()) parts += "${seen.doors.size} doorway${s(seen.doors.size)} in view" + if (beyond.isEmpty()) "" else " leading to the ${beyond.joinToString(", the ")}"
+        var only = ""
+        if (seen.pieces.isNotEmpty()) {
+            // A few have their places given, and more than that, like dining chairs, are counted.
+            val kinds = seen.pieces.sortedBy { it.x }.groupBy { furnitureName(it.piece) }
+            parts += "the furniture in view: " + kinds.flatMap { (name, all) -> if (all.size > 3) listOf("${all.size} ${name}s") else all.map { "${one(name)} (${place(it)})" } }.joinToString("; ")
+            only = " That is all the furniture in the picture: do not add, swap or leave out any. Small decor such as cushions, art and plants in pots is fine."
+        } else if (f.furniture.isNotEmpty()) only = " None of the room’s furniture is in this picture, so add none."
+        return "${parts.joinToString("; ")}.$only The photo is taken ${view.label.lowercase()}."
     }
 
     fun guessName(floor: Floor, room: Floor.Space): String {
         val has = floor.furniture.filter { inside(Pt(it.x, it.y), room.points) }.map { it.type }.toSet()
         fun any(vararg types: String) = types.any { it in has }
         return when {
-            any("toilet", "bathtub", "shower", "sink-bath") -> "Bathroom"
-            any("stove", "fridge", "sink-kitchen", "dishwasher") -> "Kitchen"
-            any("queen-bed", "king-bed", "twin-bed") -> "Bedroom"
-            any("dining-table") -> "Dining room"
-            any("sofa", "armchair", "tv-stand", "coffee-table") -> "Living room"
-            any("desk", "office-chair", "filing-cabinet") -> "Office"
+            any("toilet", "bathtub", "shower", "sink-bath", "double-vanity", "freestanding-tub", "walk-in-shower", "bidet") -> "Bathroom"
+            any("stove", "fridge", "sink-kitchen", "dishwasher", "kitchen-island", "wall-oven") -> "Kitchen"
+            any("queen-bed", "king-bed", "twin-bed", "full-bed", "bunk-bed", "crib") -> "Bedroom"
+            any("dining-table", "round-table", "dining-set") -> "Dining room"
+            any("sofa", "armchair", "tv-stand", "coffee-table", "sectional", "loveseat", "recliner") -> "Living room"
+            any("desk", "office-chair", "filing-cabinet", "corner-desk", "conference-table") -> "Office"
+            any("washer", "dryer") -> "Laundry room"
             any("stairs") -> "Stair hall"
             else -> ""
         }

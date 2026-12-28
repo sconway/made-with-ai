@@ -748,6 +748,66 @@ const roundings = (() => {
     };
   });
 })();
+// ── Furniture ──
+/** Every piece as the 3D guide has it, and rooms with all kinds in them. */
+const pieceRows = (() => {
+  let n = 23;
+  const upTo = (most) => { n = (n * 48271) % 2147483647; return n % most; };
+  const solids = (f) => {
+    const { root } = room3d.buildFloor({ rooms: [], walls: [], solids: [], furniture: [f] });
+    root.updateMatrixWorld(true);
+    const out = [];
+    root.traverse((m) => {
+      if (!m.isMesh) return;
+      const c = m.getWorldPosition(new THREE.Vector3()), k = m.getWorldScale(new THREE.Vector3()), g = m.geometry.parameters, round = m.geometry.type === 'CylinderGeometry';
+      out.push([c.x, -c.z, k.x * (g.width ?? 1), k.z * (g.depth ?? 1), c.y, k.y * g.height, m.material.color.getHex(), round, m.material.transparent]);
+    });
+    return out;
+  };
+  const shapes = [...furnitureLibrary.map((f) => f.id), 'from-the-future'].flatMap((id) => {
+    const { width, height } = furnitureLibrary.find((f) => f.id === id) || { width: 2, height: 3 };
+    return [[1, 1, 0], [0.6, 1.3, 30], [1.7, 0.8, -90]].map(([a, b, rotation]) => { const f = { typeId: id, cx: 4, cy: -3, w: width * a, h: height * b, rotation }; return { ...f, name: room3d.furnitureLabel(id), solids: solids(f) }; });
+  });
+  shapes.push(...['up', 'down'].map((direction) => { const f = { typeId: 'stairs', direction, cx: 1, cy: 2, w: 3, h: 10, rotation: 20 }; return { ...f, name: 'staircase', solids: solids(f) }; }));
+  const rooms = Array.from({ length: 60 }, (_, k) => {
+    const w = 500 + upTo(500), h = 450 + upTo(450), two = k % 3 === 0, gap = [['door', 0.3 + upTo(5) / 10, 150]];
+    const base = two ? plan([[0, 0], [w, 0], [w + 500, 0], [w + 500, h], [w, h], [0, h]], [[0, 1, [['window', 0.5, 200]]], [1, 2], [2, 3], [3, 4], [4, 5, gap], [5, 0], [1, 4, [['door', 0.5, 150]]]])
+      : box(w, h, [gap, k % 2 ? [['window', 0.5, 200]] : [], k % 5 ? [] : [['garage', 0.5, 300]], k % 4 ? [] : [['window', 0.4, 150]]]);
+    const furniture = Array.from({ length: 2 + upTo(7) }, (_, i) => {
+      const f = piece(furnitureLibrary[(k * 7 + i * 11 + upTo(5)) % furnitureLibrary.length].id, 0, 0, upTo(3) ? upTo(4) * 90 : upTo(360));
+      return { ...f, id: `p${i}`, x: upTo(Math.max(1, Math.round((two ? w + 500 : w) - f.width))), y: upTo(Math.max(1, Math.round(h - f.height))), ...(f.typeId === 'stairs' && k % 2 ? { direction: 'down' } : {}) };
+    });
+    const state = { ...base, furniture };
+    openPlan(state);
+    const report = editor('analyzeFengShui()'), moved = [0, 5].map((n) => {
+      // A place right at the margin fits or not by how its numbers round, so only what comes out the same wherever the plan is.
+      const by = (dx, dy) => {
+        openPlan({ ...state, corners: state.corners.map((c) => ({ ...c, x: c.x + dx, y: c.y + dy })), furniture: furniture.map((f) => ({ ...f, x: f.x + dx, y: f.y + dy })) });
+        return editor('generateAlternativeLayout(arg)', n).map((i) => [i.id, i.x - dx, i.y - dy, i.rotation]);
+      };
+      const [out, ...others] = [[0, 0], [37.3, -12.9], [-250.1, 411.7], [1003.7, 77.7]].map(([dx, dy]) => by(dx, dy));
+      return others.every((o) => o.every((f, i) => f.every((v, k) => (k ? Math.abs(v - out[i][k]) < 1e-6 : v === out[i][k])))) ? out : null;
+    });
+    // Seen without what stands in something else: which of two tops at one height shows is anyone's guess.
+    const over = (f) => (geometry.isOutOfTheWay(f.typeId) ? f.typeId : 'floor'), shown = [];
+    for (const f of furniture) if (!shown.some((g) => over(f) === over(g) && editor('rectsOverlap(...arg)', [f, g].map((p) => ({ ...p, width: p.width * 1.25, height: p.height * 1.25, x: p.x - p.width / 8, y: p.y - p.height / 8 }))))) shown.push(f);
+    openPlan({ ...base, furniture: shown });
+    const built = editor('buildRenderPlan(arg)', (p, r) => room3d.inferRoomName(p, r) || '');
+    return {
+      state, shown: shown.map((f) => f.id), moved, score: report.overallScore, advice: report.suggestions.map((a) => [a.furnitureName, a.principle, a.description, a.priority]),
+      views: built.rooms.flatMap((r) => room3d.viewpointsFor(built, r).map((v) => `${v.label}: ${room3d.roomBrief(built, r, v)}`)),
+    };
+  });
+  return { shapes, rooms };
+})();
+const pieceTests = `${NOTE}package app.decorait.core
+
+/** Every piece of furniture in 3D, and furnished rooms, as the web app has them. */
+internal val PIECE_VECTORS = listOf(
+${JSON.stringify(pieceRows, (_, v) => (typeof v === 'number' ? Math.round(v * 1e7) / 1e7 : v)).match(/[\s\S]{1,12000}/g).map((c) => `    ${str(c)},`).join('\n')}
+).joinToString("")
+`;
+
 const curveTests = `${NOTE}package app.decorait.core
 
 /** JSON: plans with curved walls and corners rounded, and what the web editor makes of them. */
@@ -1028,6 +1088,7 @@ const files = {
   'core/src/commonMain/kotlin/app/decorait/core/plan/read/PdfTables.kt': pdfTables,
   'core/src/commonTest/kotlin/app/decorait/core/WebVectors.kt': tests,
   'core/src/commonTest/kotlin/app/decorait/core/CurveVectors.kt': curveTests,
+  'core/src/commonTest/kotlin/app/decorait/core/PieceVectors.kt': pieceTests,
 };
 const check = process.argv.includes('--check');
 let stale = 0;

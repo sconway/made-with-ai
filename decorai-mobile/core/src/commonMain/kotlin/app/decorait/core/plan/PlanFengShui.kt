@@ -16,9 +16,12 @@ internal class Placed(val id: String, val x: Double, val y: Double, val rotation
 /**
  * Feng shui on a plan: the web editor's rules (analyzeFengShui and
  * generateAlternativeLayout in src/floorPlanEditor.js), worked out on the
- * phone. [items] is the furniture to judge, where it is or where it might go.
+ * phone. [furniture] is what to judge, where it is or where it might go.
  */
-internal class PlanFengShui(private val plan: Plan, private val usualWall: Double, private val items: List<Item> = plan.furniture) {
+internal class PlanFengShui(private val plan: Plan, private val usualWall: Double, furniture: List<Item> = plan.furniture) {
+    /** Not large rugs or ceiling lights, which block nothing. */
+    private val items = furniture.filter { !isOutOfTheWay(it.typeId) }
+
     private class Door(val x: Double, val y: Double, val nx: Double, val ny: Double, val angle: Double)
 
     private val room = Box.around(plan.walls.flatMap { listOf(it.start, it.end) })
@@ -67,6 +70,23 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         val c = f.cornersAround()
         val points = c + c.indices.map { Pt((c[it].x + c[(it + 1) % 4].x) / 2, (c[it].y + c[(it + 1) % 4].y) / 2) }
         return points.minOf { p -> plan.walls.minOfOrNull { toLine(p, it.start, it.end) } ?: Double.POSITIVE_INFINITY }
+    }
+
+    /** A piece as the rectangles it covers: itself, or the two arms of an L. */
+    private val parts = items.associateWith { f ->
+        val shape = footprint(f.typeId, f.width, f.height, SCALE)
+        if (shape.size == 1) listOf(f) else shape.map { r ->
+            val at = rotated(Pt(f.middle.x + r.middle.x, f.middle.y + r.middle.y), f.middle, f.rotation)
+            Item(f.id, f.typeId, f.name, at.x - r.width / 2, at.y - r.height / 2, r.width, r.height, f.rotation)
+        }
+    }
+
+    private fun gap(p: Item, q: Item): Double {
+        val a = p.around()
+        val b = q.around()
+        val x = max(a.x - b.right, b.x - a.right)
+        val y = max(a.y - b.bottom, b.y - a.bottom)
+        return if (x > 0 && y > 0) distance(x, y, 0.0, 0.0) else max(x, y)
     }
 
     private fun overlap(a: Item, b: Item): Boolean {
@@ -146,7 +166,7 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         for (i in items.indices) for (j in i + 1 until items.size) {
             val a = items[i]
             val b = items[j]
-            if (gaps.getValue(a) < SCALE && gaps.getValue(b) < SCALE || !overlap(a, b)) continue
+            if (gaps.getValue(a) < SCALE && gaps.getValue(b) < SCALE || parts.getValue(a).none { p -> parts.getValue(b).any { overlap(p, it) } }) continue
             val (small, large) = if (size(a) <= size(b)) a to b else b to a
             add(small, 3.0, "Overlapping furniture", "${small.name} overlaps with ${large.name}. Overlapping items block energy flow.", "high")
         }
@@ -168,7 +188,7 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         for (f in items) if (f.typeId in BEDS && windows.any { distance(headboard(f), it) < 2 * SCALE })
             add(f, 1.5, "Bed near window", "${f.name} is too close to a window. Place the headboard against a solid wall for restful sleep.", "medium")
         for (f in items) {
-            if (f.typeId != "sofa" && f.typeId != "desk") continue
+            if (f.typeId !in SOFAS && f.typeId != "desk") continue
             val door = doors.minByOrNull { distance(f.middle, Pt(it.x, it.y)) } ?: break
             val (x, y) = facing(f)
             val depth = min(f.width, f.height) / 2
@@ -177,11 +197,7 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         }
         val crowded = HashSet<String>()
         for (i in items.indices) for (j in i + 1 until items.size) {
-            val a = items[i].around()
-            val b = items[j].around()
-            val x = max(a.x - b.right, b.x - a.right)
-            val y = max(a.y - b.bottom, b.y - a.bottom)
-            val gap = if (x > 0 && y > 0) distance(x, y, 0.0, 0.0) else max(x, y)
+            val gap = parts.getValue(items[i]).minOf { p -> parts.getValue(items[j]).minOf { gap(p, it) } }
             if (gap < 0 || gap >= SCALE * 0.5) continue
             val small = if (size(items[i]) <= size(items[j])) items[i] else items[j]
             if (crowded.add(small.id)) add(small, 0.75, "Crowding", "${small.name} is too close to adjacent furniture (${feet(gap)} ft gap). Allow at least 1.5–2 ft between pieces for chi to circulate.", "low")
@@ -215,7 +231,7 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
             for (f in items) f.around().let { if (it.x < path.right && it.right > path.x && it.y < path.bottom && it.bottom > path.y) add(f, 1.5, "Pathway blocked", "${f.name} is blocking the pathway from a door. Keep a clear 2 ft path from every entrance so chi can flow freely into the room.", "high") }
         }
         for (f in items) {
-            if (f.typeId != "desk" && f.typeId != "sofa" || gaps.getValue(f) > 1.5 * SCALE || doors.isEmpty()) continue
+            if (f.typeId != "desk" && f.typeId !in SOFAS || gaps.getValue(f) > 1.5 * SCALE || doors.isEmpty()) continue
             val (x, y) = facing(f)
             val faces = if (y < -0.3) "top" else if (y > 0.3) "bottom" else if (x < -0.3) "left" else if (x > 0.3) "right" else null
             if (side(f.middle, room) == faces) add(f, 1.5, "Facing wall", "${f.name} faces the wall. Rotate so it faces into the room for better awareness and energy flow.", "medium")
@@ -297,14 +313,14 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
             var rotation = f.rotation
             when (f.typeId) {
                 in BEDS -> { wall = bedWall; rotation = facing(wall) }
-                "sofa", "desk" -> { wall = seatWall; rotation = facing(wall) }
+                in SOFAS, "desk" -> { wall = seatWall; rotation = facing(wall) }
                 "nightstand" -> {
                     val beside = placed.find { it.typeId in BEDS }?.let { bed -> listOf(bed.x - f.width - 4, bed.x + bed.width + 4).map { Pt(it, bed.y) }.find { fits(it.x, it.y, f, f.rotation) } }
                     if (beside != null) { put(beside.x, beside.y, f.rotation); continue }
                     wall = "left"
                     align = 0.3
                 }
-                "tv-stand" -> placed.find { it.typeId == "sofa" }.let { sofa -> wall = sofa?.let { opposite(side(it.middle, room)) } ?: "top"; if (sofa != null) align = (sofa.middle.x - room.x) / room.width }
+                "tv-stand" -> placed.find { it.typeId in SOFAS }.let { sofa -> wall = sofa?.let { opposite(side(it.middle, room)) } ?: "top"; if (sofa != null) align = (sofa.middle.x - room.x) / room.width }
                 "dresser", "wardrobe", "bookshelf" -> { doorSides.firstOrNull()?.let { wall = opposite(it) }; align = 0.7 }
             }
             val at = spot(f, rotation, wall, align)
@@ -318,8 +334,9 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         const val DRAWN = 0.85
         private const val GAP = 2
         private val SIDES = listOf("top", "bottom", "left", "right")
-        private val BEDS = setOf("queen-bed", "king-bed", "twin-bed")
-        private val ANCHORED = BEDS + setOf("sofa", "desk", "dresser", "wardrobe", "bookshelf", "tv-stand", "buffet", "dining-table")
+        private val BEDS = setOf("queen-bed", "king-bed", "twin-bed", "full-bed", "bunk-bed")
+        private val SOFAS = setOf("sofa", "loveseat", "sectional")
+        private val ANCHORED = BEDS + SOFAS + setOf("desk", "dresser", "wardrobe", "bookshelf", "tv-stand", "buffet", "dining-table", "corner-desk", "china-cabinet", "piano")
         private val ALIGNS = listOf(
             listOf(0.5, 0.3, 0.7, 0.2, 0.8, 0.15, 0.85, 0.1, 0.9), listOf(0.3, 0.7, 0.5, 0.2, 0.8, 0.4, 0.6, 0.1, 0.9),
             listOf(0.7, 0.3, 0.5, 0.8, 0.2, 0.6, 0.4, 0.9, 0.1), listOf(0.2, 0.8, 0.5, 0.4, 0.6, 0.3, 0.7, 0.15, 0.85),

@@ -41,7 +41,7 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         }
         for (w in plan.walls) for (o in w.openings) opening(w, o, o.id in picked)
         for (o in plan.free) free(o, o.id in picked)
-        for (f in furniture) item(f)
+        for (f in furniture.layered()) item(f)
         if (finished) {
             for (r in rooms) words(r, 24.0)
             for (l in plan.labels) text(l.text, l.x, l.y - 5, 14.0, MUTED)

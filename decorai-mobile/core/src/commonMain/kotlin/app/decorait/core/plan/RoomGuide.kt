@@ -3,11 +3,22 @@ package app.decorait.core.plan
 import app.decorait.core.image.Pixels
 import kotlin.math.PI
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
+
+/** Across the plan, down the plan, and up from the floor. */
+internal class V(val x: Double, val y: Double, val z: Double) {
+    operator fun plus(o: V) = V(x + o.x, y + o.y, z + o.z)
+    operator fun minus(o: V) = V(x - o.x, y - o.y, z - o.z)
+    operator fun times(by: Double) = V(x * by, y * by, z * by)
+    fun dot(o: V) = x * o.x + y * o.y + z * o.z
+    fun unit(): V { val l = sqrt(dot(this)); return if (l == 0.0) this else V(x / l, y / l, z / l) }
+}
 
 /**
  * The room as plain blocks, seen from where the camera stands: what the image
@@ -16,19 +27,20 @@ import kotlin.math.tan
  * with the same sizes, colors and lights.
  */
 internal class RoomGuide(private val floor: Floor, private val room: Floor.Space, private val view: RoomView, private val width: Int = WIDTH, private val height: Int = HEIGHT) {
-    /** Across the plan, down the plan, and up from the floor. */
-    private class V(val x: Double, val y: Double, val z: Double) {
-        operator fun minus(o: V) = V(x - o.x, y - o.y, z - o.z)
-        fun dot(o: V) = x * o.x + y * o.y + z * o.z
-        fun unit(): V { val l = sqrt(dot(this)); return if (l == 0.0) this else V(x / l, y / l, z / l) }
-    }
-
-    private class Paint(hex: Int, glow: Int? = null) {
+    /** A color, with a [glow] of its own, or [clear] as glass is. */
+    private class Paint(hex: Int, glow: Int? = null, val clear: Boolean = false) {
         val color = linear(hex)
         val glow = glow?.let { linear(it).map { c -> c * 0.9 }.toDoubleArray() }
     }
 
+    /** A flat shape in the room, facing out of what it's on, and the piece of furniture it's part of. */
+    class Face(val shape: List<V>, val facing: V, val piece: Floor.Piece?)
+
     private val rgba = ByteArray(width * height * 4)
+    /** Whose each dot is, when only what's there matters. */
+    private var whose: Array<Floor.Piece?>? = null
+    private var piece: Floor.Piece? = null
+    private val faces = mutableListOf<Face>()
     private val near = FloatArray(width * height)
     private val eye = V(view.at.x, view.at.y, EYE)
     private val ahead = V(view.look.x - view.at.x, view.look.y - view.at.y, 0.0).unit()
@@ -38,6 +50,19 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
 
     fun draw(): Pixels {
         for (i in 0 until width * height) { rgba[i * 4] = 0xDD.toByte(); rgba[i * 4 + 1] = 0xE6.toByte(); rgba[i * 4 + 2] = 0xEE.toByte(); rgba[i * 4 + 3] = -1 }
+        build()
+        return Pixels(width, height, rgba)
+    }
+
+    /** Whose each dot of the picture is, and all there is in the room. */
+    fun look(): Pair<Array<Floor.Piece?>, List<Face>> {
+        val found = arrayOfNulls<Floor.Piece>(width * height)
+        whose = found
+        build()
+        return found to faces
+    }
+
+    private fun build() {
         floor.walls.forEach(::wall)
         for (points in floor.solids) points.indices.forEach { i ->
             val a = points[i]
@@ -49,8 +74,13 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
             face(listOf(a, b, c).map { V(it.x, it.y, 0.0) }, V(0.0, 0.0, 1.0), ground)
             face(listOf(a, b, c).map { V(it.x, it.y, CEILING) }, V(0.0, 0.0, 1.0), CEILINGS)
         }
-        floor.furniture.forEach(::furniture)
-        return Pixels(width, height, rgba)
+        val glass = mutableListOf<() -> Unit>()
+        for (f in floor.furniture) for (s in Solids.of(f)) {
+            val put = { piece = f; solid(f, s) }
+            // What's behind glass is there first.
+            if (s.clear && whose == null) glass += put else put()
+        }
+        glass.forEach { it() }
     }
 
     private fun wall(w: Floor.Side) {
@@ -74,32 +104,30 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
                 // Without a bar and a sill it reads as a hole.
                 slab((s + e) / 2 - 0.04, (s + e) / 2 + 0.04, SILL, WINDOW_HEAD, thick * 0.6, FRAME)
                 slab(s, e, SILL - 0.08, SILL, thick + 0.15, FRAME)
-            } else slab(s, e, DOOR_HEAD, CEILING, thick, WALL)
+            } else slab(s, e, head(h.type), CEILING, thick, WALL)
             done = max(done, e)
         }
         if (done < length) slab(done, length, 0.0, CEILING, thick, WALL)
     }
 
-    private fun furniture(f: Floor.Piece) {
-        val at = Pt(f.x, f.y)
-        val paint = Paint(color(f.type))
-        if (f.type != Plan.STAIRS) return box(at, max(f.w, 0.2), max(f.h, 0.2), f.rotation, 0.0, TALL[f.type] ?: 2.5, paint)
-        val along = f.w >= f.h
-        val run = max(f.w, f.h)
-        val steps = max(4, jsRound(run / (11 / 12.0)).toInt())
-        val deep = run / steps
-        for (i in 0 until steps) {
-            val off = -run / 2 + deep * (i + 0.5)
-            val c = rotated(Pt(f.x + if (along) off else 0.0, f.y + if (along) 0.0 else off), at, f.rotation)
-            box(c, if (along) deep else f.w, if (along) f.h else deep, f.rotation, 0.0, (i + 1.0) / steps * CEILING * 0.95, paint)
-        }
+    private fun solid(f: Floor.Piece, s: Solid) {
+        val at = rotated(Pt(f.x + s.x, f.y + s.y), Pt(f.x, f.y), f.rotation)
+        val paint = Paint(s.color, clear = s.clear)
+        if (!s.round) return box(at, s.w, s.d, f.rotation, s.low, s.high, paint)
+        val c = List(ROUND) { i -> (i * 2 * PI / ROUND).let { rotated(Pt(at.x + sin(it) * s.w / 2, at.y - cos(it) * s.d / 2), at, f.rotation) } }
+        block(c, s.low, s.high, paint)
     }
 
     private fun box(at: Pt, w: Double, d: Double, turned: Double, low: Double, high: Double, paint: Paint) {
         val c = listOf(-w to -d, w to -d, w to d, -w to d).map { (x, y) -> rotated(Pt(at.x + x / 2, at.y + y / 2), at, turned) }
-        for (i in 0..3) {
+        block(c, low, high, paint)
+    }
+
+    /** Straight up from what it stands on, whose corners go round clockwise on the plan. */
+    private fun block(c: List<Pt>, low: Double, high: Double, paint: Paint) {
+        for (i in c.indices) {
             val a = c[i]
-            val b = c[(i + 1) % 4]
+            val b = c[(i + 1) % c.size]
             face(listOf(V(a.x, a.y, low), V(b.x, b.y, low), V(b.x, b.y, high), V(a.x, a.y, high)), V(b.y - a.y, a.x - b.x, 0.0).unit(), paint)
         }
         face(c.map { V(it.x, it.y, high) }, V(0.0, 0.0, 1.0), paint)
@@ -108,6 +136,8 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
 
     /** One flat shape, cut off just in front of the camera. */
     private fun face(shape: List<V>, facing: V, paint: Paint) {
+        if (whose != null) faces += Face(shape, facing, piece)
+        if (paint.clear && facing.dot(eye - shape[0]) < 0) return
         val seen = shape.map { p -> val d = p - eye; V(d.dot(right), d.z, d.dot(ahead)) }
         val cut = ArrayList<V>(seen.size + 1)
         for (i in seen.indices) {
@@ -142,6 +172,7 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
             val i = y * width + x
             if (inverse <= near[i]) continue
             near[i] = inverse.toFloat()
+            whose?.let { it[i] = piece; continue }
             val z = 1 / inverse
             val sx = (px - width / 2) / lens * z
             val lx = lamp.x - (eye.x + ahead.x * z + right.x * sx)
@@ -149,7 +180,10 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
             val lz = lamp.z - (eye.z + (height / 2 - py) / lens * z)
             val far = max(0.1, lx * lx + ly * ly + lz * lz)
             val lit = max(0.0, (n.x * lx + n.y * ly + n.z * lz) / sqrt(far)) * 2.2 / far.pow(0.6)
-            for (k in 0..2) rgba[i * 4 + k] = shown(paint.color[k] * (even[k] + lit * LAMP[k]) / PI + (paint.glow?.get(k) ?: 0.0))
+            for (k in 0..2) {
+                val color = shown(paint.color[k] * (even[k] + lit * LAMP[k]) / PI + (paint.glow?.get(k) ?: 0.0))
+                rgba[i * 4 + k] = if (paint.clear) (CLEAR * (color.toInt() and 0xFF) + (1 - CLEAR) * (rgba[i * 4 + k].toInt() and 0xFF) + 0.5).toInt().toByte() else color
+            }
         }
     }
 
@@ -157,10 +191,15 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
         const val WIDTH = 1152
         const val HEIGHT = 768
         private const val CEILING = 8.5
-        private const val DOOR_HEAD = 6.8
-        private const val SILL = 2.8
-        private const val WINDOW_HEAD = 7.0
-        private const val EYE = 4.75
+        /** How far off the floor each starts and ends, unless it is said on the web: there it can be. */
+        const val SILL = 3.0
+        const val WINDOW_HEAD = 7.0
+        fun head(type: String) = when (type) { "window" -> WINDOW_HEAD; "garage" -> 7.0; else -> 80 / 12.0 }
+        const val EYE = 4.75
+        /** Sides to what's round. */
+        private const val ROUND = 20
+        /** How much of glass is seen. */
+        private const val CLEAR = 0.35
         private const val CLOSE = 0.05
 
         private fun linear(hex: Int) = DoubleArray(3) { val c = (hex shr (16 - it * 8) and 0xFF) / 255.0; if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4) }
@@ -177,23 +216,6 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
         private val SUN = V(40.0, -30.0, 60.0).unit()
         private val SUN_COLOR = linear(0xFFF4E2)
         private val LAMP = linear(0xFFF2E0)
-
-        private val TALL = mapOf(
-            "wardrobe" to 6.0, "fridge" to 5.8, "bookshelf" to 6.0, "tv-stand" to 1.8, "dresser" to 3.0, "filing-cabinet" to 4.0, "coffee-table" to 1.4, "floor-mat" to 0.05, "floor-plant" to 4.0, "bathtub" to 1.8, "shower" to 6.5,
-            "queen-bed" to 2.0, "king-bed" to 2.0, "twin-bed" to 2.0, "nightstand" to 2.0, "sofa" to 2.6, "armchair" to 2.6, "dining-chair" to 3.0, "office-chair" to 3.0, "counter" to 3.0, "stove" to 3.0, "sink-kitchen" to 3.0,
-            "dishwasher" to 3.0, "buffet" to 3.0, "sink-bath" to 2.8, "light-fixture" to 5.0, "towel-holder" to 3.0,
-        )
-
-        private fun color(type: String) = when (type) {
-            "queen-bed", "king-bed", "twin-bed" -> 0xD8CDBF
-            "sofa", "armchair", "dining-chair", "office-chair" -> 0x8A94A6
-            "coffee-table", "dining-table", "desk", "counter", "buffet", "nightstand", "tv-stand" -> 0x9C7A55
-            "wardrobe", "dresser", "bookshelf", "fridge", "filing-cabinet", "dishwasher" -> 0x6F7480
-            "toilet", "bathtub", "shower", "sink-bath", "sink-kitchen", "stove" -> 0xE8EAED
-            "floor-plant" -> 0x5F7D52
-            Plan.STAIRS -> 0xC9B9A3
-            else -> 0xA7ADB8
-        }
 
         /** Cuts a shape with no crossing sides into triangles, one ear at a time. */
         fun triangles(shape: List<Pt>): List<Triple<Pt, Pt, Pt>> {
