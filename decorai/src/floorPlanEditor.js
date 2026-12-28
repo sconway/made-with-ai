@@ -476,7 +476,7 @@ const FloorPlanEditor = (() => {
         // Zoom controls
         document.getElementById('zoom-in-btn')?.addEventListener('click', () => setZoom(zoom + 0.1));
         document.getElementById('zoom-out-btn')?.addEventListener('click', () => setZoom(zoom - 0.1));
-        document.getElementById('zoom-fit-btn')?.addEventListener('click', fitToContent);
+        document.getElementById('zoom-fit-btn')?.addEventListener('click', () => fitToContent());
         document.getElementById('plan-3d-btn')?.addEventListener('click', () => toggleLive3D());
         document.getElementById('plan-3d-close')?.addEventListener('click', () => {
             toggleLive3D(false);
@@ -605,7 +605,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('mirror-selection-btn')?.addEventListener('click', mirrorSelectionHorizontal);
         
         // Load furniture SVGs then populate the grid
-        loadFurnitureSvgs().then(() => updateFurnitureGrid());
+        loadFurnitureSvgs().then(() => { updateFurnitureGrid(); drawPlaceholders(); });
         
         initToolHintPopover();
         initSidebarCollapse();
@@ -983,7 +983,7 @@ const FloorPlanEditor = (() => {
         if ((firstOpen || stateToRestore) && !hasUnsavedChanges && typeof window.__decoraitOnLayoutEditorShown === 'function') window.__decoraitOnLayoutEditorShown({ name: layoutName });
         feather.replace();
         initRulers();
-        setInitialZoom();
+        showWhole();
         applySubscriptionRestrictions();
         updateRoomFillInteraction();
         if (firstOpen) draftChecked = restoreDraft(layoutName);
@@ -1066,6 +1066,9 @@ const FloorPlanEditor = (() => {
         }
     }
     
+    /** A plan that was just opened: all of it in view, but a small start isn't blown up. */
+    const showWhole = () => fitToContent(15);
+
     function setInitialZoom() {
         const wrapper = document.getElementById('layout-canvas-wrapper');
         if (!wrapper) return;
@@ -2354,8 +2357,8 @@ const FloorPlanEditor = (() => {
         showFengShuiMessage(`Imported ${parts.join(', ')}${size}. The original drawing is kept underneath.${note}`);
     }
 
-    /** Zoom and pan so everything on the canvas is in view. */
-    function fitToContent() {
+    /** Zoom and pan so everything on the canvas is in view, at least `feet` of it across. */
+    function fitToContent(feet = 1) {
         const wrapper = document.getElementById('layout-canvas-wrapper');
         const points = [
             ...walls.flatMap(wallPoints),
@@ -2368,19 +2371,19 @@ const FloorPlanEditor = (() => {
         if (!wrapper.clientWidth || !wrapper.clientHeight) {
             if (!fitToContent.retried) {
                 fitToContent.retried = true;
-                requestAnimationFrame(() => { fitToContent(); fitToContent.retried = false; });
+                requestAnimationFrame(() => { fitToContent(feet); fitToContent.retried = false; });
             }
             return;
         }
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
         const addPt = (x, y) => { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); };
         points.forEach(p => addPt(p.x, p.y));
-        const w = Math.max(maxX - minX, scale), h = Math.max(maxY - minY, scale);
+        const w = Math.max(maxX - minX, feet * scale), h = Math.max(maxY - minY, feet * scale);
         const limits = getZoomLimits();
         zoom = Math.max(limits.min, Math.min(limits.max, Math.min(wrapper.clientWidth / w, wrapper.clientHeight / h) * 0.85));
         panOffset = {
-            x: (wrapper.clientWidth - w * zoom) / 2 - minX * zoom,
-            y: (wrapper.clientHeight - h * zoom) / 2 - minY * zoom
+            x: wrapper.clientWidth / 2 - (minX + maxX) / 2 * zoom,
+            y: wrapper.clientHeight / 2 - (minY + maxY) / 2 * zoom
         };
         const zoomLevelEl = document.getElementById('zoom-level');
         if (zoomLevelEl) zoomLevelEl.textContent = Math.round(zoom * 100) + '%';
@@ -6582,6 +6585,15 @@ const FloorPlanEditor = (() => {
         return els;
     }
 
+    /** A plan can open before the furniture's drawings are in: put them where there are plain boxes, leaving the rest as it is. */
+    function drawPlaceholders() {
+        for (const group of furnitureLayer.querySelectorAll('.furniture-element')) {
+            const item = furniture.find(f => f.id === group.dataset.furnitureId);
+            if (!item || item.typeId === 'stairs' || !furnitureSvgCache[item.typeId] || group.children[1]?.tagName !== 'rect') continue;
+            group.children[1].replaceWith(buildFurnitureBody(item)[1]);
+        }
+    }
+
     function buildStairsBody(item) {
         const ns = 'http://www.w3.org/2000/svg';
         const w = item.width;
@@ -8702,6 +8714,7 @@ const FloorPlanEditor = (() => {
                     restoreState(data.state);
                     materials = materialsIn(data.state);
                     plan = unsaved();
+                    showWhole();
                     showLayoutFileMessage('Layout loaded from file.');
                 } else {
                     showLayoutFileMessage('Not a valid DecorAIt layout file.');
@@ -9009,6 +9022,7 @@ const FloorPlanEditor = (() => {
         const draft = await planDrafts.load(owner);
         if (!draft || hasUnsavedChanges || shownTo !== owner) return; // none, already drawing, or signed out since
         openPlan(draft.state, draft.saved);
+        showWhole();
         hasUnsavedChanges = true;
         window.__decoraitOnLayoutEditorShown?.({ name: draft.name });
         showToast('Your unsaved changes are back.', 'info', {
@@ -9016,6 +9030,7 @@ const FloorPlanEditor = (() => {
             onAction: () => {
                 if (shownTo !== owner) return;
                 openPlan(opened, openedPlan);
+                showWhole();
                 dropDraft();
                 window.__decoraitOnLayoutEditorShown?.({ name: openedName });
             },
@@ -9376,7 +9391,7 @@ const FloorPlanEditor = (() => {
         panel.hidden = !open;
         document.getElementById('plan-3d-btn').setAttribute('aria-pressed', String(open));
         // The plan has less room now, or more
-        requestAnimationFrame(fitToContent);
+        requestAnimationFrame(() => fitToContent());
         if (!open) {
             watch3D?.disconnect();
             live3D?.destroy();
@@ -11765,6 +11780,7 @@ const FloorPlanEditor = (() => {
     /** Replace the plan with one from the account. Ask confirmReplace() first. */
     function loadState(state, saved) {
         openPlan(state, saved);
+        showWhole();
         dropDraft();
     }
 
@@ -11781,7 +11797,6 @@ const FloorPlanEditor = (() => {
                 open: async (state, name) => {
                     if (!await confirmReplace() || turn !== startersTurn) return false;
                     loadState(state);
-                    fitToContent();
                     window.__decoraitOnLayoutEditorShown?.({ name });
                     showToast('Change anything you like, then save it.', 'info');
                     return true;

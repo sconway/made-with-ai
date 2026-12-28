@@ -83,6 +83,8 @@ async function drag(page, x1, y1, x2, y2) {
   await page.mouse.up();
 }
 async function room(page, x1, y1, x2, y2) { await tool(page, 'room'); await drag(page, x1, y1, x2, y2); }
+/** Zoom out, for space to draw beside a plan that was opened to fill the view. */
+async function makeSpace(page, times = 5) { for (let i = 0; i < times; i++) await page.locator('#zoom-out-btn').click(); }
 const undo = (page) => page.keyboard.press('ControlOrMeta+z');
 const redo = (page) => page.keyboard.press('ControlOrMeta+Shift+z');
 
@@ -342,6 +344,7 @@ test('the plan just saved is still there after leaving the editor, not an older 
 
   // Read while the old one is still the latest, then a new one is saved.
   await refocus();
+  await makeSpace(page);
   await room(page, 20, 5, 30, 20);
   await name.fill('New house');
   await save(page);
@@ -4244,6 +4247,7 @@ test('sharing a plan saves it, makes a link to copy, and stops when told to', as
   await expect(dialog).toBeHidden();
 
   // The same link next time, saying what it doesn't show yet
+  await makeSpace(page);
   await room(page, 60, 5, 70, 15);
   await shareButton(page);
   await expect(url).toHaveValue(`http://localhost:5199${LINK}`);
@@ -4446,6 +4450,7 @@ test('a plan is copied as an option, changed, and compared with the one it came 
   await expect(page.locator('#my-layouts-panel')).toBeHidden();
   expect(seen.saves.map((s) => [s.method, s.name])).toEqual([['POST', 'Home – Option B']]);
   // What's drawn now goes to the copy
+  await makeSpace(page, 2);
   await room(page, 10, 28, 20, 38);
   await page.locator('#layout-save-btn').click();
   await expect.poll(() => seen.saves.length).toBe(2);
@@ -6327,4 +6332,70 @@ test('on a phone, favorite and delete are within reach in both windows', async (
   await reach();
   await shot(page, 'keep-phone-one');
   await context.close();
+});
+
+// ── Opening a plan ─────────────────────────────────────────────────────────
+/** HOME drawn up and to the left of where a new plan starts, as one can be. */
+const FAR_UP = { ...HOME, corners: HOME.corners.map((c) => ({ ...c, x: c.x - 2500, y: c.y - 2500 })), furniture: HOME.furniture.map((f) => ({ ...f, x: f.x - 2500, y: f.y - 2500 })) };
+const allInView = async (page, plan) => {
+  const area = await page.locator('#layout-canvas-wrapper').boundingBox(), ends = [];
+  for (const c of plan.corners) ends.push(await at(page, c.x / 50, c.y / 50));
+  return ends.every(([x, y]) => x > area.x && x < area.x + area.width && y > area.y && y < area.y + area.height)
+    && Math.max(...ends.map(([x]) => x)) - Math.min(...ends.map(([x]) => x)) > area.width * 0.4; // and not tiny
+};
+
+test('a saved plan opens with all of it in view, wherever it was drawn, and so does unsaved work', async ({ page }) => {
+  const layouts = { far: { name: 'Far', state: FAR_UP } }, seen = await openEditor(page, { layouts });
+  // The account's latest, as the editor opens
+  await page.route('**/api/layout', (r) => r.fulfill({ json: { id: 'far', ...layouts.far } }));
+  await reload(page);
+  await expect(page.locator('#layout-name-display')).toHaveText('Far');
+  await expect.poll(() => allInView(page, FAR_UP)).toBe(true);
+  // From My layouts, after looking elsewhere
+  await zoomTo(page, 100);
+  expect(await allInView(page, FAR_UP)).toBe(false);
+  await page.getByRole('button', { name: /^Open My layouts/ }).click();
+  await page.locator('#my-layouts-panel').getByRole('button', { name: /^Load/ }).first().click();
+  await expect.poll(() => allInView(page, FAR_UP)).toBe(true);
+  // Left unsaved, and brought back
+  await click(page, -31, -36);
+  await page.locator('#home-style-btn').click();
+  await styleCard(page, 'Coastal').click();
+  await page.waitForTimeout(500);
+  await reload(page);
+  await expect(page.locator('.toast')).toContainText('Your unsaved changes are back');
+  await expect.poll(() => allInView(page, FAR_UP)).toBe(true);
+  // An empty plan starts as it did, and one small piece isn't blown up to fill the view
+  await load(page, { corners: [], walls: [] });
+  const usual = parseInt(await page.locator('#zoom-level').textContent(), 10);
+  await load(page, { corners: [], walls: [], furniture: [{ id: 'f', typeId: 'armchair', name: 'Armchair', x: -900, y: -900, width: 150, height: 150, rotation: 0 }] });
+  expect(parseInt(await page.locator('#zoom-level').textContent(), 10)).toBeLessThan(usual * 4);
+  const chair = await page.locator('.furniture-element').boundingBox(), area = await page.locator('#layout-canvas-wrapper').boundingBox();
+  expect(Math.abs(chair.x + chair.width / 2 - area.x - area.width / 2)).toBeLessThan(3);
+  expect(seen.errors).toEqual([]);
+});
+
+test('furniture on a plan that opens before its drawings are in gets them when they come', async ({ page }) => {
+  const seen = await openEditor(page);
+  await page.route('**/api/layout', (r) => r.fulfill({ json: { id: 'home', name: 'Home', state: HOME } }));
+  let arrive;
+  const held = new Promise((resolve) => { arrive = resolve; });
+  await page.route('**/furniture/*.svg', async (r) => { await held; await r.continue(); });
+  await reload(page);
+  const pieces = page.locator('.furniture-element'), drawn = page.locator('.furniture-element > svg');
+  await expect(pieces).toHaveCount(HOME.furniture.length);
+  await expect(drawn).toHaveCount(0);
+  // One that's picked meanwhile stays picked
+  await page.locator('#zoom-fit-btn').click();
+  await pieces.first().click();
+  const picked = await page.locator('#selection-actions-panel').isVisible();
+  expect(picked).toBe(true);
+  const before = await state(page);
+  arrive();
+  const stairs = HOME.furniture.filter((f) => f.typeId === 'stairs').length;
+  await expect(drawn).toHaveCount(HOME.furniture.length - stairs);
+  await expect(page.locator('#selection-actions-panel')).toBeVisible();
+  expect(await state(page)).toEqual(before);
+  await shot(page, 'opened');
+  expect(seen.errors).toEqual([]);
 });
