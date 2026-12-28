@@ -596,6 +596,10 @@ const FloorPlanEditor = (() => {
         document.getElementById('prop-height')?.addEventListener('change', updateSelectedProperties);
         for (const id of ['prop-tall', 'prop-sill']) document.getElementById(id).addEventListener('change', updateSelectedProperties);
         document.getElementById('same-heights-btn').addEventListener('click', useHeightsForAll);
+        document.getElementById('select-wall-btn').addEventListener('click', () => {
+            const wall = selectedElements.length === 1 && selectedElements[0].type === 'opening' && selectedElements[0].element.wall;
+            if (wall) selectElement(wall, 'wall');
+        });
         document.getElementById('prop-rotation')?.addEventListener('change', updateSelectedProperties);
         document.getElementById('delete-selected-btn')?.addEventListener('click', deleteSelected);
         initRoomPanel();
@@ -5839,6 +5843,13 @@ const FloorPlanEditor = (() => {
         for (const [name, value] of Object.entries(spot)) frame.setAttribute(name, value);
     }
 
+    /** How much bare wall there is before and after an opening, to the next one or the wall's end. */
+    function clearBeside(wall, opening) {
+        const line = alongWall(wall), own = openingOn(wall, opening, line), others = wall.openings.filter(o => o !== opening).map(o => openingOn(wall, o, line)), middle = (o) => o.from + o.to;
+        const start = Math.max(0, ...others.filter(o => middle(o) <= middle(own)).map(o => o.to)), end = Math.min(line.long, ...others.filter(o => middle(o) > middle(own)).map(o => o.from));
+        return [own.from - start, end - own.to].map(clear => Math.max(0, clear));
+    }
+
     /** How far a wall goes either way of `at` before its end or another opening than `except`. */
     function clearOfOpenings(wall, at, except) {
         const line = alongWall(wall), length = line.long, others = wall.openings.filter(o => o !== except).map(o => { const { from, to } = openingOn(wall, o, line); return [from, to]; });
@@ -5876,7 +5887,11 @@ const FloorPlanEditor = (() => {
         const { x: centerX, y: centerY, dx, dy, width } = openingOn(wall, opening);
         const wallAngle = Math.atan2(dy, dx) * 180 / Math.PI;
         const halfWidth = width / 2;
-        const hitPadding = Math.max(8, wallThickness);
+        const hitPadding = Math.max(8, wallThickness), [before, after] = clearBeside(wall, opening).map(clear => Math.min(hitPadding, clear / 3));
+
+        // What takes a click: a little more than it is, but most of the wall beside it is left to the wall
+        const hitRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+        for (const [name, value] of Object.entries({ x: -halfWidth - before, y: -wallThickness / 2 - hitPadding, width: width + before + after, height: wallThickness + hitPadding * 2, fill: 'transparent', 'pointer-events': 'all' })) hitRect.setAttribute(name, value);
         
         if (opening.type === 'door') {
             // Draw door opening (gap in wall with swing arc)
@@ -5886,14 +5901,6 @@ const FloorPlanEditor = (() => {
             group.dataset.openingId = opening.id;
             group.setAttribute('transform', `translate(${centerX}, ${centerY}) rotate(${wallAngle})`);
             
-            // Hit area for selection
-            const hitRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-            hitRect.setAttribute('x', -halfWidth - hitPadding);
-            hitRect.setAttribute('y', -wallThickness / 2 - hitPadding);
-            hitRect.setAttribute('width', width + hitPadding * 2);
-            hitRect.setAttribute('height', wallThickness + hitPadding * 2);
-            hitRect.setAttribute('fill', 'transparent');
-            hitRect.setAttribute('pointer-events', 'all');
             group.appendChild(hitRect);
             
             // Door frame (white rectangle to cover wall) - drawn in local coordinates
@@ -5918,13 +5925,6 @@ const FloorPlanEditor = (() => {
             group.dataset.openingId = opening.id;
             group.setAttribute('transform', `translate(${centerX}, ${centerY}) rotate(${wallAngle})`);
 
-            const hitRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-            hitRect.setAttribute('x', -halfWidth - hitPadding);
-            hitRect.setAttribute('y', -wallThickness / 2 - hitPadding);
-            hitRect.setAttribute('width', width + hitPadding * 2);
-            hitRect.setAttribute('height', wallThickness + hitPadding * 2);
-            hitRect.setAttribute('fill', 'transparent');
-            hitRect.setAttribute('pointer-events', 'all');
             group.appendChild(hitRect);
 
             // Frame (cover wall)
@@ -5964,14 +5964,6 @@ const FloorPlanEditor = (() => {
             group.dataset.openingId = opening.id;
             group.setAttribute('transform', `translate(${centerX}, ${centerY}) rotate(${wallAngle})`);
             
-            // Hit area for selection
-            const hitRect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-            hitRect.setAttribute('x', -halfWidth - hitPadding);
-            hitRect.setAttribute('y', -wallThickness / 2 - hitPadding);
-            hitRect.setAttribute('width', width + hitPadding * 2);
-            hitRect.setAttribute('height', wallThickness + hitPadding * 2);
-            hitRect.setAttribute('fill', 'transparent');
-            hitRect.setAttribute('pointer-events', 'all');
             group.appendChild(hitRect);
             
             // Window frame - drawn in local coordinates
@@ -7285,6 +7277,8 @@ const FloorPlanEditor = (() => {
         outline.setAttribute('stroke-dasharray', `${4 / zoom}`);
         outline.classList.add('scale-handle-group', 'scale-bbox');
         outline.style.cursor = 'move';
+        // A door or window is dragged by itself: its box would only cover the wall beside it
+        if (selectedElements.length === 1 && selectedElements[0].type === 'opening') outline.style.pointerEvents = 'none';
         floorPlanGroup.appendChild(outline);
         
         // Corner scale handles (only when selection contains walls/labels/etc. that scale)
@@ -8209,7 +8203,7 @@ const FloorPlanEditor = (() => {
         if (!panel) return;
         panel.classList.remove('hidden');
         document.getElementById('property-item-name').textContent = name;
-        for (const row of ['length', 'depth', 'width', 'height', 'tall', 'sill', 'same-heights', 'rotation', 'rotate-buttons', 'stairs-way', 'door-kind', 'door-swing']) {
+        for (const row of ['length', 'depth', 'width', 'height', 'tall', 'sill', 'same-heights', 'rotation', 'rotate-buttons', 'stairs-way', 'door-kind', 'door-swing', 'select-wall']) {
             document.getElementById(`property-row-${row}`).style.display = rows.includes(row) ? '' : 'none';
         }
         for (const row of ['width', 'height']) {
@@ -8238,7 +8232,7 @@ const FloorPlanEditor = (() => {
         field.title = wall.control ? 'Measured around the curve' : '';
     }
     
-    function showPropertiesForOpening({ opening }) {
+    function showPropertiesForOpening({ opening, wall }) {
         const { type } = opening;
         const kind = type === 'door' && doorKind(opening);
         openProperties(kind ? DOOR_KINDS[kind].name : type ? type.charAt(0).toUpperCase() + type.slice(1) : '', kind ? ['width', 'tall', 'door-kind', 'door-swing'] : type === 'window' ? ['width', 'tall', 'sill'] : ['width', 'tall']);
@@ -8250,6 +8244,7 @@ const FloorPlanEditor = (() => {
             reverse.textContent = kind === 'pocket' ? 'Slide the other way' : 'Reverse swing';
             document.getElementById('door-invert-direction-btn').hidden = !shape.out;
         }
+        document.getElementById('property-row-select-wall').style.display = wall ? '' : 'none';
         document.getElementById('prop-width').value = sizeValue(openingWidth(opening));
         // What's usual shows faintly until there's something set
         const heights = openingHeights(inFeet(opening), ceilingFt());

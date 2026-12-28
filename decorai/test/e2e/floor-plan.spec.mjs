@@ -7616,3 +7616,45 @@ test('a bend that doors and windows stop says so, at the furthest that fits', as
   expect(await deep()).toBe(4);
   expect(seen.errors).toEqual([]);
 });
+
+test('a wall full of doors and windows can still be selected and bent', async ({ page }) => {
+  const seen = await openEditor(page);
+  const name = page.locator('#property-item-name'), handle = page.locator('.bend-handle'), windows = (...list) => list.map(([position, width], i) => ({ id: `o${i}`, type: 'window', position, width }));
+  // Half a foot of wall between them, on a curve and on a straight wall
+  await load(page, square([{ openings: windows([0.2, 180], [0.61, 180]) }, { control: { x: 1400, y: 750 }, openings: windows([0.17, 190], [0.5, 190], [0.83, 190]) }]));
+  await page.locator('#zoom-fit-btn').click();
+  for (const [x, y, kind] of [[23.28, 12.88, 'Curved wall'], [14.05, 10, 'Wall']]) {
+    await page.mouse.click(...await at(page, x, y));
+    await expect(name).toHaveText(kind);
+    await expect(handle).toHaveCount(1);
+  }
+  await shot(page, 'crowded-wall');
+  // And with the window beside it picked first
+  await page.mouse.click(...await at(page, 23.4, 15.6));
+  await expect(name).toHaveText('Window');
+  await page.mouse.click(...await at(page, 23.28, 12.88));
+  await expect(name).toHaveText('Curved wall');
+  // A window still takes a click on it, by its very edge, and is dragged
+  await page.mouse.click(...await at(page, 13.75, 10));
+  await expect(name).toHaveText('Window');
+  await page.mouse.click(...await at(page, 16.1, 10.5));
+  await expect(name).toHaveText('Window');
+  await drag(page, 16.1, 10, 17.1, 10);
+  expect((await state(page)).walls[0].openings[1].position).toBeGreaterThan(0.65);
+  // One that's all the way across: from its panel
+  await load(page, square([{ openings: [{ id: 'g', type: 'garage', position: 0.5, width: 500 }] }]));
+  await page.mouse.click(...await at(page, 13, 10));
+  await expect(name).toHaveText('Garage');
+  await shot(page, 'select-its-wall');
+  await page.locator('#select-wall-btn').click();
+  await expect(name).toHaveText('Wall');
+  await expect(handle).toHaveCount(1);
+  await expect(page.locator('#select-wall-btn')).toBeHidden();
+  // One that isn't on a wall has none to select
+  await load(page, { corners: [], walls: [], labels: [], furniture: [], freeformOpenings: [{ id: 'f', type: 'door', start: { x: 700, y: 700 }, end: { x: 850, y: 700 } }] });
+  await page.mouse.click(...await at(page, 15.5, 14));
+  await expect(name).not.toHaveText('Wall');
+  await expect(page.locator('#property-row-door-kind')).toBeVisible();
+  await expect(page.locator('#select-wall-btn')).toBeHidden();
+  expect(seen.errors).toEqual([]);
+});
