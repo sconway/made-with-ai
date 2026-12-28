@@ -6,7 +6,7 @@ import {
     CEILING_RANGE, DOOR_KINDS, LEAST_HEIGHT, buildingSize, ceilingHeight, carryRoomFinishes, carryRoomNames, clearSpot, doorKind, doorShape, dropLostRoomNames, findRooms, formatArea, formatLength,
     boxesMeet, doorBoxes, edgeCrosses, fromFeet, furnitureBox, furnitureFootprint, gridStepFeet, openingHeights, parseHeight, planIn3D, savedFloors, interiorPoint, isOutOfTheWay, isRug, joinWalls, mergeDuplicateWalls,
     openingSpot, outerWalls, overallLines, parseLength, placeFreeOpenings, pointInPolygon, resizeWall, scaleByDoors, scaleImageTo, splitWall,
-    isDownStairs, pieceInBox, roomTextSpot, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
+    isDownStairs, pieceInBox, roomTextSpot, stairsOver, stairsShape, standardOpeningFeet, toFeet, wallEdges, wallPoints,
 } from './planGeometry.js';
 import { FLOORS, WALLS, floorOf, floorPicture, paintOf } from './room3d/finishes.js';
 import { planDrafts } from './drafts.js';
@@ -5184,12 +5184,15 @@ const FloorPlanEditor = (() => {
             rotation: 0,
             direction: 'up'
         };
+        const under = floors[floors.indexOf(currentFloor()) - 1], top = under && stairsOver(item, under.plan.furniture || [], furniture);
+        if (top) Object.assign(item, top);
 
         addToHistory();
         furniture.push(item);
         renderFurniture(item);
         removePreview();
         selectElement(item, 'furniture');
+        if (top) showToast(`These go down to ${under.name}, matching the stairs there.`, 'info');
     }
 
     // Openings (doors/windows)

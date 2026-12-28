@@ -439,6 +439,31 @@ export function stairsShape(w, h, perFoot, { direction, rotation = 0 } = {}) {
     };
 }
 
+const sharedArea = (p, q) => Math.max(0, Math.min(p.right, q.right) - Math.max(p.left, q.left)) * Math.max(0, Math.min(p.bottom, q.bottom) - Math.max(p.top, q.top));
+const areaOfBox = (b) => (b.right - b.left) * (b.bottom - b.top);
+
+/**
+ * Stairs drawn over a flight that comes up from the floor below are the top of that flight: they go down, the
+ * opposite way. Drawn at about its size they're put right on it, or else they keep the size they were drawn.
+ * @param {{ x, y, width, height }} drawn
+ * @param {Array} below the furniture on the floor below
+ * @param {Array} here the furniture on this floor: a flight that already has its top here isn't given another
+ * @returns {object | null} what's different about them, or null if there's no such flight
+ */
+export function stairsOver(drawn, below, here) {
+    const over = (p, q) => sharedArea(p, q) / Math.min(areaOfBox(p), areaOfBox(q)), box = furnitureBox(drawn), tops = here.filter(isDownStairs).map(furnitureBox);
+    const [flight] = below.filter((f) => f.typeId === 'stairs' && !isDownStairs(f)).map((f) => ({ f, at: furnitureBox(f) }))
+        .filter(({ at }) => over(at, box) > 0.51 && !tops.some((top) => over(at, top) >= 0.5))
+        .sort((a, b) => sharedArea(b.at, box) - sharedArea(a.at, box));
+    if (!flight) return null;
+    const { f, at } = flight, shared = sharedArea(at, box), back = ((f.rotation || 0) + 180) % 360;
+    if (shared / (areaOfBox(at) + areaOfBox(box) - shared) >= 0.5) return { direction: 'down', x: f.x, y: f.y, width: f.width, height: f.height, rotation: back };
+    // Which way the arrow points before it's turned: right if they're wide, and up the plan if they're tall
+    const way = ({ width, height }, turn) => { const a = (turn - (width >= height ? 0 : 90)) * Math.PI / 180; return [Math.cos(a), Math.sin(a)]; };
+    const [a, b] = way(drawn, 0), [c, d] = way(f, back);
+    return { direction: 'down', rotation: a * c + b * d < -0.01 ? 180 : 0 };
+}
+
 const SPOTS = 24; // places to try each way across a room
 
 /**

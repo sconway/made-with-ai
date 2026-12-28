@@ -7038,3 +7038,35 @@ test('dragging a box picks turned furniture where it is, and shift-clicking pick
   expect(await page.evaluate(() => [getSelection().type === 'Range', String(getSelection())])).toEqual([false, '']);
   await shot(page, 'pick-words');
 });
+
+test('stairs drawn over the flight from the floor below go down it, and elsewhere they go up', async ({ page }) => {
+  await openEditor(page);
+  await load(page, HOUSE); // its stairs are 21 to 27 ft across and 20.2 to 23.2 ft down, going right
+  const flights = async (name) => { const s = await state(page), of = name ? s.floors.find((f) => f.name === name)?.plan || s : s; return of.furniture.filter((f) => f.typeId === 'stairs').map(({ x, y, width, height, rotation, direction }) => ({ x, y, width, height, rotation, direction })); };
+  await goTo(page, '2nd floor');
+  await tool(page, 'stairs');
+  await drag(page, 21, 20, 27, 23);
+  expect(await flights('2nd floor')).toEqual([{ x: 1050, y: 1010, width: 300, height: 150, rotation: 180, direction: 'down' }]);
+  await expect(page.locator('.furniture-element text')).toHaveText('DN');
+  await expect(page.locator('#prop-stairs-way')).toHaveValue('down');
+  await expect(page.locator('.toast', { hasText: 'These go down to 1st floor, matching the stairs there.' })).toBeVisible();
+  await shot(page, 'stairs-matched');
+
+  // Its top is there now, so another in the same place carries on up
+  await tool(page, 'stairs');
+  await drag(page, 21, 20, 27, 23);
+  expect((await flights('2nd floor')).map((f) => f.direction)).toEqual(['down', 'up']);
+  await undo(page);
+  expect((await flights('2nd floor')).map((f) => f.direction)).toEqual(['down']);
+  await undo(page); // drawing and matching are one step
+  expect(await flights('2nd floor')).toEqual([]);
+
+  // Somewhere else, or on the lowest floor, nothing's different
+  await tool(page, 'stairs');
+  await drag(page, 30, 17, 36, 20);
+  expect((await flights('2nd floor')).map((f) => [f.direction, f.rotation])).toEqual([['up', 0]]);
+  await goTo(page, '1st floor');
+  await tool(page, 'stairs');
+  await drag(page, 30, 17, 36, 20);
+  expect((await flights('1st floor')).at(-1).direction).toBe('up');
+});

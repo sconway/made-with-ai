@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
     CEILING_FT, DOOR_KINDS, ceilingHeight, openingHeights, parseHeight, clearSpot, doorKind, doorShape, openingSpot, scaleByDoors, scaleImageTo, standardOpeningFeet,
-  boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls, pieceInBox, roomTextSpot, stairsShape, wallEdges,
+  boxesMeet, buildingSize, carryRoomFinishes, carryRoomNames, doorSwing, dropLostRoomNames, findRooms, formatArea, formatLength, interiorPoint, joinWalls, outerWalls, pieceInBox, roomTextSpot, stairsOver, stairsShape, wallEdges,
   parseLength, placeFreeOpenings, pointInPolygon, resizeWall, toFeet, wallPoints,
 } from '../../src/planGeometry.js';
 
@@ -423,4 +423,25 @@ test('a box picks up furniture by where it is once turned, not where it was befo
   const corner = (rotation) => ({ typeId: 'sectional', x: 0, y: 0, width: 400, height: 400, rotation });
   assert.deepEqual([0, 180].map((turn) => pieceInBox(corner(turn), box(300, 300, 390, 390), 50)), [false, true]);
   assert.deepEqual([0, 180].map((turn) => pieceInBox(corner(turn), box(10, 10, 100, 100), 50)), [true, false]);
+});
+
+test('stairs drawn over a flight from below are its top, going back down it', () => {
+  const flight = (more) => ({ typeId: 'stairs', x: 100, y: 100, width: 300, height: 150, rotation: 0, direction: 'up', ...more }), drawn = (x, y, width, height) => ({ typeId: 'stairs', x, y, width, height });
+  const over = (at, below = [flight()], here = []) => stairsOver(at, below, here);
+  // About the same: right on it, the other way round
+  assert.deepEqual(over(drawn(110, 90, 290, 150)), { direction: 'down', x: 100, y: 100, width: 300, height: 150, rotation: 180 });
+  assert.equal(over(drawn(100, 100, 300, 150), [flight({ rotation: 270 })]), null, 'stood on end it is somewhere else, and only partly under these');
+  assert.deepEqual(over(drawn(175, 25, 150, 300), [flight({ rotation: 270 })]), { direction: 'down', x: 100, y: 100, width: 300, height: 150, rotation: 90 });
+  // Much smaller: the size it was drawn, with the arrow back down the flight
+  assert.deepEqual(over(drawn(100, 100, 120, 100)), { direction: 'down', rotation: 180 });
+  assert.deepEqual(over(drawn(100, 100, 120, 100), [flight({ rotation: 180 })]), { direction: 'down', rotation: 0 });
+  assert.deepEqual(over(drawn(200, 30, 100, 110), [flight({ rotation: 90 })]), { direction: 'down', rotation: 0 }); // that one goes down the page, so these go up it
+  assert.deepEqual(over(drawn(200, 30, 100, 110), [flight({ rotation: 270 })]), { direction: 'down', rotation: 180 });
+  // Beside it, over stairs that go down themselves, over something else, or with its top there already
+  assert.equal(over(drawn(380, 100, 300, 150)), null);
+  assert.equal(over(drawn(100, 100, 300, 150), [flight({ direction: 'down' })]), null);
+  assert.equal(over(drawn(100, 100, 300, 150), [{ ...flight(), typeId: 'sofa' }]), null);
+  assert.equal(over(drawn(100, 100, 300, 150), [flight()], [flight({ direction: 'down' })]), null);
+  // Two side by side: the one it's mostly over
+  assert.equal(over(drawn(100, 240, 300, 160), [flight(), flight({ y: 250 })]).y, 250);
 });
