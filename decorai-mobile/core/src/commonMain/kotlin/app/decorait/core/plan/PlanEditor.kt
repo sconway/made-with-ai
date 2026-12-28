@@ -194,7 +194,7 @@ internal class PlanEditor {
     /** The box around what's picked. Furniture counts as if it weren't turned, as on the web. */
     fun box(): Box? = Box.around(picked.flatMap { p ->
         when (p) {
-            is Pick.OfWall -> listOf(p.wall.start, p.wall.end)
+            is Pick.OfWall -> p.wall.path()
             is Pick.OfItem -> listOf(Pt(p.item.x, p.item.y), Pt(p.item.x + p.item.width, p.item.y + p.item.height))
             is Pick.OfLabel -> listOf(Pt(p.label.x, p.label.y))
             is Pick.OfOpening -> p.wall.around(p.opening, usualWall).ends()
@@ -227,10 +227,11 @@ internal class PlanEditor {
         plan.labels.asReversed().find { l -> abs(p.x - l.x) <= max(l.text.length * 4.0, near * 1.5) && abs(p.y - l.y + 5) <= max(12.0, near) }?.let { return Pick.OfLabel(it) }
         plan.furniture.asReversed().find { it.covers(0.0) }?.let { return Pick.OfItem(it) }
         plan.free.asReversed().find { o -> toLine(p, o.start, o.end) <= max(near, usualWall) }?.let { return Pick.OfFree(it) }
-        for (w in plan.walls) if (w.control == null) w.openings.find { o ->
-            val half = o.width / 2 / max(1.0, distance(w.start, w.end))
-            val on = nearestOnWall(w, p)
-            distance(on, p) <= max(near, w.thickness ?: usualWall) && on.t in o.position - half..o.position + half
+        for (w in plan.walls) w.openings.find { o ->
+            val s = w.spot(o)
+            val dx = p.x - s.middle.x
+            val dy = p.y - s.middle.y
+            abs(dx * s.dy - dy * s.dx) <= max(near, w.thickness ?: usualWall) && abs(dx * s.dx + dy * s.dy) <= s.width / 2
         }?.let { return Pick.OfOpening(w, it) }
         wallNear(p, near)?.let { return Pick.OfWall(it) }
         plan.furniture.asReversed().find { it.covers(near) }?.let { return Pick.OfItem(it) }
@@ -329,7 +330,7 @@ internal class PlanEditor {
                 if (f.scales) f.corners.indices.minBy { distance(f.corners[it], p) }.takeIf { distance(f.corners[it], p) < touch && box.width >= 1 && box.height >= 1 }?.let { i ->
                     val at = HashMap<Any, Pt>()
                     for (k in picked) when (k) {
-                        is Pick.OfWall -> { at[k.wall.start] = Pt(k.wall.start.x, k.wall.start.y); at[k.wall.end] = Pt(k.wall.end.x, k.wall.end.y) }
+                        is Pick.OfWall -> { at[k.wall.start] = Pt(k.wall.start.x, k.wall.start.y); at[k.wall.end] = Pt(k.wall.end.x, k.wall.end.y); k.wall.control?.let { at[k.wall] = it } }
                         is Pick.OfItem -> at[k.item] = Pt(k.item.x, k.item.y)
                         is Pick.OfLabel -> at[k.label] = Pt(k.label.x, k.label.y)
                         is Pick.OfPicture -> at[k.picture] = Pt(k.picture.x, k.picture.y)
@@ -408,15 +409,21 @@ internal class PlanEditor {
     }
 
     private fun slide(wall: Wall, o: Opening, dx: Double, dy: Double) {
-        val at = Pt(wall.start.x + o.position * (wall.end.x - wall.start.x) + dx, wall.start.y + o.position * (wall.end.y - wall.start.y) + dy)
-        o.position = fitted(wall, o.width, nearestOnWall(wall, at).t)
+        val on = if (wall.control == null) wall.spot(o).middle else CurvedLine(wall).at(o.position)
+        val at = Pt(on.x + dx, on.y + dy)
+        o.position = fitted(wall, o, nearestOnWall(wall, at).t)
     }
 
     /** Where the middle of an opening can be, for all of it to be on the wall. */
-    private fun fitted(wall: Wall, width: Double, t: Double): Double {
+    private fun fitted(wall: Wall, o: Opening, t: Double): Double {
+        if (wall.control != null) {
+            val line = CurvedLine(wall)
+            if (line.long < 1e-6) return t
+            return wall.spot(Opening(o.id, o.type, t, o.width), line).let { (it.from + it.to) / 2 / line.long }
+        }
         val length = distance(wall.start, wall.end)
         if (length < 1e-6) return t
-        val half = width / 2 / length
+        val half = o.width / 2 / length
         return if (half >= 0.5) 0.5 else t.coerceIn(half, 1 - half)
     }
 
@@ -434,6 +441,7 @@ internal class PlanEditor {
             val y = ay + (at.y - ay) * by
             when (thing) {
                 is Corner -> { thing.x = x; thing.y = y }
+                is Wall -> thing.control = Pt(x, y)
                 is Item -> { thing.x = x; thing.y = y }
                 is Label -> { thing.x = x; thing.y = y }
                 is RefImage -> { thing.x = x; thing.y = y; val size = d.sizes.getValue(thing); thing.width = max(20.0, size.x * by); thing.height = max(20.0, size.y * by) }
@@ -680,9 +688,11 @@ internal class PlanEditor {
             }
             is Pick.OfOpening -> if (width.ok()) {
                 remember()
-                val length = distance(p.wall.start, p.wall.end)
-                p.opening.width = max(SCALE, min(length, width!! * SCALE))
-                p.opening.position = fitted(p.wall, p.opening.width, p.opening.position)
+                val wanted = max(SCALE, width!! * SCALE)
+                // Straight across a curve, never wider than fits on it.
+                p.opening.width = if (p.wall.control == null) max(SCALE, min(distance(p.wall.start, p.wall.end), wanted))
+                else p.wall.spot(Opening(p.opening.id, p.opening.type, p.opening.position, wanted)).width.let { if (it < wanted - 1) it else wanted }
+                p.opening.position = fitted(p.wall, p.opening, p.opening.position)
             }
             is Pick.OfFree -> if (width.ok()) {
                 remember()

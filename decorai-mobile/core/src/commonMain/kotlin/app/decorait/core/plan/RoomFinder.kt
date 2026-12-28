@@ -8,7 +8,7 @@ import kotlin.math.min
 
 // Which rooms the walls enclose, and whose name is whose: the web app's src/planGeometry.js, step for step.
 
-internal class Room(val points: List<Pt>, /** In square units of the plan. */ val area: Double, /** The plan's corners around it. */ val cornerIds: List<String> = emptyList()) {
+internal class Room(val points: List<Pt>, /** In square units of the plan. */ val area: Double, /** The plan's corners around it. */ val cornerIds: List<String> = emptyList(), /** Too small for a room, behind a curve: filled in like the walls around it. */ val solid: Boolean = false) {
     /** What the web keeps its name under: the middle of its points. */
     val key = "room-${jsRound(points.sumOf { it.x } / points.size).toLong()}-${jsRound(points.sumOf { it.y } / points.size).toLong()}"
     /** A place inside it, for its name. */
@@ -63,7 +63,11 @@ private class Segment(val a: At, val b: At) {
  * the walls run, not by which corners they share: walls that cross, end on
  * each other or lie on top of each other make rooms too.
  */
-internal fun Plan.rooms(): List<Room> {
+internal fun Plan.rooms(): List<Room> = spaces().filter { !it.solid }
+
+/** The rooms, and the small spaces behind curves that nothing opens into, as across the corner of a crossroads. */
+internal fun Plan.spaces(): List<Room> {
+    val bends = walls.any { it.control != null }
     val nodes = mutableListOf<Node>()
     val cells = HashMap<Pair<Long, Long>, MutableList<Node>>()
     fun nodeAt(p: At): Node {
@@ -122,19 +126,35 @@ internal fun Plan.rooms(): List<Room> {
         } while (u !== from || v !== to)
         val area = Floor.area(loop)
         // The outside of a group of walls is walked the other way round.
-        if (area <= 0 || area < SMALLEST_ROOM) continue
+        if (area <= 0 || area < SMALLEST_ROOM && !bends) continue
         val points = loop.filterIndexed { i, p ->
             val a = loop[(i - 1 + loop.size) % loop.size]
             val b = loop[(i + 1) % loop.size]
             abs((p.x - a.x) * (b.y - p.y) - (p.y - a.y) * (b.x - p.x)) > 1e-6 * distance(p, a) * distance(b, p)
         }.map { Pt(it.x, it.y) }
-        found += Room(points, area, loop.flatMap { it.cornerIds })
+        val solid = bends && isSolid(points, area)
+        if (area < SMALLEST_ROOM && !solid) continue
+        found += Room(points, area, loop.flatMap { it.cornerIds }, solid)
     }
     // An outline drawn around all the rooms, as imported plans have, isn't one of them.
     return found.filter { r -> found.sumOf { if (it !== r && it.area < r.area && inside(it.middle, r.points)) it.area else 0.0 } < r.area * 0.98 }
 }
 
 private const val SMALLEST_ROOM = SCALE * SCALE * 2
+
+private fun Plan.isSolid(points: List<Pt>, area: Double): Boolean {
+    if (area > SMALLEST_ROOM * 5) return false
+    val off = TOUCH * 2
+    fun within(x: Double, y: Double) = inside(Pt(x, y), points)
+    // The side of a curve its corner was on.
+    val behind = walls.any { w ->
+        val c = w.control ?: return@any false
+        val m = CurvedLine(w).at(0.5)
+        val long = distance(c, m)
+        long > off && within(m.x + (c.x - m.x) / long * off, m.y + (c.y - m.y) / long * off)
+    }
+    return behind && walls.none { w -> w.openings.any { o -> w.spot(o).let { within(it.middle.x - it.dy * off, it.middle.y + it.dx * off) || within(it.middle.x + it.dy * off, it.middle.y - it.dx * off) } } }
+}
 
 // ── Names ───────────────────────────────────────────────────────────────────
 

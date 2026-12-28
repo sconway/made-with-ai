@@ -23,10 +23,7 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
 
     private val room = Box.around(plan.walls.flatMap { listOf(it.start, it.end) })
     private val doors = plan.walls.flatMap { w ->
-        val dx = w.end.x - w.start.x
-        val dy = w.end.y - w.start.y
-        val length = distance(w.start, w.end)
-        w.openings.filter { it.type == "door" }.map { o -> Door(w.start.x + o.position * dx, w.start.y + o.position * dy, if (length > 0) -dy / length else 0.0, if (length > 0) dx / length else 0.0, atan2(dy, dx)) }
+        w.openings.filter { it.type == "door" }.map { o -> w.spot(o).let { Door(it.middle.x, it.middle.y, -it.dy, it.dx, atan2(it.dy, it.dx)) } }
     } + plan.free.filter { it.type == "door" }.map { o ->
         val x = (o.start.x + o.end.x) / 2
         val y = (o.start.y + o.end.y) / 2
@@ -36,10 +33,11 @@ internal class PlanFengShui(private val plan: Plan, private val usualWall: Doubl
         val side = if (inward < 0) -1 else 1
         Door(x, y, -sin(angle) * side, cos(angle) * side, angle)
     }
-    private val windows = plan.walls.flatMap { w -> w.openings.filter { it.type == "window" }.map { Pt(w.start.x + it.position * (w.end.x - w.start.x), w.start.y + it.position * (w.end.y - w.start.y)) } } +
+    private val windows = plan.walls.flatMap { w -> w.openings.filter { it.type == "window" }.map { w.spot(it).middle } } +
         plan.free.filter { it.type == "window" }.map { Pt((it.start.x + it.end.x) / 2, (it.start.y + it.end.y) / 2) }
     /** Walls between their openings, and what stands on none. */
     private val solid = plan.walls.flatMap { w ->
+        if (w.control != null) return@flatMap w.pieces().filter { it.openings.isEmpty() }.map { it.a to it.b }
         val length = distance(w.start, w.end)
         if (length == 0.0) return@flatMap emptyList()
         fun at(t: Double) = Pt(w.start.x + t * (w.end.x - w.start.x), w.start.y + t * (w.end.y - w.start.y))

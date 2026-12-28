@@ -39,6 +39,11 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
     fun draw(): Pixels {
         for (i in 0 until width * height) { rgba[i * 4] = 0xDD.toByte(); rgba[i * 4 + 1] = 0xE6.toByte(); rgba[i * 4 + 2] = 0xEE.toByte(); rgba[i * 4 + 3] = -1 }
         floor.walls.forEach(::wall)
+        for (points in floor.solids) points.indices.forEach { i ->
+            val a = points[i]
+            val b = points[(i + 1) % points.size]
+            face(listOf(V(a.x, a.y, 0.0), V(b.x, b.y, 0.0), V(b.x, b.y, CEILING), V(a.x, a.y, CEILING)), V(b.y - a.y, a.x - b.x, 0.0).unit(), WALL)
+        }
         for (r in floor.rooms) for ((a, b, c) in triangles(r.points)) {
             val ground = if (r === room) FLOOR else OTHER_FLOOR
             face(listOf(a, b, c).map { V(it.x, it.y, 0.0) }, V(0.0, 0.0, 1.0), ground)

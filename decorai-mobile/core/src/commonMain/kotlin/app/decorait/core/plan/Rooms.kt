@@ -55,11 +55,11 @@ internal fun Plan.bounds(): Box {
 
 /** The part of the plan a wall's opening covers, with room for a finger. */
 internal fun Wall.around(o: Opening, usual: Double): Box? {
-    val length = distance(start, end)
-    if (length < 1e-6) return null
+    val s = spot(o)
+    if (s.dx == 0.0 && s.dy == 0.0) return null
     val thick = thickness ?: usual
     val pad = max(8.0, thick)
-    return tilted(Pt(start.x + o.position * (end.x - start.x), start.y + o.position * (end.y - start.y)), (end.x - start.x) / length, (end.y - start.y) / length, o.width / 2 + pad, -thick / 2 - pad, thick / 2 + pad)
+    return tilted(s.middle, s.dx, s.dy, s.width / 2 + pad, -thick / 2 - pad, thick / 2 + pad)
 }
 
 internal fun FreeOpening.around(usual: Double): Box? {

@@ -38,8 +38,11 @@ internal fun onWall(wall: Wall, p: At): OnWall? {
     return if (t <= 0 || t >= 1) null else OnWall(wall.start.x + t * dx, wall.start.y + t * dy, t)
 }
 
-/** The nearest place on the wall. */
-internal fun nearestOnWall(wall: Wall, p: At): OnWall {
+/** The nearest place on the wall, around the curve if it bends. */
+internal fun nearestOnWall(wall: Wall, p: At): OnWall = if (wall.control == null) nearestStraight(wall, p) else CurvedLine(wall).nearest(p)
+
+/** The nearest place on the straight line between the wall's ends. */
+private fun nearestStraight(wall: Wall, p: At): OnWall {
     val length = distance(wall.start, wall.end)
     if (length == 0.0) return OnWall(wall.start.x, wall.start.y, 0.0)
     val dx = (wall.end.x - wall.start.x) / length
@@ -82,13 +85,121 @@ internal fun crossing(a: At, b: At, c: At, d: At): Pair<Double, Double>? {
     return if (t in 0.0..1.0 && u in 0.0..1.0) t to u else null
 }
 
-/** Points along a wall: two, or many when it bends. */
-internal fun Wall.path(steps: Int = 16): List<At> {
+private const val CURVE_STEPS = 16
+
+/** The wall's line as points: two, or many when it bends. Where a door or window is, it's flat. */
+internal fun Wall.path(): List<At> = if (control == null || openings.isEmpty()) curve(CURVE_STEPS) else pieces().let { p -> listOf(p[0].a) + p.map { it.b } }
+
+private fun Wall.curve(steps: Int): List<At> {
     val c = control ?: return listOf(start, end)
     return (0..steps).map { i ->
         val t = i.toDouble() / steps
         val u = 1 - t
         Pt(u * u * start.x + 2 * u * t * c.x + t * t * end.x, u * u * start.y + 2 * u * t * c.y + t * t * end.y)
+    }
+}
+
+/** A wall measured along its line, around the curve if it has one. */
+internal class CurvedLine(wall: Wall) {
+    val points = wall.curve(CURVE_STEPS * 4)
+    /** How far along each of [points] is. */
+    val ends = DoubleArray(points.size).also { for (i in 1 until points.size) it[i] = it[i - 1] + distance(points[i - 1], points[i]) }
+    val long get() = ends.last()
+
+    /** The place that share of the way along it, from 0 to 1. */
+    fun at(share: Double): Pt {
+        // Rounding can put the very end a hair past it.
+        val i = ends.indexOfFirst { it > 0 && it >= share * long }.let { if (it < 0) points.size - 1 else it }
+        val a = points[i - 1]
+        val b = points[i]
+        val piece = (ends[i] - ends[i - 1]).let { if (it == 0.0) 1.0 else it }
+        val on = share * long - ends[i - 1]
+        return Pt(a.x + (b.x - a.x) / piece * on, a.y + (b.y - a.y) / piece * on)
+    }
+
+    fun nearest(p: At): OnWall {
+        var best = OnWall(points[0].x, points[0].y, 0.0)
+        var near = Double.POSITIVE_INFINITY
+        for (i in 1 until points.size) {
+            val a = points[i - 1]
+            val b = points[i]
+            val dx = b.x - a.x
+            val dy = b.y - a.y
+            val square = dx * dx + dy * dy
+            val t = if (square == 0.0) 0.0 else (((p.x - a.x) * dx + (p.y - a.y) * dy) / square).coerceIn(0.0, 1.0)
+            val away = distance(p.x, p.y, a.x + dx * t, a.y + dy * t)
+            if (away < near) { near = away; best = OnWall(a.x + dx * t, a.y + dy * t, if (long > 0) (ends[i - 1] + (ends[i] - ends[i - 1]) * t) / long else 0.0) }
+        }
+        return best
+    }
+}
+
+/** Where a wall's door or window is: its two ends, the way it runs ([dx], [dy], one long), how wide it is, and what it takes up along the wall. */
+internal class Spot(val a: Pt, val b: Pt, val middle: Pt, val dx: Double, val dy: Double, val width: Double, val from: Double, val to: Double)
+
+/** On a curved wall it's flat, straight from one place on the curve to another, and stays within the wall's ends. */
+internal fun Wall.spot(o: Opening, line: CurvedLine? = null): Spot {
+    if (control == null) {
+        val long = distance(start, end)
+        val dx = if (long > 0) (end.x - start.x) / long else 0.0
+        val dy = if (long > 0) (end.y - start.y) / long else 0.0
+        val m = Pt(start.x + o.position * (end.x - start.x), start.y + o.position * (end.y - start.y))
+        val half = o.width / 2
+        return Spot(Pt(m.x - dx * half, m.y - dy * half), Pt(m.x + dx * half, m.y + dy * half), m, dx, dy, o.width, o.position * long - half, o.position * long + half)
+    }
+    val on = line ?: CurvedLine(this)
+    val long = on.long
+    // Around the curve it's a little further than straight across.
+    var half = min(o.width, long) / 2
+    var middle = 0.0
+    var a = Pt(start.x, start.y)
+    var b = a
+    var wide = 0.0
+    for (i in 0 until 24) {
+        middle = max(half, min(long - half, o.position * long))
+        a = on.at((middle - half) / long)
+        b = on.at((middle + half) / long)
+        wide = distance(a, b)
+        if (i == 23 || abs(wide - o.width) < 1e-4 * o.width || wide == 0.0 || wide.isNaN() || half >= long / 2 && wide < o.width) break
+        half = min(long / 2, half * o.width / wide)
+    }
+    val by = if (wide == 0.0) 1.0 else wide
+    return Spot(a, b, Pt((a.x + b.x) / 2, (a.y + b.y) / 2), (b.x - a.x) / by, (b.y - a.y) / by, wide, middle - half, middle + half)
+}
+
+/** A short straight piece of a curved wall, and the doors and windows on it: where in it, from 0 to 1, and how wide. */
+internal class WallPiece(val a: Pt, val b: Pt, val openings: List<Held>) { class Held(val of: Opening, val position: Double, val width: Double) }
+
+/** The whole of a curved wall, each door and window on a piece its own size. */
+internal fun Wall.pieces(): List<WallPiece> {
+    class Flat(val a: Pt, val b: Pt, val from: Double, val to: Double, val openings: List<Opening>)
+    class Mark(val at: Double, val p: Pt, val openings: List<Opening> = emptyList())
+    val line = CurvedLine(this)
+    val flat = mutableListOf<Flat>()
+    for (f in openings.map { o -> spot(o, line).let { Flat(it.a, it.b, it.from, it.to, listOf(o)) } }.sortedBy { it.from }) {
+        // Two that overlap share a piece.
+        val last = flat.lastOrNull()?.takeIf { f.from < it.to - 0.01 }
+        if (last == null) { flat += f; continue }
+        val further = if (f.to > last.to) f else last
+        flat[flat.size - 1] = Flat(last.a, further.b, last.from, further.to, last.openings + f.openings)
+    }
+    // The curve between them, with no slivers beside them.
+    val marks = mutableListOf<Mark>()
+    val near = line.long / CURVE_STEPS / 4
+    for (i in line.points.indices step 4) {
+        val at = line.ends[i]
+        val room = if (i == 0 || i == line.points.size - 1) 0.01 else near
+        if (flat.all { at < it.from - room || at > it.to + room }) marks += Mark(at, Pt(line.points[i].x, line.points[i].y))
+    }
+    for (f in flat) { marks += Mark(f.from, f.a, f.openings); marks += Mark(f.to, f.b) }
+    marks.sortBy { it.at }
+    return marks.zipWithNext { a, b ->
+        val across = distance(a.p, b.p).let { if (it == 0.0) 1.0 else it }
+        WallPiece(a.p, b.p, a.openings.map { o ->
+            if (a.openings.size == 1) return@map WallPiece.Held(o, 0.5, across)
+            val s = spot(o, line)
+            WallPiece.Held(o, ((s.middle.x - a.p.x) * (b.p.x - a.p.x) + (s.middle.y - a.p.y) * (b.p.y - a.p.y)) / (across * across), s.width)
+        })
     }
 }
 
@@ -337,7 +448,8 @@ internal class Snapping(private val plan: Plan) {
         var best: Pair<Pt, OnWall>? = null
         var half = 0.0
         for (wall in plan.walls) for (c in moved.cornersAround()) {
-            val on = nearestOnWall(wall, c)
+            // As the web has it, a curved wall holds furniture as if it were straight.
+            val on = nearestStraight(wall, c)
             val d = distance(on, c)
             if (d < near) { near = d; best = c to on; half = (wall.thickness ?: plan.wallThickness) / 2 }
         }

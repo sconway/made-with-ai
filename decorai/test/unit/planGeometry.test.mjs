@@ -712,3 +712,11 @@ test('rounding a crossroads moves a door along its wall, off the solid corner', 
   assert.deepEqual(p.walls.filter((w) => w.openings.length).map((w) => w.id), ['w0']);
   assert.equal(findSolids(p.walls, LEAST).length, 1);
 });
+
+test('a door at the very end of a curve stays there, however its length rounds', () => {
+    // One whose length, halved and added up again, came out a hair past its end
+    const wall = { start: { x: 0, y: 0 }, end: { x: 237.56, y: 41.7 }, control: { x: 476.79, y: 309.91 }, openings: [] };
+    const { b, from, to } = openingOn(wall, { position: 0.77, width: 160.98 }), { long } = alongWall(wall);
+    assert.ok(Math.hypot(b.x - wall.end.x, b.y - wall.end.y) < 0.01, JSON.stringify(b));
+    assert.ok(from >= 0 && Math.abs(to - long) < 0.01, `${from} to ${to} of ${long}`);
+});

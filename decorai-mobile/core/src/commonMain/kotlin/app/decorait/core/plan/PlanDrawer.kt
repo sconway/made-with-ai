@@ -18,8 +18,9 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
     var files: Map<String, String> = emptyMap()
 
     private var known: List<Room>? = null
+    private val spaces get() = known ?: plan.spaces().also { known = it }
     /** The rooms, worked out once until [changed]. */
-    val rooms get() = known ?: plan.rooms().also { known = it }
+    val rooms get() = spaces.filter { !it.solid }
     fun changed() { known = null }
 
     /** The plan itself. [picked] are drawn in the accent; [finished] is for a file, with the web's sizes for words. */
@@ -31,12 +32,14 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         // Over a drawing or a picture, the web's color, which what's beneath shows through.
         rooms.forEachIndexed { i, r -> shape(r.points, fill = if (plan.pictures.isEmpty()) tint((i * 47 + 200) % 360) else 0x0D6366F1) }
         val ink = if (finished) INK else Tokens.textSecondary
+        for (s in spaces) if (s.solid) shape(s.points, fill = ink)
         for (w in plan.walls) {
             val color = if (w.id in picked) PICKED else ink
             val c = w.control
-            path(if (c == null) listOf(0.0, w.start.x, w.start.y, 1.0, w.end.x, w.end.y) else listOf(0.0, w.start.x, w.start.y, 2.0, c.x, c.y, w.end.x, w.end.y), stroke = color, width = w.thickness ?: usualWall, round = true)
+            // Flat where a door or window is, and otherwise a true curve.
+            path(if (c == null || w.openings.isNotEmpty()) w.path().flatMapIndexed { i, p -> listOf(if (i == 0) 0.0 else 1.0, p.x, p.y) } else listOf(0.0, w.start.x, w.start.y, 2.0, c.x, c.y, w.end.x, w.end.y), stroke = color, width = w.thickness ?: usualWall, round = true)
         }
-        for (w in plan.walls) if (w.control == null) for (o in w.openings) opening(w, o, o.id in picked)
+        for (w in plan.walls) for (o in w.openings) opening(w, o, o.id in picked)
         for (o in plan.free) free(o, o.id in picked)
         for (f in furniture) item(f)
         if (finished) {
@@ -76,12 +79,13 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
 
     private fun Sketch.opening(w: Wall, o: Opening, picked: Boolean) {
         val thick = w.thickness ?: usualWall
-        val half = o.width / 2
-        at(w.start.x + o.position * (w.end.x - w.start.x), w.start.y + o.position * (w.end.y - w.start.y), degrees(w.end.y - w.start.y, w.end.x - w.start.x)) {
+        val s = w.spot(o)
+        val half = s.width / 2
+        at(s.middle.x, s.middle.y, if (w.control == null) degrees(w.end.y - w.start.y, w.end.x - w.start.x) else degrees(s.dy, s.dx)) {
             when (o.type) {
                 "door" -> {
-                    rect(-half, -thick / 2 - 1, o.width, thick + 2, WHITE, if (picked) PICKED else Tokens.textSecondary, if (picked) 3.0 else 2.0)
-                    swing(o.width, half, o.swingRight, o.swingInvert, 2.0)
+                    rect(-half, -thick / 2 - 1, s.width, thick + 2, WHITE, if (picked) PICKED else Tokens.textSecondary, if (picked) 3.0 else 2.0)
+                    swing(s.width, half, o.swingRight, o.swingInvert, 2.0)
                 }
                 "garage" -> garage(half, thick, if (picked) PICKED else INK, if (picked) 3.0 else 1.0, MUTED, 0.6)
                 else -> window(half, thick, picked)

@@ -185,7 +185,8 @@ export function alongWall(wall) {
     return {
         long, points, ends,
         at(share) {
-            const i = Math.max(1, ends.findIndex((end) => end > 0 && end >= share * long)), a = points[i - 1], b = points[i], piece = ends[i] - ends[i - 1] || 1;
+            // Rounding can put the very end a hair past it
+            const found = ends.findIndex((end) => end > 0 && end >= share * long), i = found < 0 ? points.length - 1 : found, a = points[i - 1], b = points[i], piece = ends[i] - ends[i - 1] || 1;
             const dx = (b.x - a.x) / piece, dy = (b.y - a.y) / piece, on = share * long - ends[i - 1];
             return { x: a.x + dx * on, y: a.y + dy * on, dx, dy };
         },
@@ -258,7 +259,7 @@ export function openingOn(wall, { position, width }, line = alongWall(wall)) {
         middle = Math.max(half, Math.min(long - half, position * long));
         a = at((middle - half) / long); b = at((middle + half) / long);
         wide = Math.hypot(b.x - a.x, b.y - a.y);
-        if (Math.abs(wide - width) < 1e-4 * width || !wide || (half >= long / 2 && wide < width)) break;
+        if (i === 23 || Math.abs(wide - width) < 1e-4 * width || !wide || (half >= long / 2 && wide < width)) break;
         half = Math.min(long / 2, half * width / wide);
     }
     return {

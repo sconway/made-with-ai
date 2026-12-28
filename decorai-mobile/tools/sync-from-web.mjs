@@ -689,6 +689,45 @@ const roomViews = [planShapes.one, planShapes.two, planShapes.slanted, planShape
     rooms: built.rooms.map((r) => ({ name: r.name, views: room3d.viewpointsFor(built, r).map((v) => ({ x: v.pos.x, y: v.pos.y, lx: v.look.x, ly: v.look.y, fov: v.fov, label: v.label, brief: room3d.roomBrief(built, r, v) })) })) };
 });
 
+// ── Curved walls ──
+// In a file of their own, after everything that uses rnd().
+const curved = (() => {
+  let n = 7;
+  const some = (from, to) => { n = (n * 48271) % 2147483647; return Math.round((from + (n / 2147483647) * (to - from)) * 100) / 100; };
+  const kinds = ['door', 'window', 'garage'];
+  const lone = Array.from({ length: 40 }, (_, i) => plan([[0, 0], [some(150, 700), some(-200, 200)]], [[0, 1, Array.from({ length: i % 4 }, (_, j) => [kinds[(i + j) % 3], some(0, 1), some(50, 260)]), [some(-100, 600), some(-500, 500)]]]));
+  const across = (cut, on = [[], []], also = []) => plan([[0, 0], [600 - cut, 0], [600, 0], [600, cut], [600, 500], [0, 500]], [[0, 1], [1, 2, on[0]], [2, 3, on[1]], [3, 4], [4, 5], [5, 0], [1, 3, also, [600, 0]]]);
+  const curvedRoom = (openings, more) => { const s = box(700, 600, [openings, [], [['door', 0.3, 150]], []], more); s.walls[0].control = { x: 300, y: -260 }; return s; };
+  return [
+    ...lone, across(100), across(60), across(170), across(180), across(300), across(100, [[['door', 0.5, 60]], []]), across(150, [[], []], [['window', 0.5, 80]]),
+    // A round corner bulging out, and one whose space is behind it in the next room.
+    plan([[0, 0], [500, 0], [600, 100], [600, 500], [0, 500]], [[0, 1], [1, 2, [['window', 0.5, 90]], [600, 0]], [2, 3], [3, 4], [4, 0]]),
+    curvedRoom([['window', 0.5, 250], ['door', 0.12, 150]]), curvedRoom([['door', 0.4, 200], ['window', 0.5, 150]]), curvedRoom([['garage', 0.98, 400]]),
+    curvedRoom([['door', 0.25, 150], ['window', 0.7, 200]], { furniture: [piece('queen-bed', 200, 60), piece('desk', 420, 420), piece('sofa', 120, -150)] }),
+    curvedRoom([['door', 0.6, 150]], { furniture: [piece('sofa', 330, -170), piece('coffee-table', 300, 200), piece('bookshelf', 20, 300, 90)] }),
+  ].map((state) => {
+    openPlan(state);
+    const built = editor('buildRenderPlan(arg)', (p, r) => room3d.inferRoomName(p, r) || '');
+    const pairs = (points) => points.map(({ x, y }) => [x, y]);
+    return {
+      state, spots: editor('walls.flatMap((w) => w.openings.map((o) => { const s = openingOn(w, o); return [s.a.x, s.a.y, s.b.x, s.b.y, s.width, s.from, s.to]; }))'),
+      paths: editor('walls.map((w) => wallPoints(w))').map(pairs),
+      nearest: [[50, 40], [300, -100], [580, 30]].map(([x, y]) => editor('walls.map((w) => { const n = nearestOnWall(w, arg); return [n.x, n.y, n.t]; })', { x, y })),
+      slid: editor('walls.flatMap((w) => w.control ? w.openings.map((o) => [0, 0.2, 0.9, 1].map((t) => clampOpeningPositionOnWall(w, o, t))) : [])'),
+      rooms: editor('findEnclosedRoomFaces().map((r) => ({ key: r.key, area: r.areaPx }))'), solids: editor('solidSpaces().map((r) => r.points)').map(pairs),
+      walls: built.walls.map((w) => ({ from: [w.a.x, w.a.y], to: [w.b.x, w.b.y], holes: w.openings.map((o) => [o.type, o.position, o.width]) })), blocks: built.solids.map(pairs),
+      feng: (() => { const r = editor('analyzeFengShui()'); return { score: r.overallScore, advice: r.suggestions.map((a) => [a.furnitureName, a.principle, a.description, a.priority]) }; })(),
+    };
+  });
+})();
+const curveTests = `${NOTE}package app.decorait.core
+
+/** JSON: plans with curved walls, and what the web editor makes of them. */
+internal val CURVE_VECTORS: String = listOf(
+${JSON.stringify(curved).match(/[\s\S]{1,12000}/g).map((c) => `    ${str(c)},`).join('\n')}
+).joinToString("")
+`;
+
 // ── Woodworking ──
 const woodBody = woodSource.replace(/^import .*$/gm, '').match(/^([\s\S]*?)const WoodworkingEditor = \(\(\) => \{([\s\S]*?)\n    return \{ init, show/);
 if (!woodBody) throw new Error('Could not read the editor out of woodworking/editor.js');
@@ -960,6 +999,7 @@ const files = {
   'core/src/commonMain/kotlin/app/decorait/core/wood/WoodCatalog.kt': woodCatalog,
   'core/src/commonMain/kotlin/app/decorait/core/plan/read/PdfTables.kt': pdfTables,
   'core/src/commonTest/kotlin/app/decorait/core/WebVectors.kt': tests,
+  'core/src/commonTest/kotlin/app/decorait/core/CurveVectors.kt': curveTests,
 };
 const check = process.argv.includes('--check');
 let stale = 0;
