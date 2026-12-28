@@ -6399,3 +6399,48 @@ test('furniture on a plan that opens before its drawings are in gets them when t
   await shot(page, 'opened');
   expect(seen.errors).toEqual([]);
 });
+
+/** Wall lengths and doors that aren't wholly on the canvas. */
+const cutOff = (page) => page.evaluate(() => {
+  const area = document.getElementById('layout-canvas-wrapper').getBoundingClientRect();
+  return [...document.querySelectorAll('#dimensions-layer text, .door-element')].filter((el) => {
+    const b = el.getBoundingClientRect();
+    return b.left < area.left || b.right > area.right || b.top < area.top || b.bottom > area.bottom;
+  }).map((el) => el.textContent || 'door');
+});
+/** A room `w` by `h` feet with a door opening outward in each wall, drawn away from the start. */
+function doorsAllRound(w, h, more = {}) {
+  const at = [[0, 0], [w, 0], [w, h], [0, h]].map(([x, y], i) => ({ id: `c${i}`, x: x * 50 - 900, y: y * 50 - 1400, wallIds: [] }));
+  return { corners: at, walls: at.map((_, i) => ({ id: `w${i}`, startId: `c${i}`, endId: `c${(i + 1) % 4}`, openings: [{ id: `d${i}`, type: 'door', position: 0.25, width: 150, ...more }] })) };
+}
+
+test('Fit leaves space for wall lengths and open doors, in any shape of plan and window', async ({ page }) => {
+  const seen = await openEditor(page);
+  const plans = [[21, 15.5], [60, 12], [10, 45], [6, 6], [150, 90]].flatMap(([w, h]) => [doorsAllRound(w, h), doorsAllRound(w, h, { swingInvert: true, double: w > 20 })]);
+  for (const size of [{ width: 1440, height: 900 }, { width: 702, height: 941 }, { width: 375, height: 740 }]) {
+    await page.setViewportSize(size);
+    for (const plan of plans) {
+      await load(page, plan);
+      expect(await cutOff(page), `opened at ${size.width}`).toEqual([]);
+      await page.locator('#zoom-fit-btn').click();
+      expect(await cutOff(page), `Fit at ${size.width}`).toEqual([]);
+      // Again changes nothing: it has settled
+      const level = await page.locator('#zoom-level').textContent();
+      await page.locator('#zoom-fit-btn').click();
+      expect(await page.locator('#zoom-level').textContent()).toBe(level);
+    }
+    // And it's still as big as there's room for
+    await load(page, doorsAllRound(21, 15.5));
+    const [[left], [right]] = [await at(page, -18, -28), await at(page, 3, -28)], area = await page.locator('#layout-canvas-wrapper').boundingBox();
+    expect((right - left) / area.width).toBeGreaterThan(size.width < 500 ? 0.5 : 0.55);
+    await shot(page, `fit-${size.width}`);
+  }
+  // With lengths turned off there's no space kept for them
+  await page.setViewportSize({ width: 702, height: 941 });
+  await load(page, square());
+  const small = parseInt(await page.locator('#zoom-level').textContent(), 10);
+  await page.locator('#show-dimensions').evaluate((el) => el.click());
+  await page.locator('#zoom-fit-btn').click();
+  expect(parseInt(await page.locator('#zoom-level').textContent(), 10)).toBeGreaterThanOrEqual(small);
+  expect(seen.errors).toEqual([]);
+});

@@ -2357,7 +2357,7 @@ const FloorPlanEditor = (() => {
         showFengShuiMessage(`Imported ${parts.join(', ')}${size}. The original drawing is kept underneath.${note}`);
     }
 
-    /** Zoom and pan so everything on the canvas is in view, at least `feet` of it across. */
+    /** Zoom and pan so everything on the canvas is in view, wall lengths and open doors as well, and at least `feet` of it across. */
     function fitToContent(feet = 1) {
         const wrapper = document.getElementById('layout-canvas-wrapper');
         const points = [
@@ -2377,17 +2377,36 @@ const FloorPlanEditor = (() => {
         }
         let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
         const addPt = (x, y) => { minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y); };
-        points.forEach(p => addPt(p.x, p.y));
-        const w = Math.max(maxX - minX, feet * scale), h = Math.max(maxY - minY, feet * scale);
-        const limits = getZoomLimits();
-        zoom = Math.max(limits.min, Math.min(limits.max, Math.min(wrapper.clientWidth / w, wrapper.clientHeight / h) * 0.85));
-        panOffset = {
-            x: wrapper.clientWidth / 2 - (minX + maxX) / 2 * zoom,
-            y: wrapper.clientHeight / 2 - (minY + maxY) / 2 * zoom
+        const toPlan = document.getElementById('floor-plan-group').getScreenCTM().inverse();
+        const addDrawn = (el) => {
+            const b = el.getBBox(), on = toPlan.multiply(el.getScreenCTM());
+            for (const x of [b.x, b.x + b.width]) for (const y of [b.y, b.y + b.height]) {
+                const p = new DOMPoint(x, y).matrixTransform(on);
+                addPt(p.x, p.y);
+            }
         };
-        const zoomLevelEl = document.getElementById('zoom-level');
-        if (zoomLevelEl) zoomLevelEl.textContent = Math.round(zoom * 100) + '%';
-        applyTransform();
+        points.forEach(p => addPt(p.x, p.y));
+        wallsLayer.querySelectorAll('.door-element').forEach(addDrawn);
+        const bare = [minX, minY, maxX, maxY], limits = getZoomLimits();
+        // Wall lengths keep their distance on screen, so where they are depends on the zoom: a few turns settle it
+        for (let turn = 0; turn < 4; turn++) {
+            if (turn) {
+                if (!dimensionsLayer.childElementCount) break;
+                [minX, minY, maxX, maxY] = bare;
+                // Where they are on the plan at this zoom: the way to it has changed since
+                const b = dimensionsLayer.getBBox();
+                addPt(b.x, b.y);
+                addPt(b.x + b.width, b.y + b.height);
+            }
+            const w = Math.max(maxX - minX, feet * scale), h = Math.max(maxY - minY, feet * scale);
+            zoom = Math.max(limits.min, Math.min(limits.max, Math.min(wrapper.clientWidth / w, wrapper.clientHeight / h) * (turn ? 0.94 : 0.85)));
+            panOffset = {
+                x: wrapper.clientWidth / 2 - (minX + maxX) / 2 * zoom,
+                y: wrapper.clientHeight / 2 - (minY + maxY) / 2 * zoom
+            };
+            applyTransform();
+        }
+        updateZoomLevelDisplay();
     }
 
     function addImageAsReference(file) {
