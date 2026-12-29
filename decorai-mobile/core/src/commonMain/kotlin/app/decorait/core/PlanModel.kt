@@ -508,6 +508,8 @@ class PlanModel internal constructor(
     /** Where they came in, to say how to get about until they have. */
     private var cameIn: Pt? = null
     private var lookedFrom: Person? = null
+    /** The stairs they're on, from the floor they're leaving. */
+    private var taking: Floor.Piece? = null
     /** The finger hasn't gone anywhere yet. */
     private var tap = false
     private var glide: Job? = null
@@ -560,7 +562,7 @@ class PlanModel internal constructor(
     }
     private fun PlanState.walked(): PlanState {
         val at = person?.at ?: return copy(walking = false, walkRooms = emptyList(), walkRoom = null)
-        val new = copy(walking = true, walkRooms = walker!!.rooms.map { (key, name) -> WalkRoom(key, name) }, walkRoom = walker!!.roomAt(at)?.key, hint = if (at == cameIn) "Drag to look around · tap the floor to walk there" else "")
+        val new = copy(walking = true, walkRooms = walker!!.rooms.map { (key, name) -> WalkRoom(key, name) }, walkRoom = walker!!.roomAt(at)?.key, hint = if (at != cameIn) "" else if (walker!!.hasStairs) "Drag to look around · tap the floor or the stairs to go there" else "Drag to look around · tap the floor to walk there")
         return new.copy(described = "Walking through ${if (severalFloors) floorLabel else "the floor plan"}" + if (new.walkRoom != null) ": ${new.walkLabel}" else "")
     }
 
@@ -582,15 +584,27 @@ class PlanModel internal constructor(
 
     /** To the floor at this point of the picture, if that's what is there. */
     private fun goTo(x: Double, y: Double) {
-        val hit = scene?.hit(camera!!, x, y)?.takeIf { it.z < 0.15 } ?: return
+        val hit = scene?.hit(camera!!, x, y) ?: return
+        walker!!.flightAt(hit)?.let { return take(it) }
+        if (hit.z >= 0.15) return
         val to = walker!!.stand(Pt(hit.x, hit.y)) ?: return
-        if (distance(to, Pt(hit.x, hit.y)) <= 2) glideTo(to, min(1.6, 0.35 + distance(to, person!!.at) / 12))
+        if (distance(to, Pt(hit.x, hit.y)) <= 2) glideTo(to)
     }
 
-    private fun glideTo(to: Pt, seconds: Double) {
+    /** To the foot of the stairs, and off them on the next floor. */
+    private fun take(flight: Floor.Piece) {
+        val plan = editor.plan
+        val next = plan.levels.indexOfFirst { it.id == plan.shown } + if (flight.down) -1 else 1
+        val level = plan.levels.getOrNull(next) ?: return say("There's no floor ${if (flight.down) "below" else "above"} these stairs yet.")
+        if (Floor.of(editor.allFloors()[next], editor.usualWall).rooms.isEmpty()) return say("${level.name} has no rooms to walk through yet.")
+        val go = { taking = flight; showFloor(level.id); taking = null }
+        walker!!.foot(flight)?.let { glideTo(it, then = go) } ?: go()
+    }
+
+    private fun glideTo(to: Pt, seconds: Double = min(1.6, 0.35 + distance(to, person!!.at) / 12), then: () -> Unit = {}) {
         glide?.cancel()
         val from = person!!.at
-        if (still) return went(person!!.copy(at = to))
+        if (still) { went(person!!.copy(at = to)); return then() }
         glide = scope.launch {
             val frames = max(1, (seconds * 1000 / FRAME).roundToInt())
             for (i in 1..frames) {
@@ -598,6 +612,7 @@ class PlanModel internal constructor(
                 val t = (i.toDouble() / frames).let { it * it * (3 - 2 * it) }
                 went((person ?: return@launch).copy(at = if (i == frames) to else Pt(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)))
             }
+            then()
         }
     }
 
@@ -621,7 +636,7 @@ class PlanModel internal constructor(
         val made = FloorScene(floor, inside = if (here < main) -up else up)
         scene = made
         val stays = person?.takeIf { same }?.let { p -> w.stand(p.at)?.let { p.copy(at = it) } }
-        val to = stays ?: w.wayIn(w.biggest!!)
+        val to = stays ?: taking?.let(w::off) ?: w.wayIn(w.biggest!!)
         if (stays == null) cameIn = to.at
         person = to
         camera = made.from(to, view.first, view.second)

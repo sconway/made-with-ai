@@ -18,7 +18,7 @@ internal class Walker(private val floor: Floor) {
     /** Something that can't be walked through: its middle, which way it runs, and half its length and depth. */
     class Block(val x: Double, val y: Double, val cos: Double, val sin: Double, val w: Double, val h: Double)
 
-    val blocks: List<Block> = floor.walls.flatMap { wall ->
+    private val walls: List<Block> = floor.walls.flatMap { wall ->
         val dx = wall.b.x - wall.a.x
         val dy = wall.b.y - wall.a.y
         val long = hypot(dx, dy)
@@ -31,7 +31,9 @@ internal class Walker(private val floor: Floor) {
         }
         if (from < long) spans += from to long
         spans.map { (start, end) -> ((start + end) / 2 / long).let { Block(wall.a.x + dx * it, wall.a.y + dy * it, dx / long, dy / long, (end - start) / 2, wall.thickness / 2) } }
-    } + floor.furniture.filter { !isOutOfTheWay(it.type) && it.type != "floor-mat" }.flatMap { f ->
+    }
+
+    val blocks: List<Block> = walls + floor.furniture.filter { !isOutOfTheWay(it.type) && it.type != "floor-mat" }.flatMap { f ->
         val turn = f.rotation * PI / 180
         footprint(f.type, f.w, f.h).map { r -> rotated(Pt(f.x + r.middle.x, f.y + r.middle.y), Pt(f.x, f.y), f.rotation).let { Block(it.x, it.y, cos(turn), sin(turn), r.width / 2, r.height / 2) } }
     }
@@ -101,6 +103,57 @@ internal class Walker(private val floor: Floor) {
         }
         val middle = middleOf(room.points)
         return Person(stand(middle)?.takeIf { roomAt(it) === room } ?: middle, -PI / 2)
+    }
+
+    // ── Stairs ──────────────────────────────────────────────────────────────
+    // Up or down, a flight is taken the way its arrow on the plan points.
+
+    val hasStairs = floor.furniture.any { it.type == Plan.STAIRS }
+
+    /** The flight that something seen [at] a place is part of, and not what's beside or over it. */
+    fun flightAt(at: V): Floor.Piece? = floor.furniture.find { f ->
+        if (f.type != Plan.STAIRS) return@find false
+        val p = rotated(Pt(at.x, at.y), Pt(f.x, f.y), -f.rotation).let { Pt(it.x - f.x, it.y - f.y) }
+        Solids.of(f, floor.ceiling, open = true).any { s -> abs(p.x - s.x) <= s.w / 2 + 0.03 && abs(p.y - s.y) <= s.d / 2 + 0.03 && at.z <= s.high + 0.03 }
+    }
+
+    /** Where someone stands to take a flight, or null if there's no room to. */
+    fun foot(f: Floor.Piece) = beside(f, -1)?.at
+
+    /** Off a flight from the floor above or below: past its end or, with a wall there, to one side. Looking away from it. */
+    fun off(f: Floor.Piece): Person? {
+        beside(f, 1)?.let { return it }
+        val room = roomAt(alongFlight(f).let { (way, run) -> Pt(f.x + way.x * (run / 2 - 0.5), f.y + way.y * (run / 2 - 0.5)) }) ?: biggest
+        return room?.let(::wayIn)
+    }
+
+    /** Which way it goes, and how long it is. */
+    private fun alongFlight(f: Floor.Piece) = rotated(if (f.w >= f.h) Pt(1.0, 0.0) else Pt(0.0, -1.0), Pt(0.0, 0.0), f.rotation) to max(f.w, f.h)
+
+    /** At its start (-1) or its end (1). */
+    private fun beside(f: Floor.Piece, end: Int): Person? {
+        val (way, run) = alongFlight(f)
+        val out = Pt(way.x * end, way.y * end)
+        val wide = minOf(f.w, f.h)
+        // The middle of its last step.
+        val step = Pt(f.x + out.x * (run / 2 - 0.5), f.y + out.y * (run / 2 - 0.5))
+        val across = Pt(-out.y, out.x)
+        val ways = listOf(1.2, 0.8, 2.0).map { out to 0.5 + it } + listOf(1.0, -1.0).map { Pt(across.x * it, across.y * it) to wide / 2 + 0.8 }
+        return ways.firstNotNullOfOrNull { (to, far) ->
+            val wants = Pt(step.x + to.x * far, step.y + to.y * far)
+            val at = stand(wants)?.takeIf { distance(it, wants) <= 0.6 && roomAt(it) != null && !walled(step, it) } ?: return@firstNotNullOfOrNull null
+            Person(at, atan2(to.y, to.x))
+        }
+    }
+
+    /** There's a wall between two places. */
+    private fun walled(a: Pt, b: Pt): Boolean {
+        val looks = max(1, ceil(distance(a, b) / 0.1).toInt())
+        return (0..looks).any { i ->
+            val x = a.x + (b.x - a.x) * i / looks
+            val y = a.y + (b.y - a.y) * i / looks
+            walls.any { w -> abs((x - w.x) * w.cos + (y - w.y) * w.sin) < w.w && abs(-(x - w.x) * w.sin + (y - w.y) * w.cos) < w.h }
+        }
     }
 
     /** The one to start in. */

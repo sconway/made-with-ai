@@ -2204,6 +2204,53 @@ class CoreTest {
         app.plans.walk(still = true); assertTrue(plan.walking); app.plans.selectAll(); assertTrue(!plan.walking && plan.picked != null)
     }
 
+    @Test fun takingTheStairs() = planning {
+        fun state(stairs: String, more: String = "") = """{"corners":[{"id":"a","x":0,"y":0},{"id":"b","x":1000,"y":0},{"id":"c","x":1000,"y":1000},{"id":"d","x":0,"y":1000}],
+            "walls":[{"id":"1","startId":"a","endId":"b","openings":[]},{"id":"2","startId":"b","endId":"c","openings":[]},{"id":"3","startId":"c","endId":"d","openings":[]},{"id":"4","startId":"d","endId":"a","openings":[]}],"furniture":[$stairs]$more}"""
+        fun stairs(id: String, direction: String, rotation: Int, x: Int = 425) = """{"id":"$id","typeId":"stairs","name":"Stairs","x":$x,"y":300,"width":150,"height":400,"rotation":$rotation,"direction":"$direction"}"""
+        val up = state(stairs("t", "down", 180))
+        app.plans.openFile("house.json", """{"format":"decorait-layout","version":1,"state":${state(stairs("s", "up", 0), ""","floors":[{"id":"f0","name":"1st floor"},{"id":"f1","name":"2nd floor","plan":$up}]""")}}""".encodeToByteArray()); wait()
+        assertEquals(2, plan.floors.size)
+        fun tap(x: Double, y: Double) { app.plans.press(x, y); app.plans.lift(x, y) }
+        /** Turn around and tap here and there until they're somewhere else. */
+        var spot = Triple(0, 0.0, 0.0)
+        fun find(until: () -> Boolean) {
+            app.plans.walkTo(null)
+            repeat(12) {
+                for (y in listOf(0.55, 0.7, 0.85)) for (x in listOf(0.2, 0.5, 0.8)) {
+                    if (until()) return
+                    app.plans.walkTo(null)
+                    repeat(it) { drag(100, 100, 220, 100) }
+                    spot = Triple(it, plan.scene!!.width * x, plan.scene!!.height * y)
+                    tap(plan.scene!!.width * x, plan.scene!!.height * y)
+                }
+            }
+            assertTrue(until())
+        }
+        app.plans.open3d(); app.plans.walk(still = true)
+        assertTrue("the stairs" in plan.hint)
+        find { plan.shownLabel == "2nd floor" }
+        val (turns, x, y) = spot
+        assertTrue(plan.walking); assertTrue(plan.described.startsWith("Walking through 2nd floor"))
+        // Looking is no change to the plan, and it isn't where the room menu would have put them.
+        assertFalse(plan.canUndo)
+        val arrived = plan.scene!!.camera.toList(); app.plans.walkTo(null); assertNotEquals(arrived, plan.scene!!.camera.toList())
+        find { plan.shownLabel == "1st floor" }
+        assertTrue(plan.walking)
+        // Walking to them takes a moment, and stepping back on the way calls it off.
+        app.plans.leaveWalk(); app.plans.walk(still = false)
+        fun again() { app.plans.walkTo(null); repeat(turns) { drag(100, 100, 220, 100) }; tap(x, y); assertEquals("1st floor", plan.shownLabel) }
+        again(); app.plans.zoomOut(); wait(); assertEquals("1st floor", plan.shownLabel)
+        again(); wait(); assertEquals("2nd floor" to arrived, plan.shownLabel to plan.scene!!.camera.toList())
+        // Without the floor they go to, they say so.
+        app.plans.showFloor(plan.floors.first().id)
+        app.plans.close3d(); app.plans.deleteFloor(); app.plans.answer(""); wait()
+        assertEquals(1, plan.floors.size)
+        app.plans.open3d(); app.plans.walk(still = true)
+        find { plan.said?.startsWith("There's no floor") == true }
+        assertTrue(plan.walking)
+    }
+
     @Test fun drawingAPlan() = planning {
         assertEquals(listOf(true, true, PlanTool.WALL), listOf(plan.editing, plan.empty, plan.tool))
         app.plans.use(PlanTool.ROOM)

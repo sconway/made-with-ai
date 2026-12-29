@@ -5,6 +5,8 @@ import app.decorait.core.wood.BoardMesh
 import app.decorait.core.wood.Camera
 import app.decorait.core.wood.V3
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 import kotlinx.serialization.json.*
 import kotlin.math.PI
 import kotlin.test.*
@@ -172,6 +174,59 @@ class SceneTest {
         assertTrue(high.isNotEmpty())
         val by = 4f / BoardMesh.Sun.SIDE
         for (i in high) for (dx in listOf(-by, 0f, by)) for (dy in listOf(-by, 0f, by)) assertTrue(inside.reached(i, dx, dy).not(), "$i $dx $dy ${seen[i]}")
+    }
+
+    /** A room 20 feet square, or two with a wall across at 10 feet down, and stairs 3 by 8 in it. */
+    private fun landing(x: Double, y: Double, turned: Double = 0.0, down: Boolean = false, wall: Boolean = false, more: List<Floor.Piece> = emptyList()): Pair<Walker, Floor.Piece> {
+        fun box(top: Double, bottom: Double) = listOf(Pt(0.0, top), Pt(20.0, top), Pt(20.0, bottom), Pt(0.0, bottom))
+        fun side(a: Pt, b: Pt) = Floor.Side(a, b, 0.5, emptyList())
+        val rooms = if (wall) listOf(box(0.0, 10.0), box(10.0, 20.0)) else listOf(box(0.0, 20.0))
+        val flight = Floor.Piece(Plan.STAIRS, x, y, 3.0, 8.0, turned, down)
+        val around = box(0.0, 20.0).let { c -> c.indices.map { side(c[it], c[(it + 1) % 4]) } }
+        return Walker(Floor(rooms.mapIndexed { i, r -> Floor.Space("$i", "", r) }, around + if (wall) listOf(side(Pt(0.0, 10.0), Pt(20.0, 10.0))) else emptyList(), listOf(flight) + more)) to flight
+    }
+
+    @Test fun stairsAreTakenTheWayTheyPoint() {
+        for (turned in listOf(0.0, 90.0, 180.0, 270.0)) for (down in listOf(false, true)) {
+            val (w, f) = landing(10.0, 10.0, turned, down)
+            // Unturned they go up the plan.
+            val way = rotated(Pt(0.0, -1.0), Pt(0.0, 0.0), turned)
+            val off = w.off(f)!!
+            val foot = w.foot(f)!!
+            assertEquals(5.2, (off.at.x - 10) * way.x + (off.at.y - 10) * way.y, 1e-6, "$turned $down")
+            assertEquals(-5.2, (foot.x - 10) * way.x + (foot.y - 10) * way.y, 1e-6, "$turned $down")
+            assertEquals(1.0, cos(off.turn) * way.x + sin(off.turn) * way.y, 1e-9)
+        }
+    }
+
+    @Test fun stairsThatEndAtAWallAreLeftToOneSide() {
+        // Against the wall at the top of the plan, and then with a wall between them and the next room.
+        for (wall in listOf(false, true)) {
+            val (w, f) = landing(10.0, if (wall) 14.3 else 4.3, wall = wall)
+            val off = w.off(f)!!
+            assertEquals(2.3, abs(off.at.x - 10), 1e-6)
+            assertEquals(1.0, abs(cos(off.turn)), 1e-9)
+            assertEquals(if (wall) "1" else "0", w.roomAt(off.at)!!.key)
+            assertEquals(off.at, w.stand(off.at))
+        }
+        // In a corner there's one side left.
+        val (corner, f) = landing(1.8, 4.3)
+        assertTrue(corner.off(f)!!.at.x > 3.3)
+        // Shut in on every side, they still get to the room it's in.
+        val (shut, g) = landing(1.8, 4.3, more = listOf(Floor.Piece("wardrobe", 5.5, 4.0, 4.0, 8.0, 0.0)))
+        assertEquals("0", shut.roomAt(shut.off(g)!!.at)!!.key)
+    }
+
+    @Test fun aTapOnTheStairsIsNotOneBesideThem() {
+        val (w, f) = landing(10.0, 10.0)
+        assertSame(f, w.flightAt(V(10.0, 13.5, 0.5)))
+        assertSame(f, w.flightAt(V(8.5, 7.0, 3.0)))
+        for (at in listOf(V(10.0, 13.9, 6.0), V(8.0, 10.0, 0.0), V(10.0, 15.0, 0.0), V(10.0, 10.0, 8.5))) assertNull(w.flightAt(at), "${at.x} ${at.y} ${at.z}")
+        // Those down are a dark opening in the floor.
+        val (low, g) = landing(10.0, 10.0, down = true)
+        assertSame(g, low.flightAt(V(10.0, 10.0, 0.03)))
+        assertNull(low.flightAt(V(10.0, 10.0, 1.0)))
+        assertFalse(Walker(floor()).hasStairs)
     }
 
     @Test fun floorPicturesSuitTheChip() {
