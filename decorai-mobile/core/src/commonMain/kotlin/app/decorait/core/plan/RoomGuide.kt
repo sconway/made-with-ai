@@ -15,7 +15,7 @@ import kotlin.math.tan
  * (renderGuide in src/room3d/scene.js); here the phone's own processor does,
  * with the same sizes, colors and lights.
  */
-internal class RoomGuide(floor: Floor, private val room: Floor.Space, private val view: RoomView, private val width: Int = WIDTH, private val height: Int = HEIGHT) : FloorBlocks(floor, stand = view.at) {
+internal class RoomGuide(floor: Floor, private val room: Floor.Space, private val view: RoomView, private val width: Int = WIDTH, private val height: Int = HEIGHT) : FloorBlocks(floor, stand = if (view.own) null else view.at) {
     /** A flat shape in the room, facing out of what it's on, its color, and the piece of furniture it's part of. */
     class Face(val shape: List<V>, val facing: V, val color: Int, val piece: Floor.Piece?)
 
@@ -25,9 +25,10 @@ internal class RoomGuide(floor: Floor, private val room: Floor.Space, private va
     private var piece: Floor.Piece? = null
     private val faces = mutableListOf<Face>()
     private val near = FloatArray(width * height)
-    private val eye = V(view.at.x, view.at.y, EYE)
-    private val ahead = V(view.look.x - view.at.x, view.look.y - view.at.y, 0.0).unit()
-    private val right = V(-ahead.y, ahead.x, 0.0)
+    private val eye = view.eye
+    private val ahead = view.ahead
+    private val right = view.right
+    private val up = view.up
     private val lens = width / 2.0 / tan(view.fov * PI / 360)
     private val lamp = RoomViews.centroid(room.points).let { V(it.x, it.y, ceiling - 1) }
 
@@ -70,22 +71,23 @@ internal class RoomGuide(floor: Floor, private val room: Floor.Space, private va
 
     /** One flat shape, cut off just in front of the camera. */
     override fun face(shape: List<V>, facing: V, paint: Paint) {
+        if (view.within(shape, facing)) return
         if (whose != null) faces += Face(shape, facing, paint.hex, piece)
         if (paint.clear && facing.dot(eye - shape[0]) < 0) return
-        val seen = shape.map { p -> val d = p - eye; V(d.dot(right), d.z, d.dot(ahead)) }
+        val seen = shape.map { p -> val d = p - eye; V(d.dot(right), d.dot(up), d.dot(ahead)) }
         val cut = ArrayList<V>(seen.size + 1)
         for (i in seen.indices) {
             val a = seen[i]
             val b = seen[(i + 1) % seen.size]
-            if (a.z >= CLOSE) cut += a
-            if ((a.z >= CLOSE) != (b.z >= CLOSE)) { val t = (CLOSE - a.z) / (b.z - a.z); cut += V(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, CLOSE) }
+            if (a.z >= view.near) cut += a
+            if ((a.z >= view.near) != (b.z >= view.near)) { val t = (view.near - a.z) / (b.z - a.z); cut += V(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, view.near) }
         }
         if (cut.size < 3) return
         val n = if (facing.dot(eye - shape[0]) >= 0) facing else V(-facing.x, -facing.y, -facing.z)
         // Everything but the lamp lights all of a flat shape alike.
-        val up = 0.5 * n.z + 0.5
+        val above = 0.5 * n.z + 0.5
         val sun = max(0.0, n.dot(SUN)) * 0.55
-        val even = DoubleArray(3) { (GROUND_LIGHT[it] + (1 - GROUND_LIGHT[it]) * up) * 1.35 + 0.35 + sun * SUN_COLOR[it] }
+        val even = DoubleArray(3) { (GROUND_LIGHT[it] + (1 - GROUND_LIGHT[it]) * above) * 1.35 + 0.35 + sun * SUN_COLOR[it] }
         for (i in 1 until cut.size - 1) triangle(cut[0], cut[i], cut[i + 1], n, even, paint)
     }
 
@@ -109,13 +111,14 @@ internal class RoomGuide(floor: Floor, private val room: Floor.Space, private va
             whose?.let { it[i] = piece; continue }
             val z = 1 / inverse
             val sx = (px - width / 2) / lens * z
-            val lx = lamp.x - (eye.x + ahead.x * z + right.x * sx)
-            val ly = lamp.y - (eye.y + ahead.y * z + right.y * sx)
-            val lz = lamp.z - (eye.z + (height / 2 - py) / lens * z)
+            val sy = (height / 2 - py) / lens * z
+            val lx = lamp.x - (eye.x + ahead.x * z + right.x * sx + up.x * sy)
+            val ly = lamp.y - (eye.y + ahead.y * z + right.y * sx + up.y * sy)
+            val lz = lamp.z - (eye.z + ahead.z * z + up.z * sy)
             val far = max(0.1, lx * lx + ly * ly + lz * lz)
             val lit = max(0.0, (n.x * lx + n.y * ly + n.z * lz) / sqrt(far)) * 2.2 / far.pow(0.6)
             // Farther off, a dot covers more floor, and more still away from the camera.
-            paint.picture?.at(lamp.x - lx, lamp.y - ly, z / lens, z * z / (lens * EYE), ahead.x, ahead.y, spot)
+            paint.picture?.at(lamp.x - lx, lamp.y - ly, z / lens, z * z / (lens * eye.z), view.along.x, view.along.y, spot)
             val own = if (paint.picture == null) paint.color else spot
             for (k in 0..2) {
                 val color = shown(own[k] * (even[k] + lit * LAMP[k]) / PI + (paint.glow?.get(k) ?: 0.0))
@@ -133,7 +136,6 @@ internal class RoomGuide(floor: Floor, private val room: Floor.Space, private va
         const val EYE = 4.75
         /** How much of glass is seen. */
         private const val CLEAR = 0.35
-        private const val CLOSE = 0.05
 
         private val SCREEN = ByteArray(4097) { val c = it / 4096.0; ((if (c <= 0.0031308) c * 12.92 else 1.055 * c.pow(1 / 2.4) - 0.055) * 255 + 0.5).toInt().toByte() }
         private fun shown(light: Double) = SCREEN[(light.coerceIn(0.0, 1.0) * 4096).toInt()]

@@ -52,6 +52,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -290,7 +291,7 @@ private fun Editor(state: PlanState, plans: PlanModel, rooms: RoomModel, onOpenF
             }
             Row(Modifier.weight(1f)) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
-                    Paper(state, plans, Modifier.weight(1f).fillMaxWidth())
+                    Paper(state, plans, rooms::open, Modifier.weight(1f).fillMaxWidth())
                     if (!wide && state.scene == null) Box(Modifier.fillMaxWidth().background(Color(T.bgSecondary)).imePadding()) { Part(state, plans) { furniture = true } }
                 }
                 if (wide && state.scene == null) Column(Modifier.width(320.dp).fillMaxHeight().background(Color(T.bgSecondary))) {
@@ -373,7 +374,7 @@ internal fun Modifier.fingers(press: (Double, Double) -> Unit, moveTo: (Double, 
 }
 
 @Composable
-private fun Paper(state: PlanState, plans: PlanModel, modifier: Modifier) {
+private fun Paper(state: PlanState, plans: PlanModel, onRender: () -> Unit, modifier: Modifier) {
     val density = LocalDensity.current
     val pen = remember { PlanPen() }
     val pictures = tracedPictures(state.base)
@@ -397,6 +398,7 @@ private fun Paper(state: PlanState, plans: PlanModel, modifier: Modifier) {
             Text(state.hint, color = Color(T.textSecondary), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
         } else if (state.hint.isNotEmpty()) Text(state.hint, Modifier.align(Alignment.TopStart).padding(T.space2.dp).widthIn(max = 260.dp).background(Color.White.copy(alpha = 0.8f)), color = Color(T.textSecondary), style = MaterialTheme.typography.bodySmall)
         Column(Modifier.align(Alignment.BottomStart).padding(T.space2.dp), Arrangement.spacedBy(T.space2.dp)) {
+            if (state.walking) Button(onRender, Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.medium) { Text("Render this view") }
             if (state.scene != null && state.canWalk) Walking(state, plans)
             Row(horizontalArrangement = Arrangement.spacedBy(T.space2.dp)) {
                 Floors(state, plans, Modifier)

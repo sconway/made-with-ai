@@ -220,7 +220,7 @@ private struct PlanEditorView: View {
                 if flat { tools }
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
-                        Paper(plans: plans)
+                        Paper(plans: plans) { renders.model.open() }
                         if !wide, flat {
                             ScrollView { PartPanel(plans: plans) { sheet = .furniture }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 } }
                                 .scrollBounceBehavior(.basedOnSize)
@@ -313,6 +313,7 @@ private struct PlanEditorView: View {
 
 private struct Paper: View {
     let plans: PlanStore
+    let onRender: () -> Void
     @State private var pictures: [String: UIImage] = [:]
     private var state: PlanState { plans.state }
 
@@ -344,6 +345,10 @@ private struct Paper: View {
         }
         .overlay(alignment: .bottomLeading) {
             VStack(alignment: .leading, spacing: 0) {
+                if state.walking {
+                    Button("Render this view", systemImage: "camera", action: onRender).buttonStyle(Pill(look: .filled))
+                        .padding([.leading, .bottom], T.shared.space2.pt).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                }
                 if state.scene != nil, state.canWalk { walking }
                 HStack(spacing: 0) { FloorsMenu(plans: plans); solid }
             }

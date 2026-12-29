@@ -30,6 +30,8 @@ import app.decorait.core.plan.PlanUnit
 import app.decorait.core.plan.Pt
 import app.decorait.core.plan.Room
 import app.decorait.core.plan.RefImage
+import app.decorait.core.plan.RoomGuide
+import app.decorait.core.plan.RoomView
 import app.decorait.core.plan.SCALE
 import app.decorait.core.plan.Snaps
 import app.decorait.core.plan.USUAL_WALL
@@ -530,6 +532,19 @@ class PlanModel internal constructor(
         val to = w.wayIn(w.room(key) ?: w.biggest ?: return)
         cameIn = to.at
         went(to)
+    }
+
+    /** What someone walking sees, as a view to render, and the key of the room it's of. */
+    internal fun ownView(): Pair<String, RoomView>? {
+        val p = person ?: return null
+        val w = walker ?: return null
+        glide?.cancel()
+        fun ahead(feet: Double) = w.roomAt(w.walk(p.at, cos(p.turn) * feet, sin(p.turn) * feet))
+        // In a doorway it's the room ahead that's seen.
+        val room = ahead(1.5) ?: w.roomAt(p.at) ?: ahead(-1.5) ?: cameIn?.let(w::roomAt) ?: w.biggest ?: return null
+        // The picture has its own shape: all that's on screen is in it, and more to the sides or above and below.
+        val shape = max(max(1.0, view.first) / max(1.0, view.second), RoomGuide.WIDTH.toDouble() / RoomGuide.HEIGHT)
+        return room.key to RoomView.of(p, scene!!.eyeLevel, camera!!.lensTan * shape)
     }
 
     /** Back to seeing it from above. */

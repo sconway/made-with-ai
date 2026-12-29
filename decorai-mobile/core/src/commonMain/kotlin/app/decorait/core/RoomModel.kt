@@ -108,18 +108,24 @@ class RoomModel internal constructor(
 
     private val room get() = floor?.rooms?.find { it.key == _state.value.roomId }
 
+    /** Walking through the floor in 3D, what's on screen is the first view to pick from; else a room is seen from its doorways and corners. */
     fun open() {
         val (plan, wall) = plans.forRooms() ?: return
         on = plans.onFloor
-        start(plan, wall)
+        start(plan, wall, plans.ownView())
     }
 
-    internal fun start(plan: Plan, wall: Double) {
+    /** Someone's own, and the room it's of. */
+    private var own: Pair<String, RoomView>? = null
+
+    internal fun start(plan: Plan, wall: Double, own: Pair<String, RoomView>? = null) {
         val f = Floor.of(plan, wall)
         floor = f
         unit = plan.unit
         _state.update { RoomState(open = true, rooms = f.rooms.map { r -> RoomChoice(r.key, r.name.ifEmpty { RoomState.UNNAMED }) }, styleId = it.styleId, rendering = it.rendering) }
-        pick(f.rooms.first().key)
+        this.own = own?.takeIf { (key) -> f.rooms.any { it.key == key } }
+        pick(this.own?.first ?: f.rooms.first().key)
+        if (this.own != null) showGuide()
     }
 
     /** A render that's begun goes on, and will be in the library. */
@@ -128,7 +134,7 @@ class RoomModel internal constructor(
     fun pick(roomId: String) {
         val f = floor ?: return
         val r = f.rooms.find { it.key == roomId } ?: return
-        views = RoomViews.views(f, r)
+        views = listOfNotNull(own?.takeIf { it.first == r.key }?.second) + RoomViews.views(f, r)
         val about = RoomViews.facts(f, r)
         fun whole(v: Double) = jsRound(v).toLong()
         val windows = about.windows.size.let { if (it == 0) "" else ", $it window${if (it == 1) "" else "s"}" }
@@ -256,6 +262,7 @@ class RoomModel internal constructor(
         rendering?.cancelAndJoin()
         floor = null
         views = emptyList()
+        own = null
         guide = null
         made.clear()
         _state.value = RoomState()

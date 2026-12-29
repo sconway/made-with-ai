@@ -16,9 +16,7 @@ internal class RoomSight(private val floor: Floor, private val room: Floor.Space
     class Sight(val pieces: List<Seen>, val doors: List<RoomFacts.Door>, val windows: List<RoomFacts.Door>)
     private class Hits(var dots: Int = 0, var x: Double = 0.0, var cut: Boolean = false)
 
-    private val eye = V(view.at.x, view.at.y, RoomGuide.EYE)
-    private val long = distance(view.at, view.look).let { if (it == 0.0) 1.0 else it }
-    private val ahead = V((view.look.x - view.at.x) / long, (view.look.y - view.at.y) / long, 0.0)
+    private val eye = view.eye
     private val wide = tan(view.fov * PI / 360)
 
     fun seen(facts: RoomFacts): Sight {
@@ -30,7 +28,7 @@ internal class RoomSight(private val floor: Floor, private val room: Floor.Space
             x += (i + 0.5) / ACROSS
             cut = cut || i == 0 || i == ACROSS - 1
         }
-        fun into(p: Pt) = (p.x - view.at.x) * ahead.x + (p.y - view.at.y) * ahead.y
+        fun into(p: Pt) = (p.x - view.at.x) * view.along.x + (p.y - view.at.y) * view.along.y
         val deepest = max(1.0, room.points.maxOf(::into))
         return Sight(
             hits.filter { (f, h) -> h.dots >= ENOUGH && inside(Pt(f.x, f.y), room.points) }.map { (f, h) -> Seen(f, h.x / h.dots, into(Pt(f.x, f.y)) / deepest, h.cut) },
@@ -51,11 +49,11 @@ internal class RoomSight(private val floor: Floor, private val room: Floor.Space
     /** A point is seen if it's in the picture with nothing in front of it. */
     private fun sees(p: V, faces: List<RoomGuide.Face>): Boolean {
         val d = p - eye
-        val deep = d.dot(ahead)
-        if (deep < 0.05 || abs(d.dot(V(-ahead.y, ahead.x, 0.0))) > deep * wide || abs(d.z) > deep * wide * DOWN / ACROSS) return false
+        val deep = d.dot(view.ahead)
+        if (deep < view.near || abs(d.dot(view.right)) > deep * wide || abs(d.dot(view.up)) > deep * wide * DOWN / ACROSS) return false
         val far = kotlin.math.sqrt(d.dot(d))
         val way = d.unit()
-        return faces.none { f -> meets(way, f)?.let { it <= far - 0.3 } == true }
+        return faces.none { f -> meets(way, f)?.let { it <= far - 0.3 && (!view.own || it * way.dot(view.ahead) >= view.near) } == true }
     }
 
     /** How far off a face is that way, if it's there. */

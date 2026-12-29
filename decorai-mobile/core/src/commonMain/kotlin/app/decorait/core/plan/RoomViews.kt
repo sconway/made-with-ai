@@ -3,6 +3,7 @@ package app.decorait.core.plan
 import kotlinx.serialization.json.JsonElement
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.cos
@@ -94,7 +95,30 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
 }
 
 /** Where the camera stands and looks; [fov] is how wide it sees, in degrees. */
-internal class RoomView(val id: String, val at: Pt, val look: Pt, val fov: Double, val label: String)
+internal class RoomView(
+    val id: String, val at: Pt, val look: Pt, val fov: Double, val label: String,
+    /** How far up from the floor. */ high: Double = RoomGuide.EYE,
+    /** How far up it looks. */ val tilt: Double = 0.0,
+    /** Where someone walking through the floor stands: all they see is in it, a door beside them too. */ val own: Boolean = false,
+) {
+    val eye = V(at.x, at.y, high)
+    /** Along the floor. */
+    val along = V(look.x - at.x, look.y - at.y, 0.0).let { if (it.dot(it) == 0.0) it else it.unit() }
+    val ahead = V(along.x * cos(tilt), along.y * cos(tilt), sin(tilt))
+    val right = V(-along.y, along.x, 0.0)
+    val up = V(-along.x * sin(tilt), -along.y * sin(tilt), cos(tilt))
+    /** What's closer isn't in the picture. Walking, it's as close as on the screen. */
+    val near = if (own) 0.125 else 0.05
+
+    /** The inside of something they're standing in, such as a closed door. */
+    fun within(shape: List<V>, facing: V) = own && facing.dot(eye - shape[0]).let { it < 0 && it > -0.2 }
+
+    companion object {
+        /** What someone walking sees through a lens that's this wide across: the tangent of half its angle. */
+        fun of(p: Person, high: Double, wide: Double) =
+            RoomView("own", p.at, Pt(p.at.x + cos(p.turn) * 10, p.at.y + sin(p.turn) * 10), 2 * atan(wide) * 180 / PI, "Your view", high, p.tilt, true)
+    }
+}
 
 internal class RoomFacts(val width: Double, val depth: Double, val area: Double, /** What's on the other side of each doorway. */ val doors: List<Door>, val windows: List<Door>, val furniture: Map<String, Int>) {
     class Door(val hole: Floor.Hole, val wall: Double, val center: Pt, val ux: Double, val uy: Double, val beyond: Floor.Space?)
@@ -271,7 +295,7 @@ internal object RoomViews {
             parts += "the furniture in view: " + kinds.flatMap { (name, all) -> if (all.size > 3) listOf("${all.size} ${name}s") else all.map { "${one(name)} (${place(it)})" } }.joinToString("; ")
             only = " That is all the furniture in the picture: do not add, swap or leave out any. Small decor such as cushions, art and plants in pots is fine."
         } else if (f.furniture.isNotEmpty()) only = " None of the room’s furniture is in this picture, so add none."
-        return "${parts.joinToString("; ")}.$only The photo is taken ${view.label.lowercase()}."
+        return "${parts.joinToString("; ")}.$only The photo is taken ${if (view.own) "from inside the room at eye level" + (if (view.tilt < -0.35) ", looking down" else if (view.tilt > 0.35) ", looking up" else "") else view.label.lowercase()}."
     }
 
     fun guessName(floor: Floor, room: Floor.Space): String {

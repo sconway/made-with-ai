@@ -140,6 +140,41 @@ class SceneTest {
         assertTrue(same >= all * 0.7, "$same of $all")
     }
 
+    @Test fun someonesOwnViewIsToldAsOnTheWeb() {
+        val rows = Json.parseToJsonElement(CURVE_VECTORS).jsonObject.getValue("floors").jsonObject.getValue("walks").jsonArray.map { it.jsonObject }
+        for ((i, row) in rows.withIndex()) {
+            val floor = Plan().also { assertTrue(it.restore(row.getValue("state").jsonObject)) }.let { Floor.of(it, it.wallThickness) }
+            for (o in row.getValue("own").jsonArray.map { it.jsonObject }) {
+                val (x, y, turn, tilt, eye) = o.getValue("at").jsonArray.map { it.jsonPrimitive.double }
+                val fov = o.getValue("at").jsonArray[5].jsonPrimitive.double
+                val room = floor.rooms.single { it.key == o.getValue("room").jsonPrimitive.content }
+                assertEquals(o.getValue("said").jsonPrimitive.content, RoomViews.brief(floor, room, RoomView.of(Person(Pt(x, y), turn, tilt), eye, kotlin.math.tan(fov * PI / 360))), "$i ${o.getValue("at")}")
+            }
+        }
+    }
+
+    /** The picture sent for a render is of what's on screen: every point is where the walk has it. */
+    @Test fun aRenderSeesWhatTheWalkDoes() {
+        val floor = floor(item("sofa"))
+        val scene = FloorScene(floor, inside = 0.0)
+        for ((k, p) in listOf(Person(Pt(6.0, 15.0), -PI / 2, 0.0), Person(Pt(3.0, 12.0), -0.9, -0.4), Person(Pt(9.0, 6.0), 2.2, 0.5), Person(Pt(9.0, 16.0), 3.5, -0.8)).withIndex()) {
+            val camera = scene.from(p, 1152.0, 768.0)
+            val view = RoomView.of(p, scene.eyeLevel, camera.lensTan * 1.5)
+            var seen = 0
+            for (x in 0..12 step 3) for (y in 0..20 step 4) for (z in listOf(0.0, 3.0, 8.0)) {
+                val on = camera.see(V3((x - scene.origin.x) * 4, z * 4, (y - scene.origin.y) * 4)) ?: continue
+                val d = V(x.toDouble(), y.toDouble(), z) - view.eye
+                val deep = d.dot(view.ahead)
+                if (deep < 0.2) continue
+                val lens = 576 / kotlin.math.tan(view.fov * PI / 360)
+                assertEquals(on.first, 576 + d.dot(view.right) / deep * lens, 1e-6, "$k $x $y $z")
+                assertEquals(on.second, 384 - d.dot(view.up) / deep * lens, 1e-6, "$k $x $y $z")
+                seen++
+            }
+            assertTrue(seen > 5, "$k")
+        }
+    }
+
     @Test fun fromInside() {
         val floor = floor(item("sofa"))
         val scene = FloorScene(floor, inside = 0.0)

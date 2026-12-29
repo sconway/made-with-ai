@@ -2624,6 +2624,33 @@ class CoreTest {
         app.rooms.tapMap(16.0, 13.0); app.rooms.pick(render.rooms[0].id); assertEquals(1, render.renders.size)
     }
 
+    @Test fun renderingWhatSomeoneWalkingSees() = planning {
+        app.plans.use(PlanTool.ROOM); drag(100, 100, 200, 180); drag(220, 100, 400, 260)
+        app.rooms.open(); wait(); val usual = render.views; val biggest = render.roomId; app.rooms.close()
+        app.plans.open3d(); app.plans.walk(still = true)
+        val small = plan.walkRooms.first { it.key != biggest }.key
+        app.plans.walkTo(small); drag(100, 100, 160, 120)
+        val seen = plan.scene!!.camera.toList()
+        app.rooms.open(); wait()
+        assertEquals(Triple(small, "Your view", "own"), Triple(render.roomId, render.views.first().name, render.viewId))
+        assertEquals("3D guide, your view" to true, render.caption to render.canRender)
+        // It's one of the places to stand, in that room only.
+        val own = render.guide
+        app.rooms.stand(render.views[1].id); wait(); assertNotEquals(own, render.guide); app.rooms.stand("own"); wait(); assertEquals("own", render.viewId)
+        app.rooms.pick(biggest); wait(); assertEquals(usual, render.views)
+        app.rooms.pick(small); wait(); assertEquals("own", render.viewId)
+        answers["HEAD /api/photos/*"] = { Reply(200, "") }
+        answers["POST /api/jobs"] = { Reply(202, """{"job":{"id":"j1","kind":"room-render","status":"running"}}""") }
+        answers["GET /api/jobs/j1"] = { Reply(200, """{"job":{"id":"j1","status":"succeeded","imageUrl":"https://web.test/made.jpg"}}""") }
+        answers["GET /made.jpg"] = { Reply(200, "1152x768 made") }
+        app.rooms.render(); wait()
+        assertTrue("The photo is taken from inside the room at eye level" in last("/api/jobs").json().str("roomBrief")); assertTrue(render.caption.endsWith(", your view"), render.caption)
+        // Back where they were. Next time it's what they see then, not the last render.
+        app.rooms.close(); assertTrue(plan.walking); assertEquals(seen, plan.scene!!.camera.toList())
+        app.rooms.open(); wait(); assertEquals(Triple("own", null, 1), Triple(render.viewId, render.shown, render.renders.size)); app.rooms.close()
+        app.plans.leaveWalk(); app.rooms.open(); wait(); assertEquals(biggest to usual, render.roomId to render.views)
+    }
+
     @Test fun aRoomsFloorAndWallsArePicked() = planning {
         app.plans.use(PlanTool.ROOM); drag(100, 100, 200, 180); drag(220, 100, 400, 260)
         app.plans.use(PlanTool.SELECT); assertNull(plan.finish); app.plans.pickFloor("oak"); assertNull(plan.finish)

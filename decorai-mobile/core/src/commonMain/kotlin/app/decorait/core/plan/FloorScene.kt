@@ -37,7 +37,8 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
     private val clear = Triangles()
     /** Around the house. */
     private val outdoors = Triangles()
-    private val eye = min(EYE, floors[0].ceiling - 0.75) * FOOT
+    /** Someone walking looks from this far up. */
+    val eyeLevel = min(EYE, floors[0].ceiling - 0.75)
     private val cuts = mutableListOf<Cut>()
     private var made: Pair<List<Boolean>, BoardMesh>? = null
 
@@ -154,7 +155,7 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
         val w = max(1.0, width)
         val h = max(1.0, height)
         val lens = (tan(35 * PI / 180) / (w / h)).coerceIn(tan(55 * PI / 360), tan(80 * PI / 360))
-        return Camera.from(place(V(p.at.x, p.at.y, 0.0)).copy(y = eye), p.turn, p.tilt, w, h, lens)
+        return Camera.from(place(V(p.at.x, p.at.y, 0.0)).copy(y = eyeLevel * FOOT), p.turn, p.tilt, w, h, lens)
     }
 
     /** What's at a point of the picture, on the plan and up from the floor. The ground outside is nothing. */

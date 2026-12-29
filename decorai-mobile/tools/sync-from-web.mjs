@@ -928,7 +928,14 @@ const floorRows = (() => {
       const p = { x: upTo(2600) / 100, y: upTo(2000) / 100 }, stands = walker.placeToStand(built, boxes, p);
       return [from[0], from[1], dx, dy, to.x, to.y, walker.roomAt(built, to)?.key ?? '', p.x, p.y, ...(stands ? [stands.x, stands.y] : [])];
     });
-    return { state, places, steps, boxes: boxes.length, names: walker.namedRooms(built).map((r) => [r.key, r.name]) };
+    // What someone standing there sees, as it's described for a render (ownView in live.js).
+    const own = built.rooms.flatMap((r) => [0, 0.5, -0.5].map((tilt, k) => {
+      const at = walker.wayIn(built, boxes, r), spot = walker.walk(built, boxes, at, Math.cos(at.turn) * 2, Math.sin(at.turn) * 2), turn = at.turn + upTo(400) / 100 - 2, eye = [5.25, 6.5, 4][k], fov = [84, 103, 70][k];
+      const room = walker.roomAt(built, spot) || r;
+      const view = { id: 'own', kind: 'own', own: true, label: 'Your view', pos: { x: spot.x, y: spot.y }, look: { x: spot.x + Math.cos(turn) * 10, y: spot.y + Math.sin(turn) * 10 }, fov, eye, tilt };
+      return { room: room.key, at: [spot.x, spot.y, turn, tilt, eye, fov], said: room3d.roomBrief(built, room, view) };
+    }));
+    return { state, places, steps, own, boxes: boxes.length, names: walker.namedRooms(built).map((r) => [r.key, r.name]) };
   });
   const outer = [...Object.values(planShapes), ...curved.map((r) => r.state)].map((state) => { openPlan(state); return { state, out: editor('outerWalls(walls, indoors()).map((w) => w.id)') }; });
   const sizes = [[150, 400], [400, 150], [200, 200], [100, 300]];
