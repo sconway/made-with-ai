@@ -53,6 +53,25 @@ internal class PlanEditor {
     val usualWall get() = plan.wallThickness
     private var thickened = -1
 
+    /** How high this floor's ceiling is, as typed (setCeiling in the web editor). Nothing typed is the usual. */
+    fun raiseCeiling(text: String) {
+        fun long(feet: Double) = Measure.length(feet, plan.unit)
+        if (text.trim() == (if (plan.hasCeiling) long(plan.ceiling) else "")) return
+        val typed = if (text.isBlank()) null else Measure.typedHeight(text, plan.unit, 30.0)
+        if (text.isNotBlank() && (typed == null || typed == 0.0)) {
+            said = if (plan.unit == PlanUnit.METRES) "Type a height like 2.7 or 270 cm." else "Type a height like 9 or 8' 6\"."
+            return
+        }
+        remember()
+        plan.raiseCeiling(typed?.coerceIn(CEILINGS))
+        val now = plan.ceiling
+        val low = (plan.walls.flatMap { it.openings } + plan.free).count { o -> heights(o.type, o.rest, Double.POSITIVE_INFINITY).let { it.tall + it.sill } > now + 0.001 }
+        said = listOfNotNull(
+            if (typed != null && abs(typed - now) > 0.001) "A ceiling can be ${long(CEILINGS.start)} to ${long(CEILINGS.endInclusive)} high, so it was set to ${long(now)}." else null,
+            if (low > 0) "$low ${if (low == 1) "door or window is" else "doors and windows are"} too high for this ceiling, so ${if (low == 1) "it stops" else "they stop"} at it." else null,
+        ).joinToString(" ").ifEmpty { null }
+    }
+
     /** Sliding from one thickness to another is one step to undo. */
     fun thicken(to: Double) {
         if (to == plan.wallThickness) return

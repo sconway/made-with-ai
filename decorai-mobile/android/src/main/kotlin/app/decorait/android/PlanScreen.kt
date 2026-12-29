@@ -64,6 +64,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -554,11 +555,30 @@ private fun Options(state: PlanState, plans: PlanModel) {
     toggle("Snap to grid, corners and walls", state.snaps, plans::snap)
     if (state.snaps) slide("Snap distance", state.snapReach, PlanState.SNAP_REACH, set = plans::snapReach)
     slide("Wall thickness", state.wall, PlanState.WALLS, state.wallLabel, plans::wallThickness)
+    Ceiling(state, plans)
     Row(horizontalArrangement = Arrangement.spacedBy(T.space2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("Units", Modifier.weight(1f))
         PlanUnit.entries.forEach { FilterChip(state.unit == it, { plans.measure(it) }, { Text(it.label) }) }
     }
     toggle("Include dimensions in exports", state.withDimensions, plans::withDimensions)
+}
+
+/** How high this floor's ceiling is. Empty is the usual, shown faintly. */
+@Composable
+private fun Ceiling(state: PlanState, plans: PlanModel) = Row(horizontalArrangement = Arrangement.spacedBy(T.space3.dp), verticalAlignment = Alignment.CenterVertically) {
+    val focus = LocalFocusManager.current
+    var text by remember(state.ceiling) { mutableStateOf(state.ceiling) }
+    var had by remember { mutableStateOf(false) }
+    val done = { plans.finishTyping(); text = plans.state.value.ceiling }
+    // Closing the sheet is done typing too.
+    DisposableEffect(Unit) { onDispose { plans.finishTyping() } }
+    Text(state.ceilingLabel, Modifier.weight(1f).clearAndSetSemantics {})
+    OutlinedTextField(
+        text, { text = it.take(12); plans.typingCeiling(text) },
+        Modifier.width(132.dp).onFocusChanged { if (had && !it.isFocused) done(); had = it.isFocused }.semantics { contentDescription = state.ceilingLabel },
+        placeholder = { Text(state.usualCeiling, color = Color(T.textSecondary)) }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = if (state.unit == PlanUnit.FEET) KeyboardType.Text else KeyboardType.Decimal, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+    )
 }
 
 @Composable

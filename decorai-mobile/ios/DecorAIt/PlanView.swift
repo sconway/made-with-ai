@@ -75,6 +75,8 @@ struct Asking: ViewModifier {
 /// Said for a moment, over whatever's there.
 struct Said: View {
     let text: String
+    /// Shown a second time, over a sheet, it isn't read out again.
+    var reads = true
     let onHeard: () -> Void
 
     var body: some View {
@@ -84,7 +86,7 @@ struct Said: View {
             .padding(.horizontal, T.shared.space4.pt).padding(.bottom, 80)
             .allowsHitTesting(false)
             .task(id: text) {
-                AccessibilityNotification.Announcement(text).post()
+                if reads { AccessibilityNotification.Announcement(text).post() }
                 try? await Task.sleep(for: .seconds(text.count > 40 ? 4 : 2.5))
                 if !Task.isCancelled { onHeard() }
             }
@@ -608,6 +610,8 @@ private struct FurniturePicker: View {
 private struct PlanOptions: View {
     let plans: PlanStore
     @Environment(\.dismiss) private var dismiss
+    @State private var ceiling = ""
+    @FocusState private var typing: Bool
     private var state: PlanState { plans.state }
 
     var body: some View {
@@ -618,6 +622,15 @@ private struct PlanOptions: View {
                 Toggle("Snap to grid, corners and walls", isOn: Binding { state.snaps } set: { plans.model.snap(on: $0) })
                 if state.snaps { slide("Snap distance", state.snapReach, "\(state.snapReach)", 4...24) { plans.model.snapReach(points: $0) } }
                 slide("Wall thickness", state.wall, state.wallLabel, 6...24) { plans.model.wallThickness(halfInches: $0) }
+                HStack {
+                    Text(state.ceilingLabel).accessibilityHidden(true)
+                    // Empty is the usual, shown faintly.
+                    TextField(state.ceilingLabel, text: typed, prompt: Text(state.usualCeiling))
+                        .multilineTextAlignment(.trailing).keyboardType(.numbersAndPunctuation).submitLabel(.done).focused($typing).frame(minWidth: 90, minHeight: 44)
+                        .accessibilityLabel(state.ceilingLabel)
+                }
+                .onChange(of: state.ceiling, initial: true) { ceiling = state.ceiling }
+                .onChange(of: typing) { if !typing { finish() } }
                 Picker("Units", selection: Binding { state.unit } set: { plans.model.measure(unit: $0) }) {
                     ForEach(PlanUnit.entries, id: \.self) { Text($0.label).tag($0) }
                 }
@@ -626,6 +639,22 @@ private struct PlanOptions: View {
             .navigationTitle("Options").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
         }
+        // The sheet covers what's said behind it.
+        .overlay(alignment: .bottom) { if let said = state.said { Said(text: said, reads: false) { plans.model.heard() } } }
+        .onDisappear { finish() }
+    }
+
+    private var typed: Binding<String> {
+        Binding { ceiling } set: { new in
+            guard new != ceiling else { return }
+            ceiling = new
+            plans.model.typingCeiling(text: new)
+        }
+    }
+
+    private func finish() {
+        _ = plans.model.finishTyping()
+        ceiling = plans.model.current().ceiling
     }
 
     private func slide(_ title: String, _ at: Int32, _ says: String, _ range: ClosedRange<Double>, _ set: @escaping (Int32) -> Void) -> some View {

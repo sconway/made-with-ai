@@ -47,6 +47,19 @@ class DoorsTest {
         assertEquals(want.map { it[2].jsonPrimitive.content }, got.map { it.kind.name.lowercase() })
     }
 
+    @Test fun aTypedCeilingIsSetAlike() = rows("ceilings").forEach { row ->
+        val was = row.getValue("was").jsonPrimitive.doubleOrNull
+        val e = PlanEditor().apply {
+            setView(500.0, 500.0)
+            open(JsonObject(web.getValue("holes").jsonObject + listOfNotNull(was?.let { "ceiling" to JsonPrimitive(it) }, "unit" to row.getValue("unit"))))
+            raiseCeiling(row.getValue("text").jsonPrimitive.content)
+        }
+        assertEquals(row.getValue("said").jsonPrimitive.content, e.toSay().orEmpty(), "$row")
+        val set = row.getValue("set").jsonPrimitive.doubleOrNull
+        val kept = e.plan.save()["ceiling"]?.jsonPrimitive?.double
+        if (set == null) assertNull(kept, "$row") else assertEquals(set, kept!!, 1e-6, "$row")
+    }
+
     @Test fun typedHeightsAreReadAlike() = rows("typed").forEach { row ->
         val got = Measure.typedHeight(row.getValue("text").jsonPrimitive.content, PlanUnit.entries.first { it.code == row.getValue("unit").jsonPrimitive.content })
         val want = row.getValue("out").jsonPrimitive.doubleOrNull

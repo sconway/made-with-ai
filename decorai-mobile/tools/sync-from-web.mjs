@@ -784,7 +784,15 @@ const doorRows = (() => {
       selectedElement = null; selectedElements = []; undoStack = []; unit = 'ft'; out; }`, { kind, unit: to }) };
   }));
   const typed = ['ft', 'm'].flatMap((unit) => ['7', '80', '203', "6' 8\"", '6’ 8”', "6'8", '6 ft 8 in', '80 in', '80"', '2.1', '2,1', '210cm', '210 CM', '2.1 m', '0', '0"', '0.0', '.5', '-3', 'tall', '', '6 8', "7''", '13', '12', '1e3', '7.'].map((text) => ({ unit, text, out: geometry.parseHeight(text, unit) })));
-  return { shapes, clear, heights, turned, typed };
+  // What's typed for a ceiling, and what's said about it.
+  const holes = { corners: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 1000, y: 0 }], walls: [{ id: 'w', startId: 'a', endId: 'b', openings: [
+    { id: 'd', type: 'door', position: 0.2, width: 150, height: 450 }, { id: 'n', type: 'window', position: 0.5, width: 150, sill: 200, height: 250 }, { id: 'g', type: 'garage', position: 0.8, width: 200 }] }] };
+  const ceilings = ['ft', 'm'].flatMap((unit) => [null, 450, 5000].flatMap((was) => ['', ' ', '9', "8' 6\"", "9'", '108', '2.7', '2,7', '270', '270cm', '3', '7', '6', '4', '25', '40', '0', 'high', '-9', "20'", '10', "12' 3.5\""].map((text) => {
+    openPlan(holes);
+    const [set, said] = editor(`{ unit = arg.unit; ceiling = arg.was; const told = []; const hush = showToast; showToast = (t) => { told.push(t); }; setCeiling(arg.text); showToast = hush; const r = [ceiling, told.join('|')]; ceiling = null; unit = 'ft'; undoStack = []; r; }`, { unit, was, text });
+    return { unit, was, text, set, said };
+  })));
+  return { shapes, clear, heights, turned, typed, holes, ceilings };
 })();
 
 // ── Floors ──

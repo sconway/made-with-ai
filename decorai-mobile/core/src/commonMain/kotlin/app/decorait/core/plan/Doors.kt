@@ -115,7 +115,7 @@ internal class Heights(val tall: Double, val sill: Double)
 
 internal const val LEAST_HEIGHT = 0.5
 
-/** What's set on the web, or else what's usual, always under the [ceiling], in feet. */
+/** What's set, or else what's usual, always under the [ceiling], in feet. */
 internal fun heights(type: String, saved: Map<String, JsonElement>, ceiling: Double): Heights {
     fun set(key: String) = JsonObject(saved).num(key)?.let { it / SCALE }
     val sill = if (type == "door" || type == "garage") 0.0 else (set("sill") ?: 3.0).let { max(0.0, min(ceiling - LEAST_HEIGHT, it)) }
@@ -123,5 +123,9 @@ internal fun heights(type: String, saved: Map<String, JsonElement>, ceiling: Dou
     return Heights(max(LEAST_HEIGHT, min(ceiling - sill, set("height") ?: usual)), sill)
 }
 
-/** A floor's ceiling in feet: what's set on the web, within reason, or else the usual. */
-internal fun ceilingOf(saved: Double?) = if (saved != null && saved > 0) (saved / SCALE).coerceIn(6.0, 20.0) else 8.5
+/** A ceiling's height in feet unless it's said, and what it can be. */
+internal const val USUAL_CEILING = 8.5
+internal val CEILINGS = 6.0..20.0
+
+/** A floor's ceiling in feet: what's [saved], within reason, or else the usual. */
+internal fun ceilingOf(saved: Double?) = if (saved != null && saved > 0) (saved / SCALE).coerceIn(CEILINGS) else USUAL_CEILING

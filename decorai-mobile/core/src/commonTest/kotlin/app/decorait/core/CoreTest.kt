@@ -2219,6 +2219,28 @@ class CoreTest {
         type("3.5", "6'"); app.plans.letGo(); tap(750); assertEquals("3" to "6' 8\"", plan.picked?.run { width to tall })
     }
 
+    @Test fun eachFloorHasItsOwnCeiling() = planning {
+        app.plans.openFile("plan.json", """{"format":"decorait-layout","version":1,"state":{"corners":[{"id":"a","x":0,"y":0},{"id":"b","x":1000,"y":0}],"walls":[{"id":"w","startId":"a","endId":"b","openings":[{"id":"d","type":"door","position":0.5,"width":150,"height":450}]}]}}""".encodeToByteArray())
+        wait()
+        assertEquals(listOf("", "8' 6\"", "Ceiling height"), plan.run { listOf(ceiling, usualCeiling, ceilingLabel) })
+        app.plans.typingCeiling("10"); assertEquals("", plan.ceiling); app.plans.finishTyping(); assertEquals("10'", plan.ceiling)
+
+        // The next one starts as high, then has its own; one being typed goes to the floor it was typed for.
+        app.plans.addFloor(true); assertEquals("10'" to "Ceiling height, 2nd floor", plan.ceiling to plan.ceilingLabel)
+        app.plans.typingCeiling("7"); app.plans.showFloor(plan.floors.last().id); assertEquals("10'", plan.ceiling)
+        app.plans.showFloor(plan.floors.first().id); assertEquals("7'", plan.ceiling)
+        app.plans.undo(); assertEquals("10'", plan.ceiling); app.plans.redo(); assertEquals("7'", plan.ceiling)
+
+        // A lower one says what no longer fits under it; what was set comes back with a higher one.
+        app.plans.showFloor(plan.floors.last().id)
+        app.plans.typingCeiling("8"); app.plans.finishTyping(); assertEquals("1 door or window is too high for this ceiling, so it stops at it.", plan.said)
+        touch((500 * plan.zoom + plan.panX).toInt(), plan.panY.toInt()); assertEquals("8'", plan.picked?.tall)
+        app.plans.typingCeiling(""); app.plans.measure(PlanUnit.METRES); assertEquals("" to "2.59m", plan.ceiling to plan.usualCeiling)
+        app.plans.typingCeiling("270"); app.plans.finishTyping(); assertEquals("2.70m", plan.ceiling)
+        // Clearing the floor leaves it.
+        app.plans.clearAll(); app.plans.answer(); assertEquals("2.70m", plan.ceiling)
+    }
+
     @Test fun aPlanOfSeveralFloors() = planning {
         fun names() = plan.floors.map { it.name }
         assertEquals("Floors" to false, plan.floorLabel to plan.severalFloors)

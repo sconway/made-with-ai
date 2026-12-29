@@ -30,6 +30,7 @@ import app.decorait.core.plan.USUAL_WALL
 import app.decorait.core.plan.around
 import app.decorait.core.plan.bounds
 import app.decorait.core.plan.distance
+import app.decorait.core.plan.USUAL_CEILING
 import app.decorait.core.plan.doorShape
 import app.decorait.core.plan.followRooms
 import app.decorait.core.plan.heights
@@ -160,6 +161,9 @@ data class PlanState(
     /** In half inches, within [WALLS]. */
     val wall: Int = 9,
     val wallLabel: String = "",
+    /** How high this floor's ceiling is, as it'd be typed; empty is [usualCeiling]. */
+    val ceiling: String = "",
+    val usualCeiling: String = "",
     val unit: PlanUnit = PlanUnit.FEET,
 
     // ── What to draw: [back], then [base], then [over], all moved by [panX], [panY] and scaled by [zoom] ──
@@ -186,6 +190,7 @@ data class PlanState(
     val severalFloors get() = floors.size > 1
     /** What the button for floors says: the one on screen, once there are several. */
     val floorLabel get() = if (severalFloors) floors.first { it.shown }.name else "Floors"
+    val ceilingLabel get() = if (severalFloors) "Ceiling height, $floorLabel" else "Ceiling height"
     val zoomLabel get() = "${(zoom * 100).roundToInt()}%"
     val listTitle get() = if (!signedIn) "Sign in to draw floor plans" else if (failed) "Your floor plans didn’t load" else "No saved layouts yet"
     val listText get() = if (!signedIn) "Draw rooms, place furniture and see them in 3D. Your plans are kept on your account." else if (failed) "Check your connection and try again." else "Draw one here, and use Save to keep it on your account."
@@ -473,12 +478,21 @@ class PlanModel internal constructor(
     /** Sizes being typed, for the part with that id. */
     private class Typing(val id: String?, val width: String?, val depth: String?, val rotation: String?, val tall: String?, val sill: String?)
     private var typing: Typing? = null
+    private var ceilingTyped: String? = null
+
+    /** The same, for this floor's ceiling. */
+    fun typingCeiling(text: String) { ceilingTyped = text }
 
     /** Keeps what's in the boxes as it's typed, until [finishTyping]. */
     fun typing(id: String?, width: String?, depth: String?, rotation: String?, tall: String?, sill: String?) { typing = Typing(id, width, depth, rotation, tall, sill) }
 
     /** Uses what was typed, on what it was typed for. It's called before anything else is done, so a tap elsewhere doesn't lose it or give it to the next part. Returns what's picked, to show how it came out. */
     fun finishTyping(): PickedPart? {
+        ceilingTyped?.let { text ->
+            ceilingTyped = null
+            edit { raiseCeiling(text) }
+            editor.toSay()?.let(::say)
+        }
         val t = typing ?: return _state.value.picked
         typing = null
         val now = _state.value.picked
@@ -791,6 +805,7 @@ class PlanModel internal constructor(
                 empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = e.tool.hint, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
                 picked = picked(), room = tapped?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" },
                 snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = (e.usualWall * 24 / SCALE).roundToInt(), wallLabel = wallLabel(e.usualWall / SCALE, plan.unit),
+                ceiling = if (plan.hasCeiling) Measure.length(plan.ceiling, plan.unit) else "", usualCeiling = Measure.length(USUAL_CEILING, plan.unit),
                 back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions), zoom = e.zoom, panX = e.panX, panY = e.panY,
                 described = (if (plan.several) "${plan.level.name}: floor plan with" else "Floor plan with") + " ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture",
             )
