@@ -22,6 +22,7 @@ import okio.ByteString.Companion.encodeUtf8
 import okio.ByteString.Companion.toByteString
 import okio.Path.Companion.toPath
 import okio.fakefilesystem.FakeFileSystem
+import kotlin.math.atan2
 import kotlin.io.encoding.Base64
 import kotlin.test.*
 
@@ -2202,6 +2203,64 @@ class CoreTest {
         app.plans.zoomOut(); app.plans.leaveWalk(); wait(); assertTrue(plan.scene != null && !plan.walking)
         app.plans.walk(still = true); app.plans.close3d(); assertTrue(!plan.walking && plan.scene == null)
         app.plans.walk(still = true); assertTrue(plan.walking); app.plans.selectAll(); assertTrue(!plan.walking && plan.picked != null)
+    }
+
+    @Test fun whereSomeoneWalksIsMarkedOnThePlan() = planning {
+        /** The dot and the way it looks, in the view's points. */
+        fun mark(): Triple<Double, Double, Double>? {
+            val i = plan.over.indexOfFirst { it is PlanPath && it.fill == 0x4D4F46E5L }
+            if (i < 0) return null
+            val dot = plan.over[i + 1] as PlanPath
+            val cone = plan.over[i] as PlanPath
+            assertEquals(0xFF4F46E5 to 0xFFFFFFFF, dot.fill to dot.stroke)
+            fun on(x: Double, y: Double) = x * plan.zoom + plan.panX to y * plan.zoom + plan.panY
+            // The dot starts at its right, and the cone ends where they stand.
+            val end = cone.steps.size - 3
+            val (x, y) = on(cone.steps[end], cone.steps[end + 1])
+            val (right, level) = on(dot.steps[1], dot.steps[2])
+            assertEquals(8.0, right - x, 1e-6); assertEquals(y, level, 1e-6)
+            val (ax, ay) = on(cone.steps[1], cone.steps[2]); val (bx, by) = on(cone.steps[end - 3], cone.steps[end - 2])
+            return Triple(x, y, atan2((ay + by) / 2 - y, (ax + bx) / 2 - x))
+        }
+        fun seen() = plan.scene!!.camera.toList()
+        app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260); wait()
+        assertNull(mark())
+        // Seeing it from above is not being in it.
+        app.plans.open3d(); app.plans.close3d(); assertNull(mark())
+        app.plans.walk(still = true); drag(100, 100, 160, 100); app.plans.zoomIn(); app.plans.zoomIn()
+        val there = seen()
+        app.plans.close3d()
+        val (x, y, way) = mark()!!
+        assertTrue(x in 100.0..300.0 && y in 100.0..260.0, "$x $y")
+        assertTrue(plan.described.endsWith("Where you were walking is marked: Room"), plan.described)
+        // It's no change to the plan, nor in its files.
+        val undo = plan.canUndo
+        // Walking goes on from there, and a step ahead is one the way it points.
+        app.plans.walk(still = true); assertEquals(there, seen())
+        assertTrue(plan.hint.startsWith("Drag to look around"))
+        app.plans.zoomOut(); app.plans.close3d()
+        val back = mark()!!
+        assertEquals(way, back.third, 1e-6)
+        assertEquals(way, atan2(y - back.second, x - back.first), 1e-6)
+        assertEquals(undo, plan.canUndo)
+        // As big at any zoom, and on the same spot.
+        app.plans.zoomIn(); assertNotNull(mark()); app.plans.zoomOut()
+        assertEquals(back.first, mark()!!.first, 1e-6)
+        // From above it's kept too.
+        app.plans.walk(still = true); app.plans.leaveWalk(); app.plans.close3d(); assertEquals(back.first, mark()!!.first, 1e-6)
+        // On its own floor only, and a room gone takes it away until it's back.
+        app.plans.addFloor(true); assertNull(mark())
+        app.plans.walk(still = true); app.plans.close3d(); assertNotNull(mark())
+        app.plans.showFloor(plan.floors.last().id); assertNull(mark())
+        app.plans.showFloor(plan.floors.first().id); assertNotNull(mark())
+        app.plans.clearAll(); app.plans.answer(); assertNull(mark()); assertFalse("marked" in plan.described)
+        app.plans.undo(); assertNotNull(mark())
+        // Going to another floor while walking starts there afresh, and it's the last place that's marked.
+        app.plans.walk(still = true); app.plans.showFloor(plan.floors.last().id); app.plans.close3d()
+        assertNotNull(mark())
+        app.plans.showFloor(plan.floors.first().id); assertNull(mark())
+        // Out of the plan and back in, they've left.
+        app.plans.showFloor(plan.floors.last().id); app.plans.close(); assertNull(mark())
     }
 
     @Test fun takingTheStairs() = planning {

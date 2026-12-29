@@ -179,7 +179,7 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
     }
 
     /** What's over the plan on the screen: words and measures big enough to read, the frame, and what's being drawn. */
-    fun over(e: PlanEditor, dimensions: Boolean, /** The room last tapped. */ room: Room? = null): List<PlanShape> = Sketch().apply {
+    fun over(e: PlanEditor, dimensions: Boolean, /** The room last tapped. */ room: Room? = null, /** Whoever's walking through it, in feet. */ person: Person? = null): List<PlanShape> = Sketch().apply {
         val px = 1 / e.zoom
         if (room != null && e.picked.isEmpty()) shape(room.points, stroke = PICKED, width = 2 * px)
         for (r in rooms) {
@@ -188,6 +188,14 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         }
         for (l in plan.labels) text(l.text, l.x, l.y - 5, max(12 * px, min(14.0, 18 * px)), if (e.isPicked(l.id)) PICKED else Tokens.textSecondary, behind = HALO)
         if (dimensions) for (w in plan.walls) dimension(w, 11 * px, 14 * px + (w.thickness ?: usualWall) / 2, 40 * px)
+
+        // As big at any zoom, and under what's there to drag.
+        person?.let { p ->
+            val x = p.at.x * SCALE
+            val y = p.at.y * SCALE
+            path(Sketch.arc(x, y, 36 * px, p.turn - SIGHT, 2 * SIGHT) + listOf(1.0, x, y, 4.0), PICKED and 0x4DFFFFFF)
+            circle(x, y, 8 * px, PICKED, WHITE, 2.5 * px)
+        }
 
         val show = e.preview()
         if (e.tool == PlanTool.SELECT || e.tool == PlanTool.WALL) for (c in plan.corners) circle(c.x, c.y, 3.5 * px, WHITE, PICKED, 1.5 * px)
@@ -259,6 +267,8 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         private const val HALO = 0xCCFFFFFF
 
         /** hsl(hue 55% 94%): a pale floor, another for each room. */
+        /** Either side of where they look. */
+        private const val SIGHT = 0.5
         private fun tint(hue: Int): Long {
             val a = 0.55 * 0.06
             fun part(n: Int): Long { val k = (n + hue / 30.0) % 12; return jsRound(255 * (0.94 - a * max(-1.0, min(k - 3, min(9 - k, 1.0))))).toLong() }

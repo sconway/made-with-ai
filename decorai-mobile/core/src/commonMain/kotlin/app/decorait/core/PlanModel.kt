@@ -354,6 +354,7 @@ class PlanModel internal constructor(
         finishTyping()
         editor.stopDrawing()
         leave3d()
+        unmark()
         show()
         _state.update { it.copy(editing = false, feng = null, ask = null) }
         store()
@@ -370,6 +371,7 @@ class PlanModel internal constructor(
         tapped = null
         built = null
         turned = false
+        unmark()
         editor.use(if (editor.plan.empty) PlanTool.WALL else PlanTool.SELECT)
         _state.update { it.copy(feng = null) }
         show()
@@ -510,13 +512,18 @@ class PlanModel internal constructor(
     private var lookedFrom: Person? = null
     /** The stairs they're on, from the floor they're leaving. */
     private var taking: Floor.Piece? = null
+    /** The floor they're on. */
+    private var walksOn = ""
+    /** Where they were when they stopped walking, and on which floor: it's marked on the plan, and walking goes on from there. */
+    private var left: Pair<String, Person>? = null
+    private var marked: Pair<Any, Pair<Person, String?>?>? = null
     /** The finger hasn't gone anywhere yet. */
     private var tap = false
     private var glide: Job? = null
     /** Things that move are unwelcome: go there at once. */
     private var still = false
 
-    /** Into the biggest room of the floor on screen. @param still the phone is set to show less motion */
+    /** On from where they were, or else into the biggest room of the floor on screen. @param still the phone is set to show less motion */
     fun walk(still: Boolean) {
         if (camera == null) open3d()
         if (!_state.value.canWalk) return
@@ -551,7 +558,20 @@ class PlanModel internal constructor(
 
     /** Back to seeing it from above. */
     fun leaveWalk() { endWalk(); show() }
-    private fun endWalk() { glide?.cancel(); walking = false; person = null; walker = null; scene = null; built = null; turned = false }
+    private fun endWalk() { glide?.cancel(); person?.let { left = walksOn to it }; walking = false; person = null; walker = null; scene = null; built = null; turned = false }
+
+    /** Where someone who was walking on this floor is, as the plan is now, and the room's name, or null if that's no longer a place to stand. */
+    private fun standing(): Pair<Person, String?>? {
+        val plan = editor.plan
+        val (_, p) = left?.takeIf { it.first == plan.shown } ?: return null
+        val now = Triple(editor.revision, plan.shown, p)
+        marked?.let { if (it.first == now) return it.second }
+        val floor = Floor.of(plan, editor.usualWall)
+        val w = if (floor.rooms.isEmpty()) null else Walker(floor)
+        val at = w?.stand(p.at)?.takeIf { distance(it, p.at) <= 2 }
+        return at?.let { p.copy(at = it) to w.roomAt(it)?.let { r -> w.rooms.find { (key, _) -> key == r.key }?.second } }.also { marked = now to it }
+    }
+    private fun unmark() { left = null; marked = null }
 
     /** They've moved or turned. */
     private fun went(to: Person) {
@@ -636,7 +656,9 @@ class PlanModel internal constructor(
         val made = FloorScene(floor, inside = if (here < main) -up else up, depth = toFloorBelow())
         scene = made
         val stays = person?.takeIf { same }?.let { p -> w.stand(p.at)?.let { p.copy(at = it) } }
-        val to = stays ?: taking?.let(w::off) ?: w.wayIn(w.biggest!!)
+        val to = stays ?: taking?.let(w::off) ?: standing()?.first ?: w.wayIn(w.biggest!!)
+        walksOn = plan.shown
+        unmark()
         if (stays == null) cameIn = to.at
         person = to
         camera = made.from(to, view.first, view.second)
@@ -1091,6 +1113,7 @@ class PlanModel internal constructor(
         build()
         val seen = camera?.let { c -> scene?.seen(c) }
         val nothing = scene?.empty == true
+        val here = if (seen == null) standing() else null
         _state.update {
             it.copy(
                 name = e.kept.name, unit = plan.unit,
@@ -1100,8 +1123,8 @@ class PlanModel internal constructor(
                 picked = picked(), room = shown?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" }, finish = shown?.let { r -> Finish.of(plan.roomFinishes[r.key]).let { RoomFinish(it.floor, it.wall) } },
                 snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = (e.usualWall * 24 / SCALE).roundToInt(), wallLabel = wallLabel(e.usualWall / SCALE, plan.unit),
                 ceiling = if (plan.hasCeiling) Measure.length(plan.ceiling, plan.unit) else "", usualCeiling = Measure.length(USUAL_CEILING, plan.unit),
-                back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions, tapped), zoom = e.zoom, panX = e.panX, panY = e.panY,
-                described = if (seen != null && stacks && plan.several) "3D view of all ${plan.levels.size} floors" else (if (seen != null) "3D view. " else "") + (if (plan.several) "${plan.level.name}: floor plan with" else "Floor plan with") + " ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture",
+                back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions, tapped, here?.first), zoom = e.zoom, panX = e.panX, panY = e.panY,
+                described = if (seen != null && stacks && plan.several) "3D view of all ${plan.levels.size} floors" else (if (seen != null) "3D view. " else "") + (if (plan.several) "${plan.level.name}: floor plan with" else "Floor plan with") + " ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture" + if (here == null) "" else ". Where you were walking is marked" + (here.second?.let { name -> ": $name" } ?: ""),
             ).walked()
         }
     }
@@ -1157,6 +1180,7 @@ class PlanModel internal constructor(
         opening?.cancel()
         waits = false
         leave3d()
+        unmark()
         stacks = true
         editor.open(null)
         editor.plan.unit = PlanUnit.FEET
