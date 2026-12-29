@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { namedRooms, placeToStand, roomAt, solids, walk, wayIn } from '../../src/room3d/walk.js';
+import { footOf, namedRooms, offStairs, placeToStand, roomAt, solids, walk, wayIn } from '../../src/room3d/walk.js';
 
 /** Two rooms side by side, 10 ft square each, with a wall between them. */
 const plan = (openings = [], furniture = []) => {
@@ -57,4 +57,37 @@ test('each room is entered standing clear of everything and inside it, and has i
   assert.deepEqual(namedRooms(p).map((r) => r.name), ['Living room', 'Den']);
   p.rooms[0].name = 'Den';
   assert.deepEqual(namedRooms(p).map((r) => r.name), ['Den 1', 'Den 2']);
+});
+
+/** A room 20 ft square, or two with a wall across at 10 ft down, and stairs 3 by 8 in it. */
+const landing = (cx, cy, { rotation = 0, wall = false, more = [] } = {}) => {
+  const box = (top, bottom) => [[0, top], [20, top], [20, bottom], [0, bottom]].map(([x, y]) => ({ x, y })), side = (a, b) => ({ a, b, thickness: 0.5, openings: [] });
+  const flight = { typeId: 'stairs', cx, cy, w: 3, h: 8, rotation }, around = box(0, 20);
+  const p = { rooms: (wall ? [box(0, 10), box(10, 20)] : [around]).map((points, i) => ({ key: `${i}`, name: '', points })), walls: [...around.map((a, i) => side(a, around[(i + 1) % 4])), ...(wall ? [side({ x: 0, y: 10 }, { x: 20, y: 10 })] : [])], furniture: [flight, ...more] };
+  return { p, flight, off: offStairs(p, solids(p), flight), foot: footOf(p, solids(p), flight) };
+};
+const near = (a, b, what) => assert.ok(Math.abs(a - b) < 1e-6, `${what ?? ''} ${a}, not ${b}`);
+
+test('stairs are taken the way they point, however they are turned', () => {
+  for (const rotation of [0, 90, 180, 270]) {
+    const { off, foot } = landing(10, 10, { rotation }), turn = (rotation - 90) * Math.PI / 180, way = { x: Math.cos(turn), y: Math.sin(turn) }; // unturned, up the plan
+    const along = (at) => (at.x - 10) * way.x + (at.y - 10) * way.y;
+    near(along(off), 5.2, rotation);
+    near(along(foot), -5.2, rotation);
+    near(Math.cos(off.turn) * way.x + Math.sin(off.turn) * way.y, 1, rotation); // looking away from them
+  }
+});
+
+test('stairs that end at a wall are left to one side, on this side of it', () => {
+  for (const wall of [false, true]) {
+    const { p, off } = landing(10, wall ? 14.3 : 4.3, { wall });
+    near(Math.abs(off.x - 10), 2.3);
+    near(Math.abs(Math.cos(off.turn)), 1);
+    assert.equal(roomAt(p, off).key, wall ? '1' : '0');
+  }
+  assert.ok(landing(1.8, 4.3).off.x > 3.3); // in a corner there's one side left
+  // Shut in on every side, they still get to the room it's in; outside every room, to none
+  const shut = landing(1.8, 4.3, { more: [{ typeId: 'wardrobe', cx: 5.5, cy: 4, w: 4, h: 8, rotation: 0 }] });
+  assert.equal(roomAt(shut.p, shut.off).key, '0');
+  assert.equal(landing(40, 40).off, null);
 });

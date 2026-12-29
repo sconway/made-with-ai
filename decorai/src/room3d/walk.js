@@ -1,6 +1,6 @@
 // Walking through a floor: what's in the way, and where a step ends up.
 // All in feet, in plan coordinates: x right, y down.
-import { interiorPoint } from '../planGeometry.js';
+import { interiorPoint, stairsWay } from '../planGeometry.js';
 import { inferRoomName, pointInPolygon, viewpointsFor } from './scene.js';
 
 export { solids } from '../planShapes.js';
@@ -68,6 +68,46 @@ export function wayIn(plan, boxes, room) {
     }
     const middle = interiorPoint(room.points), spot = placeToStand(plan, boxes, middle);
     return { ...(spot && roomAt(plan, spot) === room ? spot : middle), turn: -Math.PI / 2 };
+}
+
+// ── Stairs ──────────────────────────────────────────────────────────────────
+// Up or down, a flight is taken the way its arrow on the plan points.
+
+/** There's a wall between two places. */
+export function walled(boxes, a, b) {
+    const looks = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 0.1));
+    for (let i = 0; i <= looks; i++) {
+        const x = a.x + (b.x - a.x) * i / looks, y = a.y + (b.y - a.y) * i / looks;
+        if (boxes.some((w) => w.wall && Math.abs((x - w.x) * w.cos + (y - w.y) * w.sin) < w.w && Math.abs(-(x - w.x) * w.sin + (y - w.y) * w.cos) < w.h)) return true;
+    }
+    return false;
+}
+
+/** The middle of a flight's first step (end -1) or last (1), and which way is out there. */
+function lastStep(flight, end) {
+    const way = stairsWay({ width: flight.w, height: flight.h, rotation: flight.rotation }), out = { x: way.x * end, y: way.y * end };
+    const far = Math.max(flight.w, flight.h) / 2 - 0.5;
+    return { x: flight.cx + out.x * far, y: flight.cy + out.y * far, out };
+}
+
+/** Where to stand past that end or, with a wall there, to one side; looking away from it. Null if there's no space. */
+function beside(plan, boxes, flight, end) {
+    const step = lastStep(flight, end), { out } = step, wide = Math.min(flight.w, flight.h) / 2 + 0.8;
+    const ways = [...[1.7, 1.3, 2.5].map((far) => [out, far]), [{ x: -out.y, y: out.x }, wide], [{ x: out.y, y: -out.x }, wide]];
+    for (const [to, far] of ways) {
+        const wants = { x: step.x + to.x * far, y: step.y + to.y * far }, at = placeToStand(plan, boxes, wants);
+        if (at && Math.hypot(at.x - wants.x, at.y - wants.y) <= 0.6 && roomAt(plan, at) && !walled(boxes, step, at)) return { x: at.x, y: at.y, turn: Math.atan2(to.y, to.x) };
+    }
+    return null;
+}
+
+/** Where someone stands to take a flight, or null if there's no space to. */
+export const footOf = (plan, boxes, flight) => beside(plan, boxes, flight, -1);
+
+/** Where someone is who took a flight from the floor above or below, or null if it comes out in no room. */
+export function offStairs(plan, boxes, flight) {
+    const at = beside(plan, boxes, flight, 1), room = !at && roomAt(plan, lastStep(flight, 1));
+    return room ? wayIn(plan, boxes, room) : at;
 }
 
 /** The floor's rooms with a name for each: its own, what's in it, or a number. */

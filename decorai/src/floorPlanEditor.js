@@ -9543,7 +9543,7 @@ const FloorPlanEditor = (() => {
         const hint = document.getElementById('plan-3d-hint');
         if (began) {
             hintAt = at;
-            hint.textContent = matchMedia('(pointer: coarse)').matches ? 'Drag to look around. Tap the floor to walk there.' : 'Drag to look around. Click the floor or use the arrow keys to walk.';
+            hint.textContent = at.hint;
         }
         hint.hidden = !at || at.x !== hintAt.x || at.y !== hintAt.y;
         if (at) {
@@ -9558,6 +9558,21 @@ const FloorPlanEditor = (() => {
         if (at) stood = { floor: floorId, x: at.x, y: at.y, turn: at.turn };
         else markerNew = true;
         showStanding();
+    }
+
+    /** Someone walking takes the stairs: what shows the floor they go to, or null if there's no walking there, which it says. */
+    function stairsTaken(down) {
+        const from = floorId, to = floors[floors.findIndex(f => f.id === from) + (down ? -1 : 1)], where = down ? 'below' : 'above';
+        if (to && buildWaitingPlan(to).rooms.length) return () => {
+            if (floorId !== from || !floors.includes(to)) return false; // another floor was picked, or that one deleted, on the way
+            showFloor(to.id);
+            return true;
+        };
+        const hint = document.getElementById('plan-3d-hint');
+        hint.textContent = to ? `The floor ${where} has no rooms to walk through yet.` : `There’s no floor ${where} these stairs yet.`;
+        hint.hidden = false;
+        hintAt = walkingAt; // until they walk on
+        return null;
     }
 
     // ── Where someone stands on the plan ──────────────────────────────────
@@ -9765,6 +9780,7 @@ const FloorPlanEditor = (() => {
             live3D = openLiveView(document.getElementById('plan-3d-stage'), floorsIn3D, {
                 onContent: (any) => { say(any ? '' : 'Draw a room and it appears here.'); showWalkButton(); },
                 onWalk: showWalk,
+                onStairs: stairsTaken,
             });
         } catch (err) {
             if (turn !== live3DTurn) return;

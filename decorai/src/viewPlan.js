@@ -48,7 +48,7 @@ function onWalk(at) {
     $('v-walk').textContent = at ? 'View from above' : 'Walk through';
     if (began) {
         startedAt = at;
-        hint.textContent = matchMedia('(pointer: coarse)').matches ? 'Drag to look around. Tap the floor to walk there.' : 'Drag to look around. Click the floor or use the arrow keys to walk.';
+        hint.textContent = at.hint;
     }
     hint.hidden = !at || at.x !== startedAt.x || at.y !== startedAt.y;
     document.querySelector('.p-you')?.remove();
@@ -64,12 +64,26 @@ function onWalk(at) {
     make(you, 'circle', { r: 16 });
 }
 
+/** Someone walking takes the stairs: what shows the floor they go to, or null if there's no walking there, which it says. */
+function onStairs(down) {
+    const from = shown, to = floors[floors.indexOf(from) + (down ? -1 : 1)], where = down ? 'below' : 'above', hint = $('v-hint');
+    if (to?.in3D.rooms.length) return () => {
+        if (shown !== from) return false; // another floor was picked on the way
+        showFloor(to);
+        return true;
+    };
+    hint.textContent = to ? `The floor ${where} has no rooms to walk through.` : `There’s no floor ${where} these stairs.`;
+    hint.hidden = false;
+    startedAt = walkingAt; // until they walk on
+    return null;
+}
+
 async function open3D() {
     const say = (text) => { $('v-3d-message').textContent = text; $('v-3d-message').hidden = !text; };
     say('Opening the 3D view…');
     try {
         const { openLiveView } = await import('./room3d/live.js');
-        live = openLiveView($('v-stage'), plans, { onContent: (any) => say(any ? '' : 'There are no rooms to show in 3D.'), onWalk });
+        live = openLiveView($('v-stage'), plans, { onContent: (any) => say(any ? '' : 'There are no rooms to show in 3D.'), onWalk, onStairs });
         showWalkButton();
     } catch (err) {
         console.error('The 3D view did not open:', err);

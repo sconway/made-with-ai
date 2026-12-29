@@ -5,24 +5,28 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GUIDE_H, GUIDE_W, buildFloor, pointInPolygon, releaseFloors, stairwells, storeyFt } from './scene.js';
-import { namedRooms, placeToStand, roomAt, solids, walk, wayIn } from './walk.js';
+import { footOf, namedRooms, offStairs, placeToStand, roomAt, solids, walk, walled, wayIn } from './walk.js';
 import { ceilingHeight } from '../planGeometry.js';
 
 const START = new THREE.Vector3(0.45, 1.05, 0.9).normalize(); // from the front, a little to the right
 const START_STACKED = new THREE.Vector3(0.5, 0.5, 0.9).normalize(); // lower, to see in under each floor
 const TURN = Math.PI / 18, ZOOM = 1.15;
+const STAIRS_NEAR_FT = 6; // how close Enter takes them from
 const EYE_FT = 5.25, WALK_FT_PER_S = 6, TURN_PER_S = Math.PI / 2, MOST_TILT = 1.2;
 const FROM_ABOVE = '3D view of the floor plan. Arrow keys turn it, plus and minus zoom.';
-const FROM_INSIDE = 'Walking through the floor plan. Up and down arrows walk, left and right turn, A and D step sideways, Escape leaves.';
+const FROM_INSIDE = 'Walking through the floor plan. Up and down arrows walk, left and right turn, A and D step sideways, Enter takes stairs that are close, Escape leaves.';
+
+const isStairs = (piece) => piece.typeId === 'stairs';
 
 /**
  * @param {HTMLElement} host filled by the view
  * @param {() => object[]} getPlans the floors to show now, lowest first (see scene.js)
- * @param {{ onContent?: (hasAny: boolean) => void, onWalk?: (at: { x: number, y: number, turn: number, room: string|null, rooms: Array<{ key: string, name: string }> } | null) => void }} [options]
- *   onWalk: where someone walking is now (feet, on the plan), or null when they've left
+ * @param {{ onContent?: (hasAny: boolean) => void, onWalk?: (at: { x: number, y: number, turn: number, room: string|null, rooms: Array<{ key: string, name: string }>, hint: string } | null) => void, onStairs?: (down: boolean) => (() => boolean)|null }} [options]
+ *   onWalk: where someone walking is now (feet, on the plan), with how to get about; or null when they've left
+ *   onStairs: someone takes stairs up or down. Returns what shows that floor (false if it can't by then), or null if it can't be walked on, having said why
  * @returns {{ refresh: () => void, reset: () => void, walkIn: (roomKey?: string|null, at?: { x: number, y: number, turn: number }|null) => void, stand: (at: { x: number, y: number, turn: number }) => void, leave: () => void, ownView: () => object|null, destroy: () => void }} throws if the browser can't draw 3D
  */
-export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
+export function openLiveView(host, getPlans, { onContent, onWalk, onStairs } = {}) {
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.shadowMap.enabled = true;
@@ -118,8 +122,9 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
 
     /** They've moved or turned. */
     function went() {
-        const { x, y, turn, plan, rooms } = person;
-        onWalk?.({ x, y, turn, room: roomAt(plan, person)?.key ?? null, rooms });
+        const { x, y, turn, plan, rooms } = person, touch = matchMedia('(pointer: coarse)').matches, stairs = onStairs && plan.furniture.some(isStairs);
+        const hint = `Drag to look around. ${touch ? `Tap the floor${stairs ? ' or the stairs to go' : ' to walk'} there.` : stairs ? 'Click the floor or the stairs, or use the arrow keys and Enter.' : 'Click the floor or use the arrow keys to walk.'}`;
+        onWalk?.({ x, y, turn, room: roomAt(plan, person)?.key ?? null, rooms, hint });
         draw();
     }
 
@@ -163,11 +168,14 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
         if (!plan.rooms.length) { leave(); return; }
         const boxes = solids(plan), size = (r) => { const b = new THREE.Box2().setFromPoints(r.points.map((p) => new THREE.Vector2(p.x, p.y))).getSize(new THREE.Vector2()); return b.x * b.y; };
         const biggest = () => plan.rooms.reduce((a, b) => (size(b) > size(a) ? b : a));
-        const from = person.starting ? person.from : person, stay = from && placeToStand(plan, boxes, from);
+        // Just off the stairs, just put down, or where they were
+        const fresh = person.starting || person.took;
+        const from = person.took ? offStairs(plan, boxes, person.took) : person.starting ? person.from : person, stay = from && placeToStand(plan, boxes, from);
+        if (person.took) person.wanted = null;
         Object.assign(person, stay ? { x: stay.x, y: stay.y } : wayIn(plan, boxes, plan.rooms.find((r) => r.key === person.wanted) || biggest()));
-        if (stay && person.starting) person.turn = person.from.turn;
-        if (!stay || person.starting) person.tilt = -0.12;
-        Object.assign(person, { plan, boxes, rooms: namedRooms(plan), starting: false });
+        if (stay && fresh) person.turn = from.turn;
+        if (!stay || fresh) person.tilt = -0.12;
+        Object.assign(person, { plan, boxes, rooms: namedRooms(plan), starting: false, took: null });
         indoors.visible = true;
         ground.visible = !(plan.up < 0); // a basement has none to see
         ground.position.y = -0.3 - (plan.up || 0);
@@ -190,9 +198,8 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
             const t = going.done * going.done * (3 - 2 * going.done);
             person.x = going.from.x + (going.to.x - going.from.x) * t;
             person.y = going.from.y + (going.to.y - going.from.y) * t;
-            if (going.done === 1) going = null;
-        } else step(seconds);
-        went();
+            if (going.done === 1) { const { then } = going; going = null; went(); then?.(); } else went();
+        } else { step(seconds); went(); }
         if (person && (going || held.size)) walking = requestAnimationFrame(stride);
     }
     /** As far as the held keys take someone in this long. */
@@ -215,7 +222,7 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
         went();
     }
 
-    /** Go to the floor at this point of the picture, if that's what is there. */
+    /** Go to the floor or the stairs at this point of the picture, if that's what is there. */
     function goTo(clientX, clientY) {
         const r = canvas.getBoundingClientRect(), ray = new THREE.Raycaster();
         look();
@@ -223,12 +230,33 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
         ray.setFromCamera(new THREE.Vector2((clientX - r.left) / r.width * 2 - 1, 1 - (clientY - r.top) / r.height * 2), camera);
         const shown = (o) => !o || (o.visible && shown(o.parent));
         const hit = ray.intersectObjects(levels.map((l) => l.root), true).find((h) => shown(h.object));
+        for (let o = hit?.object; o; o = o.parent) if (onStairs && o.userData.piece && isStairs(o.userData.piece)) { take(o.userData.piece); return; }
         const to = hit && hit.point.y < 0.15 && placeToStand(person.plan, person.boxes, { x: hit.point.x, y: hit.point.z });
-        if (!to || Math.hypot(to.x - hit.point.x, to.y - hit.point.z) > 2) return;
+        if (to && Math.hypot(to.x - hit.point.x, to.y - hit.point.z) <= 2) glideTo(to);
+    }
+
+    /** To the foot of the stairs, and off them on the next floor. */
+    function take(flight) {
+        stop();
+        const showNext = onStairs(flight.direction === 'down');
+        if (!showNext) return;
+        const go = () => { person.took = flight; if (showNext()) refresh(); else person.took = null; };
+        const foot = footOf(person.plan, person.boxes, flight);
+        if (foot) glideTo(foot, go);
+        else go();
+    }
+    /** The stairs someone is close to, with no wall between. */
+    function stairsNear() {
+        const { plan, boxes } = person, far = (f) => { const p = footOf(plan, boxes, f); return p && !walled(boxes, person, p) ? Math.hypot(p.x - person.x, p.y - person.y) : Infinity; };
+        const [nearest] = plan.furniture.filter(isStairs).map((f) => ({ f, away: far(f) })).sort((a, b) => a.away - b.away);
+        return nearest?.away <= STAIRS_NEAR_FT ? nearest.f : null;
+    }
+
+    function glideTo(to, then) {
         stop();
         const from = { x: person.x, y: person.y }, far = Math.hypot(to.x - from.x, to.y - from.y);
-        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { Object.assign(person, to); went(); return; }
-        going = { from, to, done: 0, takes: Math.min(1.6, 0.35 + far / 12) };
+        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { Object.assign(person, { x: to.x, y: to.y }); went(); then?.(); return; }
+        going = { from, to, then, done: 0, takes: Math.min(1.6, 0.35 + far / 12) };
         keepWalking();
     }
 
@@ -267,6 +295,13 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
     const WALK_KEYS = { ArrowUp: 'forward', w: 'forward', ArrowDown: 'back', s: 'back', ArrowLeft: 'left', ArrowRight: 'right', a: 'sideLeft', d: 'sideRight' };
     const walkKey = (e) => WALK_KEYS[e.key.length === 1 ? e.key.toLowerCase() : e.key];
     function onWalkKey(e) {
+        if (e.key === 'Enter' && onStairs) {
+            e.preventDefault();
+            e.stopPropagation();
+            const near = !e.repeat && stairsNear();
+            if (near) take(near);
+            return;
+        }
         const key = walkKey(e);
         if (!key && e.key !== 'Escape') return;
         e.preventDefault();

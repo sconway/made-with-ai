@@ -2138,6 +2138,79 @@ const windowIn = (page, src) => page.evaluate(async (url) => {
   return { right: (x / n - c.width / 2) / c.height, top: (top - c.height / 2) / c.height };
 }, src);
 
+/** Two floors 20 ft square with one flight between them, 8 ft long, and the views turned until it's in the middle of them. */
+const FLIGHT = (() => {
+  const floor = (direction, rotation) => ({
+    corners: [[0, 0], [1000, 0], [1000, 1000], [0, 1000]].map(([x, y], i) => ({ id: `c${i}`, x, y })), walls: [0, 1, 2, 3].map((i) => ({ id: `w${i}`, startId: `c${i}`, endId: `c${(i + 1) % 4}`, openings: [] })), labels: [],
+    furniture: [{ id: `s-${direction}`, typeId: 'stairs', name: 'Stairs', x: 425, y: 300, width: 150, height: 400, rotation, direction }],
+  });
+  return { ...floor('up', 0), floors: [{ id: 'floor-1', name: '1st floor' }, { id: 'floor-2', name: '2nd floor', plan: floor('down', 180) }] };
+})();
+/** Put someone on the plan, looking a way, by dragging the dot and its ring. */
+async function standAt(page, x, y, turn) {
+  const [fx, fy] = await onMarker(page);
+  await pull(page, fx, fy, ...(await at(page, x, y)).map((v, i) => v - [fx, fy][i]));
+  const [dx, dy] = await onMarker(page), [rx, ry] = await onMarker(page, true), a = turn * Math.PI / 180;
+  await pull(page, rx, ry, dx + Math.cos(a) * 90 - rx, dy + Math.sin(a) * 90 - ry);
+}
+
+test('walking takes the stairs: a click or Enter goes up them and down again, and they say so when there is nowhere to go', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, FLIGHT);
+  const saved = JSON.stringify((await state(page)).furniture), floor = page.locator('#floors-current'), hint = page.locator('#plan-3d-hint');
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  await page.locator('#plan-3d-walk-btn').click();
+  await expect(hint).toContainText('the stairs');
+  // At their foot, looking up them
+  await standAt(page, 10, 17, -90);
+  await shot(page, 'stairs-up');
+  const box = await live(page).boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height * 0.6);
+  await expect(floor).toHaveText('2nd floor');
+  await expect(page.locator('#plan-3d-walk-btn')).toHaveText('View from above'); // still walking
+  let now = await walker(page);
+  expect(apart(now, { x: 10, y: 4.8 }), JSON.stringify(now)).toBeLessThan(0.1); // past their far end
+  expect(Math.round(now.turn)).toBe(-90);
+  await shot(page, 'stairs-arrived');
+  await expect(page.locator('.walk-marker')).toHaveCount(1);
+
+  // Back down, by key, from close by
+  await live(page).focus();
+  await page.keyboard.press('Enter');
+  await expect(floor).toHaveText('1st floor');
+  now = await walker(page);
+  expect(apart(now, { x: 10, y: 15.2 }), JSON.stringify(now)).toBeLessThan(0.1);
+  expect(Math.round(now.turn)).toBe(90);
+  // Too far off for the key
+  await standAt(page, 2, 2, 0);
+  await live(page).focus();
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(700);
+  await expect(floor).toHaveText('1st floor');
+  // Another key on the way there calls it off
+  await standAt(page, 10, 18, -90);
+  await live(page).focus();
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('ArrowDown');
+  await page.waitForTimeout(1200);
+  await expect(floor).toHaveText('1st floor');
+  // Looking around is no change to the plan
+  expect(JSON.stringify((await state(page)).furniture)).toBe(saved);
+
+  // Nothing above, and nothing to walk on above
+  const { floors: [, second], ...first } = FLIGHT;
+  for (const [plan, says] of [[first, 'There’s no floor above these stairs yet.'], [{ ...FLIGHT, floors: [FLIGHT.floors[0], { ...second, plan: { corners: [], walls: [] } }] }, 'The floor above has no rooms to walk through yet.']]) {
+    await load(page, plan);
+    await standAt(page, 10, 16, -90);
+    await live(page).focus();
+    await page.keyboard.press('Enter');
+    await expect(hint).toHaveText(says);
+    await expect(hint).toBeVisible();
+  }
+  expect(seen.errors).toEqual([]);
+});
+
 test('Render this view sends what someone walking sees', async ({ page }) => {
   const seen = await openEditor(page), sent = [];
   await page.route(/\/openai\/image-edit/, (route) => { sent.push(route.request().postDataJSON()); return route.fulfill({ json: { imageUrls: [sent.at(-1).imageBase64], savedDesignId: null } }); });
@@ -4343,6 +4416,28 @@ async function visit(page, state, { name = 'Our house', status = 200 } = {}) {
 }
 const stage = (page) => page.locator('#v-stage canvas');
 const you = (page) => page.locator('.p-you').getAttribute('transform');
+
+test('a shared plan is walked up the stairs and down again too', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ reducedMotion: 'reduce' }); // there at once
+  const seen = await visit(page, FLIGHT), shown = page.locator('#v-floors [aria-pressed="true"]');
+  await expect(stage(page)).toBeVisible();
+  await expect(shown).toHaveText('1st floor');
+  await page.locator('#v-walk').click();
+  await expect(page.locator('#v-hint')).toContainText('the stairs');
+  // Looking around for them, and up; they come out close to the top of the flight down
+  const box = await stage(page).boundingBox();
+  for (let i = 0; i < 24 && (await shown.textContent()) === '1st floor'; i++) {
+    if (i % 3 === 0 && i) await pull(page, box.x + box.width * 0.7, box.y + box.height / 2, -box.width * 0.3, 0);
+    await page.mouse.click(box.x + box.width * [0.3, 0.5, 0.7][i % 3], box.y + box.height * 0.55);
+  }
+  await expect(shown).toHaveText('2nd floor');
+  await expect(page.locator('.p-you')).toHaveCount(1);
+  await expect(page.locator('#v-walk')).toHaveText('View from above');
+  await page.keyboard.press('Enter');
+  await expect(shown).toHaveText('1st floor');
+  expect(seen.errors).toEqual([]);
+});
 
 test('a shared plan opens without an account: both floors, room names and sizes, and a walk through it', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
