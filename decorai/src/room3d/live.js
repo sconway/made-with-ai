@@ -4,7 +4,7 @@
 // Draws only when something changes.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { GUIDE_H, GUIDE_W, buildFloor, pointInPolygon, releaseFloors, stairwells, storeyFt } from './scene.js';
+import { GUIDE_H, GUIDE_W, buildFloor, depthDown, openingsDown, pointInPolygon, releaseFloors, stairwells, storeyFt } from './scene.js';
 import { footOf, namedRooms, offStairs, placeToStand, roomAt, solids, walk, walled, wayIn } from './walk.js';
 import { ceilingHeight } from '../planGeometry.js';
 
@@ -55,7 +55,7 @@ export function openLiveView(host, getPlans, { onContent, onWalk, onStairs } = {
     const box = new THREE.Box3(); // around all of them
     /** Someone walking: where, which way and how far up they look, and the floor as they meet it. Null from above. */
     let person = null;
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: 0xc9cfc0 }));
+    const ground = new THREE.Mesh(undefined, new THREE.MeshLambertMaterial({ color: 0xc9cfc0, side: THREE.DoubleSide }));
     ground.visible = false;
     // Under a ceiling the sky does little: light from all around, and a little from one side so walls differ
     const indoors = new THREE.Group(), side = new THREE.DirectionalLight(0xffffff, 0.7);
@@ -163,6 +163,17 @@ export function openLiveView(host, getPlans, { onContent, onWalk, onStairs } = {
         fit(true);
     }
 
+    /** The ground outside, with the stairs down going through it. */
+    function layGround(plan) {
+        const holes = ground.position.y > -depthDown(plan) ? openingsDown(plan).map((o) => o.outline) : [], key = JSON.stringify(holes);
+        if (ground.userData.key === key) return;
+        const at = (p) => new THREE.Vector2(p.x, p.y), shape = new THREE.Shape([[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, y]) => new THREE.Vector2(x * 1000, y * 1000)));
+        shape.holes = holes.map((hole) => new THREE.Path(hole.map(at)));
+        ground.geometry.dispose();
+        ground.geometry = new THREE.ShapeGeometry(shape).rotateX(Math.PI / 2); // plan y toward the viewer, like the rooms
+        ground.userData.key = key;
+    }
+
     /** The floor changed around the person, or they're only now on it. */
     function settle(plan) {
         if (!plan.rooms.length) { leave(); return; }
@@ -179,6 +190,7 @@ export function openLiveView(host, getPlans, { onContent, onWalk, onStairs } = {
         indoors.visible = true;
         ground.visible = !(plan.up < 0); // a basement has none to see
         ground.position.y = -0.3 - (plan.up || 0);
+        layGround(plan);
         went();
     }
 
@@ -231,7 +243,11 @@ export function openLiveView(host, getPlans, { onContent, onWalk, onStairs } = {
         const shown = (o) => !o || (o.visible && shown(o.parent));
         const hit = ray.intersectObjects(levels.map((l) => l.root), true).find((h) => shown(h.object));
         for (let o = hit?.object; o; o = o.parent) if (onStairs && o.userData.piece && isStairs(o.userData.piece)) { take(o.userData.piece); return; }
-        const to = hit && hit.point.y < 0.15 && placeToStand(person.plan, person.boxes, { x: hit.point.x, y: hit.point.z });
+        // Past the steps and down the opening, it's still the stairs that are meant
+        const floorAt = onStairs && hit?.point.y < -0.35 && ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0)), new THREE.Vector3());
+        const down = floorAt && openingsDown(person.plan).find((o) => pointInPolygon(floorAt.x, floorAt.z, o.outline));
+        if (down) { take(down.piece); return; }
+        const to = hit && Math.abs(hit.point.y) < 0.35 && placeToStand(person.plan, person.boxes, { x: hit.point.x, y: hit.point.z });
         if (to && Math.hypot(to.x - hit.point.x, to.y - hit.point.z) <= 2) glideTo(to);
     }
 
@@ -338,9 +354,11 @@ export function openLiveView(host, getPlans, { onContent, onWalk, onStairs } = {
     }
 
     function refresh() {
-        const plans = getPlans();
+        const plans = getPlans().map((plan, i, all) => (i ? { ...plan, below: { ceiling: all[i - 1].ceiling } } : plan)); // how far its stairs go down
         const wells = plans.map((_, i) => (i ? stairwells(plans[i - 1]) : null));
-        const keys = plans.map((plan, i) => JSON.stringify([plan.rooms.map((r) => [r.points, r.finish]), plan.walls, plan.furniture, plan.ceiling, wells[i], i < plans.length - 1, !!person]));
+        const through = plans.map((_, i) => (plans[i + 1] ? openingsDown(plans[i + 1]).map((o) => o.outline) : null));
+        const looks = (plan) => plan && [plan.rooms?.map((r) => [r.points, r.finish]), plan.walls, plan.furniture, plan.ceiling];
+        const keys = plans.map((plan, i) => JSON.stringify([looks(plan), openingsDown(plan).length ? looks(plan.below) : null, wells[i], through[i], i < plans.length - 1, !!person]));
         if (keys.length === levels.length && keys.every((key, i) => key === levels[i].key)) {
             if (person) settle(plans[0]); // names may have changed
             return;
@@ -350,7 +368,7 @@ export function openLiveView(host, getPlans, { onContent, onWalk, onStairs } = {
         levels = plans.map((plan, i) => {
             const same = before[i]?.key === keys[i] ? before[i] : null;
             if (same) return same;
-            const level = buildFloor(plan, { open: true, under: i < plans.length - 1, wells: wells[i], inside: !!person });
+            const level = buildFloor(plan, { open: true, under: i < plans.length - 1, wells: wells[i], seenThrough: through[i], inside: !!person });
             // Plan y runs down the page: toward the viewer here, so left and right match the plan
             level.root.scale.z = -1;
             // From inside, light comes in at the windows
@@ -365,6 +383,7 @@ export function openLiveView(host, getPlans, { onContent, onWalk, onStairs } = {
         scene.updateMatrixWorld(true);
         box.makeEmpty();
         for (const level of levels) box.expandByObject(level.root);
+        box.min.y = Math.max(box.min.y, 0); // stairs down don't make it any taller
         onContent?.(!box.isEmpty());
         const ball = box.getBoundingSphere(new THREE.Sphere());
         const r = Math.max(ball.radius, 5);

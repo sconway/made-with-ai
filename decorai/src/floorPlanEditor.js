@@ -9417,13 +9417,19 @@ const FloorPlanEditor = (() => {
         return built;
     }
 
+    /** The floor under one, seen from it where stairs go down; null if there's none. */
+    function planBelow(id) {
+        const below = floors[floors.findIndex(f => f.id === id) - 1];
+        return below ? (below.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(below)) : null;
+    }
+
     /** What the 3D view shows: every floor, lowest first, or only the one on screen. */
     function floorsIn3D() {
         if (inside3D) {
             // How far off the ground it is: up from the main floor, or down
             const at = floors.findIndex(f => f.id === floorId), main = floors.findIndex(f => f.id === mainFloorId);
             const up = floors.slice(Math.min(at, main), Math.max(at, main)).reduce((sum, f) => sum + ceilingHeight((f.plan ? f.plan.ceiling : ceiling) / scale) + 1, 0);
-            return [{ ...buildRenderPlan(() => ''), up: at < main ? -up : up }];
+            return [{ ...buildRenderPlan(() => ''), up: at < main ? -up : up, below: planBelow(floorId) }];
         }
         const all = floors.length > 1 && document.getElementById('plan-3d-all').getAttribute('aria-pressed') === 'true';
         return (all ? floors : [currentFloor()]).map(f => (f.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(f)));
@@ -9460,7 +9466,7 @@ const FloorPlanEditor = (() => {
         ]);
         const { owner, of } = await rendersReady();
         if (shownTo !== owner || plan !== of || document.querySelector('.rr-modal')) return;
-        const built = buildRenderPlan(inferRoomName);
+        const built = { ...buildRenderPlan(inferRoomName), below: planBelow(floorId) };
         // start with the biggest room
         built.rooms.sort((a, b) => {
             const area = (r) => Math.abs(r.points.reduce((s, p, i) => { const q = r.points[(i + 1) % r.points.length]; return s + p.x * q.y - q.x * p.y; }, 0));
@@ -9490,7 +9496,7 @@ const FloorPlanEditor = (() => {
             const built = f.id === floorId ? buildRenderPlan(() => '') : buildWaitingPlan(f);
             // Copies: a floor put away is built once, and kept
             const rooms = built.rooms.map(r => ({ ...r, name: r.name || inferRoomName(built, r), renderKey: renderKeyOf(owner, of.rendersOf, f.id, r.key) }));
-            return { name: f.name, plan: { ...built, rooms }, upstairs: isUpstairs(f), finishesIn: (style) => finishesFor(style, built, isUpstairs(f)) };
+            return { name: f.name, plan: { ...built, rooms, below: planBelow(f.id) }, upstairs: isUpstairs(f), finishesIn: (style) => finishesFor(style, built, isUpstairs(f)) };
         });
         if (!roomsToRender(all).length) {
             showLayoutFileMessage('Draw an enclosed room first to render it in 3D.');

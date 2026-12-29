@@ -28,7 +28,7 @@ function plans() {
     if (!inside) return floors.map((f) => f.in3D);
     const at = floors.indexOf(shown), main = floors.findIndex((f) => f.main);
     const up = floors.slice(Math.min(at, main), Math.max(at, main)).reduce((sum, f) => sum + storeyFt(f.in3D), 0);
-    return [{ ...shown.in3D, up: at < main ? -up : up }];
+    return [{ ...shown.in3D, up: at < main ? -up : up, below: floors[at - 1]?.in3D }];
 }
 
 function showWalkButton() { $('v-walk').hidden = !live || !shown.in3D.rooms.length; }

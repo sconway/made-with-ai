@@ -291,14 +291,39 @@ const BETWEEN_FLOORS_FT = 1;
 /** From this floor to the next: the room's height and what's between them. */
 export const storeyFt = (plan) => ceilingHeight(plan.ceiling) + BETWEEN_FLOORS_FT;
 
-/** Where stairs come up through the floor above: their outline on the plan, a hair inside so it clears the walls. */
-export function stairwells(plan) {
-    return plan.furniture.filter(f => f.typeId === 'stairs' && !isDownStairs(f)).map((f) => {
-        const turn = (f.rotation || 0) * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
-        const w = Math.max(0.1, f.w / 2 - 0.05), h = Math.max(0.1, f.h / 2 - 0.05);
-        return [[-w, -h], [w, -h], [w, h], [-w, h]].map(([x, y]) => ({ x: f.cx + x * cos - y * sin, y: f.cy + x * sin + y * cos }));
-    });
+/** Around a flight of stairs on the plan, a hair inside it so it clears the walls. */
+function outlineOf(f) {
+    const turn = (f.rotation || 0) * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
+    const w = Math.max(0.1, f.w / 2 - 0.05), h = Math.max(0.1, f.h / 2 - 0.05);
+    return [[-w, -h], [w, -h], [w, h], [-w, h]].map(([x, y]) => ({ x: f.cx + x * cos - y * sin, y: f.cy + x * sin + y * cos }));
 }
+
+/** Where stairs come up through the floor above. */
+export const stairwells = (plan) => plan.furniture.filter(f => f.typeId === 'stairs' && !isDownStairs(f)).map(outlineOf);
+
+/** Two outlines, each with its corners in order, share some ground. */
+function overlaps(a, b) {
+    return ![a, b].some((shape) => shape.some((p, i) => {
+        const q = shape[(i + 1) % shape.length], along = (o) => (o.x - p.x) * (q.y - p.y) - (o.y - p.y) * (q.x - p.x);
+        const [mine, other] = [a, b].map((s) => s.map(along));
+        return Math.max(...mine) <= Math.min(...other) || Math.max(...other) <= Math.min(...mine);
+    }));
+}
+
+/** The stairs down that the floor can be opened for: each all in one room, and none across another. The rest stay a dark patch. */
+export function openingsDown(plan) {
+    const open = [];
+    for (const piece of plan.furniture.filter(isDownStairs)) {
+        const outline = outlineOf(piece);
+        if (plan.rooms.some(r => outline.every(p => pointInPolygon(p.x, p.y, r.points))) && !open.some(o => overlaps(o.outline, outline))) open.push({ piece, outline });
+    }
+    return open;
+}
+
+/** How far those stairs go: to the floor below, or as far as if there were one. */
+export const depthDown = (plan) => storeyFt(plan.below || {});
+
+const RAIL_FT = 0.2, RAIL_HIGH_FT = 3; // round the top of stairs down
 
 /** What a wall shows of itself while it's cut away, so the room still has an edge. */
 const LOW_WALL_FT = 0.4;
@@ -310,13 +335,27 @@ const LOW_WALL_FT = 0.4;
  * @param {boolean} [options.open] for looking in from above: no ceilings, detailed furniture, and walls that can be cut away
  * @param {{ x: number, y: number }} [options.from] where it's seen from: a double door's leaves right there would be in the way
  * @param {boolean} [options.under] another floor stands on this one: its stairs go all the way up
- * @param {Array<Array<{ x: number, y: number }>>} [options.wells] set when this floor stands on another: a solid floor, with these openings (see stairwells)
+ * @param {Array<Array<{ x: number, y: number }>>} [options.wells] set when this floor stands on another that's shown too: a solid floor, with these openings (see stairwells) where its own stairs down don't already make one
  * @param {boolean} [options.inside] with `open`, for walking through it: ceilings as well
+ * @param {Array<Array<{ x: number, y: number }>>} [options.seenThrough] this floor is seen through these openings in the one above, whose stairs come down here
+ * @param {boolean} [options.whole] its own stairs down stay a dark patch
+ * Where its own stairs go down the floor is opened, and unless there are `wells`, `plan.below`, the floor under it, is built to show through there.
  * @returns {{ root: THREE.Group, walls: Array<{ wall: object, full: THREE.Group, low: THREE.Group }>, dispose: () => void }}
  */
-export function buildFloor(plan, { room = null, open = false, from = null, under = false, wells = null, inside = false } = {}) {
+export function buildFloor(plan, { room = null, open = false, from = null, under = false, wells = null, inside = false, seenThrough = null, whole = false } = {}) {
     const root = new THREE.Group(), ceiling = ceilingHeight(plan.ceiling);
     const disposables = [];
+    const opened = whole ? [] : openingsDown(plan), depth = depthDown(plan), holes = opened.map(o => o.outline);
+    if (wells) wells = [...wells.filter(well => !holes.some(hole => overlaps(well, hole))), ...holes]; // one opening for one flight, where this floor has it
+    else if (opened.length && plan.below) {
+        wells = holes; // there's a floor's thickness to see
+        const { below: _, ...lower } = plan.below, floor = buildFloor(lower, { open, inside, seenThrough: holes, whole: true });
+        for (const { low } of floor.walls) low.visible = false;
+        floor.root.traverse((o) => { delete o.userData.piece; }); // not this floor's
+        floor.root.position.y = -depth;
+        root.add(floor.root);
+        disposables.push(floor);
+    }
     const mat = (color, extra = {}) => { const m = new THREE.MeshStandardMaterial({ color, roughness: 0.92, ...extra }); disposables.push(m); return m; };
     const wallMat = mat(0xece7dd, { side: THREE.DoubleSide });
     const glassMat = mat(0xf4f8fb, { emissive: 0xe9f1f7, emissiveIntensity: 0.9, roughness: 0.2 });
@@ -430,7 +469,8 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
         shape.moveTo(r.points[0].x, r.points[0].y);
         for (let i = 1; i < r.points.length; i++) shape.lineTo(r.points[i].x, r.points[i].y);
         shape.closePath();
-        for (const well of wells || []) {
+        const above = shape.clone();
+        for (const well of wells || holes) {
             if (well.every(p => pointInPolygon(p.x, p.y, r.points))) shape.holes.push(new THREE.Path(well.map(p => new THREE.Vector2(p.x, p.y))));
         }
         if (wells) {
@@ -442,8 +482,13 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
         }
         const floorGeo = new THREE.ShapeGeometry(shape);
         floorGeo.rotateX(-Math.PI / 2); // (x, y, 0) → (x, 0, -y): plan y → world -z, like the walls
-        const ceilGeo = floorGeo.clone();
-        ceilGeo.translate(0, ceiling, 0);
+        let ceilingShows = !open || inside;
+        for (const hole of seenThrough || []) {
+            const inIt = hole.filter(p => pointInPolygon(p.x, p.y, r.points)).length;
+            if (inIt === hole.length) above.holes.push(new THREE.Path(hole.map(p => new THREE.Vector2(p.x, p.y))));
+            else if (inIt) ceilingShows = false; // the underside of the floor above does for one that's cut across
+        }
+        const ceilGeo = new THREE.ShapeGeometry(above).rotateX(-Math.PI / 2).translate(0, ceiling, 0);
         disposables.push(floorGeo, ceilGeo);
         const floor = floorOf(r.finish);
         const span = (axis) => Math.max(...r.points.map(p => p[axis])) - Math.min(...r.points.map(p => p[axis]));
@@ -451,15 +496,81 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
         root.add(new THREE.Mesh(floorGeo, floor
             ? mat(0xffffff, { side: THREE.DoubleSide, map: floorTexture(floor, span('y') > span('x')) })
             : mat(r === room ? 0xb89576 : 0xc4a888, { side: THREE.DoubleSide })));
-        if (!open || inside) root.add(new THREE.Mesh(ceilGeo, mat(0xf5f3ef, { side: THREE.DoubleSide })));
+        if (ceilingShows) root.add(new THREE.Mesh(ceilGeo, mat(0xf5f3ef, { side: THREE.DoubleSide })));
+    }
+
+    /** A box in a group: its middle, and its size. */
+    const boxIn = (group, x, y, z, w, tall, d, material) => {
+        const geo = new THREE.BoxGeometry(w, tall, d);
+        disposables.push(geo);
+        const m = new THREE.Mesh(geo, material);
+        m.position.set(x, y, z);
+        group.add(m);
+        return m;
+    };
+
+    /** Steps from this floor down to the next, the first level with it. Between walls if there's no floor there to see. */
+    function stepsDown(f, group) {
+        const w = f.w - 0.1, h = f.h - 0.1, alongX = f.w >= f.h, run = Math.max(w, h), steps = Math.max(4, Math.round(run / (11 / 12))), deep = run / steps;
+        const stepMat = mat(furnitureColor('stairs'));
+        for (let i = 0; i < steps; i++) {
+            const top = -depth * i / steps, off = -run / 2 + deep * (i + 0.5);
+            boxIn(group, alongX ? off : 0, (top - depth) / 2, alongX ? 0 : off, alongX ? deep : w, top + depth, alongX ? h : deep, stepMat);
+        }
+        if (wells) return;
+        const shaft = (wider, deeper, side) => {
+            const m = boxIn(group, 0, -(depth + deeper) / 2, 0, w + wider, depth + deeper, h + wider, [side]);
+            m.geometry.groups = m.geometry.groups.filter((g) => g.materialIndex !== 2).map((g) => ({ ...g, materialIndex: 0 })); // no top
+            return m;
+        };
+        shaft(0, 0, mat(0xece7dd, { side: THREE.BackSide }));
+        if (!open || inside) return;
+        // From above, what's under the floor would show past its edge: this is in front of it, and not drawn
+        shaft(0.04, 0.02, mat(0, { colorWrite: false })).renderOrder = -1;
+    }
+
+    /** Round the opening but for where the stairs begin, and where a wall does already. */
+    function railing(f, group) {
+        const alongX = f.w >= f.h, long = Math.max(f.w, f.h) / 2 - RAIL_FT / 2, wide = Math.min(f.w, f.h) / 2 - RAIL_FT / 2;
+        const turn = (f.rotation || 0) * Math.PI / 180, cos = Math.cos(turn), sin = Math.sin(turn);
+        const place = (along, across) => (alongX ? [along, across] : [across, along]); // in the group: x, and z up the plan
+        const byWall = (a, b) => [0.1, 0.3, 0.5, 0.7, 0.9].filter((t) => {
+            const [x, z] = place(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t), p = { x: f.cx + x * cos + z * sin, y: f.cy + x * sin - z * cos };
+            return plan.walls.some((w) => {
+                const dx = w.b.x - w.a.x, dy = w.b.y - w.a.y, on = Math.max(0, Math.min(1, ((p.x - w.a.x) * dx + (p.y - w.a.y) * dy) / (dx * dx + dy * dy || 1)));
+                return Math.hypot(w.a.x + dx * on - p.x, w.a.y + dy * on - p.y) < w.thickness / 2 + 0.6;
+            });
+        }).length > 2;
+        const railMat = mat(0x8a6a4a), postMat = mat(0xf7f5f0), posts = new Set();
+        for (const [a, b] of [[[-long, -wide], [long, -wide]], [[long, -wide], [long, wide]], [[long, wide], [-long, wide]]]) {
+            if (byWall(a, b)) continue;
+            const L = Math.hypot(b[0] - a[0], b[1] - a[1]), [ax, az] = place(...a), [bx, bz] = place(...b), gaps = Math.max(1, Math.round(L / 0.4));
+            boxIn(group, (ax + bx) / 2, RAIL_HIGH_FT, (az + bz) / 2, Math.abs(bx - ax) || RAIL_FT, 0.12, Math.abs(bz - az) || RAIL_FT, railMat);
+            for (let i = 1; i < gaps; i++) boxIn(group, ax + (bx - ax) * i / gaps, RAIL_HIGH_FT / 2, az + (bz - az) * i / gaps, 0.07, RAIL_HIGH_FT, 0.07, postMat);
+            for (const [x, z] of [[ax, az], [bx, bz]]) {
+                if (posts.has(`${x} ${z}`)) continue;
+                posts.add(`${x} ${z}`);
+                boxIn(group, x, RAIL_HIGH_FT / 2 + 0.08, z, RAIL_FT + 0.05, RAIL_HIGH_FT + 0.16, RAIL_FT + 0.05, railMat);
+            }
+        }
     }
 
     // Furniture in every room (stairs as real steps)
     for (const f of plan.furniture) {
         const rot = (f.rotation || 0) * Math.PI / 180; // clockwise on the plan, once the picture is flipped below
         if (isDownStairs(f)) {
-            // Its steps are under this floor: a dark opening, unless the floor is open there already
-            if (wells?.some(well => pointInPolygon(f.cx, f.cy, well))) continue;
+            const at = opened.find(o => o.piece === f);
+            if (at || wells?.some(well => pointInPolygon(f.cx, f.cy, well))) {
+                const group = new THREE.Group();
+                railing(f, group);
+                if (at) stepsDown(f, group);
+                group.position.set(f.cx, 0, -f.cy);
+                group.rotation.y = rot;
+                group.userData.piece = f;
+                root.add(group);
+                continue;
+            }
+            // No opening: a dark patch
             const geo = new THREE.BoxGeometry(f.w, 0.03, f.h);
             disposables.push(geo);
             const hole = new THREE.Mesh(geo, mat(0x3a352e));
@@ -470,6 +581,7 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
             continue;
         }
         if (f.typeId === 'stairs') {
+            if (seenThrough?.some(hole => overlaps(outlineOf(f), hole))) continue; // the flight down from above is this one
             const run = Math.max(f.w, f.h), width = Math.min(f.w, f.h), alongX = f.w >= f.h;
             const steps = Math.max(4, Math.round(run / (11 / 12)));
             const group = new THREE.Group();
@@ -545,7 +657,7 @@ const RAYS_ACROSS = 90, RAYS_DOWN = 60, SEEN_RAYS = 3; // fewer than that is a s
  */
 export function seenFrom(plan, room, view) {
     const facts = describeRoom(plan, room), camera = cameraFor(view), eye = camera.position;
-    const floor = buildFloor({ ...plan, rooms: plan.rooms.map(r => ({ ...r, finish: null })) }, { from: view.own ? null : view.pos });
+    const floor = buildFloor({ ...plan, rooms: plan.rooms.map(r => ({ ...r, finish: null })), below: null }, { from: view.own ? null : view.pos });
     floor.root.updateMatrixWorld(true);
     const ray = new THREE.Raycaster(), at = new THREE.Vector2(), hits = new Map();
     for (let i = 0; i < RAYS_ACROSS; i++) for (let j = 0; j < RAYS_DOWN; j++) {

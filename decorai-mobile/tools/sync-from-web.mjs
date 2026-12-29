@@ -901,7 +901,10 @@ const floorRows = (() => {
     const built = states.map((state) => { openPlan(state); return editor("{ ceiling = arg.ceiling || null; const r = buildRenderPlan(() => ''); ceiling = null; r; }", state); });
     const points = new Set();
     built.forEach((floor, level) => {
-      const { root } = room3d.buildFloor(floor, { open: true, under: level === 0, wells: level ? room3d.stairwells(built[0]) : null });
+      // The web has a railing round stairs down, and none here: nothing where they come up from below, and by themselves, in no room, a dark patch.
+      const wells = level ? room3d.stairwells(built[0]) : null, down = floor.furniture.filter((f) => f.direction === 'down');
+      const { root } = room3d.buildFloor({ ...floor, furniture: floor.furniture.filter((f) => !down.includes(f)) }, { open: true, under: level === 0, wells });
+      root.add(room3d.buildFloor({ rooms: [], walls: [], furniture: down.filter((f) => !wells?.some((well) => room3d.pointInPolygon(f.cx, f.cy, well))) }, { open: true }).root);
       root.updateMatrixWorld(true);
       const up = level ? room3d.storeyFt(built[0]) : 0;
       root.traverse((m) => { if (m.isMesh) for (let p = 0, at = m.geometry.attributes.position; p < at.count; p++) { const c = new THREE.Vector3().fromBufferAttribute(at, p).applyMatrix4(m.matrixWorld); points.add([c.x, -c.z, c.y + up].map((x) => Math.round(x * 100)).join(' ')); } });

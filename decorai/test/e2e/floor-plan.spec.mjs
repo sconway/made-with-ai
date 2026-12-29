@@ -2154,6 +2154,23 @@ async function standAt(page, x, y, turn) {
   await pull(page, rx, ry, dx + Math.cos(a) * 90 - rx, dy + Math.sin(a) * 90 - ry);
 }
 
+test('all floors together show one flight where the stairs on two floors only partly line up', async ({ page }) => {
+  const seen = await openEditor(page);
+  /** From above, with the stairs on the lower floor somewhere. */
+  const picture = async (x, y) => {
+    await load(page, { ...FLIGHT, furniture: [{ ...FLIGHT.furniture[0], x, y }] });
+    if (!(await live(page).isVisible())) await page.locator('#plan-3d-btn').click();
+    await expect(live(page)).toBeVisible();
+    return livePicture(page);
+  };
+  await picture(425, 300);
+  const lined = await picture(425, 300);
+  expect(await picture(475, 350)).toBe(lined);
+  await shot(page, 'steps-partly-lined-up');
+  expect(await picture(100, 300)).not.toBe(lined); // its own opening
+  expect(seen.errors ?? []).toEqual([]);
+});
+
 test('walking takes the stairs: a click or Enter goes up them and down again, and they say so when there is nowhere to go', async ({ page }) => {
   const seen = await openEditor(page);
   await load(page, FLIGHT);
@@ -2174,6 +2191,26 @@ test('walking takes the stairs: a click or Enter goes up them and down again, an
   expect(Math.round(now.turn)).toBe(-90);
   await shot(page, 'stairs-arrived');
   await expect(page.locator('.walk-marker')).toHaveCount(1);
+
+  // The way down is open: steps, a railing round it, and the floor below
+  await standAt(page, 13.5, 3.2, 125);
+  const look = await live(page).boundingBox();
+  await pull(page, look.x + look.width / 2, look.y + look.height / 2, 0, -140);
+  await page.waitForTimeout(200);
+  await shot(page, 'steps-down');
+  await page.locator('#plan-3d-render').click();
+  await expect(page.locator('.rr-image')).toHaveAttribute('src', /^data:/);
+  await shot(page, 'steps-down-guide');
+  await page.keyboard.press('Escape');
+  await page.locator('#plan-3d-walk-btn').click();
+  await page.locator('#plan-3d-all').click(); // only this floor, from above
+  await page.waitForTimeout(300);
+  await shot(page, 'steps-down-above');
+  await page.locator('#plan-3d-all').click();
+  await page.waitForTimeout(300);
+  await shot(page, 'steps-down-all');
+  await page.locator('#plan-3d-walk-btn').click();
+  await standAt(page, 10, 4.8, -90);
 
   // Back down, by key, from close by
   await live(page).focus();
@@ -2197,6 +2234,16 @@ test('walking takes the stairs: a click or Enter goes up them and down again, an
   await expect(floor).toHaveText('1st floor');
   // Looking around is no change to the plan
   expect(JSON.stringify((await state(page)).furniture)).toBe(saved);
+
+  // Down to a basement, through the ground as well
+  const [low, { plan: top }] = FLIGHT.floors, { floors: _, ...under } = FLIGHT;
+  await load(page, { ...top, floors: [{ ...low, name: 'Basement', plan: under }, { id: 'floor-2', name: '1st floor' }] });
+  await standAt(page, 10, 4.2, 90);
+  await pull(page, look.x + look.width / 2, look.y + look.height / 2, 0, -160);
+  await page.waitForTimeout(200);
+  await shot(page, 'steps-basement');
+  await page.mouse.click(look.x + look.width / 2, look.y + look.height * 0.65); // past the steps, onto the floor down there
+  await expect(floor).toHaveText('Basement');
 
   // Nothing above, and nothing to walk on above
   const { floors: [, second], ...first } = FLIGHT;
@@ -4437,6 +4484,32 @@ test('a shared plan is walked up the stairs and down again too', async ({ page }
   await page.keyboard.press('Enter');
   await expect(shown).toHaveText('1st floor');
   expect(seen.errors).toEqual([]);
+});
+
+test('a shared plan shows the floor below through the stairs down', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  /** Upstairs, beside the deep end of the opening and looking down it. */
+  const picture = async (floorBelow) => {
+    const seen = await visit(page, { ...FLIGHT, roomFinishes: { 'room-500-500': { floor: floorBelow } } });
+    await expect(stage(page)).toBeVisible();
+    await page.getByRole('button', { name: '2nd floor' }).click();
+    await page.locator('#v-walk').click();
+    await expect(page.locator('.p-you')).toHaveCount(1);
+    const box = await stage(page).boundingBox();
+    const start = await you(page);
+    await pull(page, box.x + box.width / 2, box.y + box.height / 2, 0, -130);
+    await page.mouse.click(box.x + box.width * 0.72, box.y + box.height * 0.55);
+    await expect.poll(() => you(page)).not.toBe(start);
+    await pull(page, box.x + box.width * 0.2, box.y + box.height * 0.8, box.width * 0.5, -330);
+    await page.waitForTimeout(300);
+    await shot(page, `view-steps-down-${floorBelow}`);
+    expect(seen.errors).toEqual([]);
+    return (await stage(page).screenshot()).toString('base64');
+  };
+  const oak = await picture('oak');
+  expect(await picture('oak')).toBe(oak);
+  expect(await picture('slate')).not.toBe(oak);
 });
 
 test('a shared plan opens without an account: both floors, room names and sizes, and a walk through it', async ({ page }) => {
@@ -7235,20 +7308,20 @@ test('stairs in the editor go up or down, with a label that stays level and clea
   const { pages: [sheet] } = await exportPdf(page);
   expect(sheet.words.filter((w) => w === 'UP' || w === 'DN')).toEqual(['DN', 'DN']);
 
-  // In 3D only stairs going up rise from this floor and open the one above
+  // In 3D stairs going up rise from this floor and open the one above; those going down have a railing and go below it
   const built = await page.evaluate(async () => {
     const { buildFloor, stairwells, roomBrief } = await import('/src/room3d/scene.js'), { Box3 } = await import('/node_modules/.vite/deps/three.js');
     const points = [[0, 0], [20, 0], [20, 20], [0, 20]].map(([x, y]) => ({ x, y })), room = { id: 'r', key: 'r', name: 'Hall', points };
     return ['up', 'down'].map((direction) => {
       const plan = { rooms: [room], walls: [], unit: 'ft', ceiling: 9, furniture: [{ typeId: 'stairs', cx: 10, cy: 10, w: 10, h: 3, rotation: 0, ...(direction === 'down' && { direction }) }] };
       const { root, dispose } = buildFloor(plan, { open: true });
-      let top = 0;
-      root.traverse((o) => { if (o.userData.piece) top = Math.max(top, new Box3().setFromObject(o).max.y); });
+      let top = 0, below = false;
+      root.traverse((o) => { if (o.userData.piece) { const box = new Box3().setFromObject(o); top = Math.max(top, box.max.y); below ||= box.min.y < -8; } });
       dispose();
-      return { top: Math.round(top), wells: stairwells(plan).length, said: /going down/.test(roomBrief(plan, room, { label: 'From the door' })) };
+      return { top: Math.round(top), below, wells: stairwells(plan).length, said: /going down/.test(roomBrief(plan, room, { label: 'From the door' })) };
     });
   });
-  expect(built).toEqual([{ top: 9, wells: 1, said: false }, { top: 0, wells: 0, said: true }]);
+  expect(built).toEqual([{ top: 9, below: false, wells: 1, said: false }, { top: 3, below: true, wells: 0, said: true }]);
   expect(seen.errors ?? []).toEqual([]);
 });
 
