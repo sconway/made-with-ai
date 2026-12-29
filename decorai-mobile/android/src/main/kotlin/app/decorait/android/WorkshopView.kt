@@ -52,18 +52,26 @@ class WorkshopView(context: Context) : GLSurfaceView(context) {
         private var floor = 0
         private var boards = 0
         private var covers = 0
+        private var scene = 0
+        private var shadows = 0
+        /** How far from the sun what's nearest to it is, and what to draw that on. */
+        private var map = 0
+        private val page = IntArray(1)
         /** The floors' pictures the chip has, by whose they are. */
         private val pictures = mutableMapOf<String, Int>()
-        private val buffers = IntArray(2)
+        private val buffers = IntArray(3)
         private var sent: BoardMesh? = null
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             floor = program(FLOOR_AT, FLOOR)
             boards = program(BOARD_AT, BOARD)
-            covers = program(BOARD_AT, COVER)
+            covers = program(SCENE_AT, "$SUNLIT$COVER")
+            scene = program(SCENE_AT, "$SUNLIT$SCENE")
+            shadows = program(SHADOW_AT, SHADOW)
             // Those went with the last surface.
             pictures.clear()
-            glGenBuffers(2, buffers, 0)
+            glGenBuffers(3, buffers, 0)
+            map = makeMap()
             val g = 5000f
             fill(0, floatArrayOf(-g, -g, -g, g, g, -g, g, g))
             sent = null
@@ -75,20 +83,33 @@ class WorkshopView(context: Context) : GLSurfaceView(context) {
         override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) { this.height = height }
 
         override fun onDrawFrame(gl: GL10?) {
+            val now = view
+            if (now != null && sent !== now.mesh) {
+                fill(1, now.mesh.corners)
+                now.mesh.sun?.let { fill(2, it.corners); cast(now.mesh, it) }
+                sent = now.mesh
+            }
             glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
-            val now = view ?: return
+            if (now == null) return
             val tall = (now.height * density).roundToInt()
             glViewport(0, height - tall, (now.width * density).roundToInt(), tall)
-            if (sent !== now.mesh) { fill(1, now.mesh.corners); sent = now.mesh }
             if (now.ground) {
                 use(floor, now)
                 numbers(0, 0, 2, 2, 0)
                 glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
             }
-            use(boards, now)
+            val plain = if (now.mesh.sun == null) boards else scene
+            use(plain, now)
             numbers(1, 0, 3, BoardMesh.STRIDE, 0)
             numbers(1, 1, 3, BoardMesh.STRIDE, 3)
             numbers(1, 2, 4, BoardMesh.STRIDE, 6)
+            if (now.mesh.sun != null) {
+                numbers(2, 3, 3, BoardMesh.Sun.STRIDE, 0)
+                numbers(2, 4, 3, BoardMesh.Sun.STRIDE, 3)
+                glActiveTexture(GL_TEXTURE1)
+                glBindTexture(GL_TEXTURE_2D, map)
+                glActiveTexture(GL_TEXTURE0)
+            }
             glDrawArrays(GL_TRIANGLES, 0, now.mesh.solid)
             if (now.mesh.covers.isNotEmpty()) {
                 use(covers, now)
@@ -96,7 +117,7 @@ class WorkshopView(context: Context) : GLSurfaceView(context) {
                     glBindTexture(GL_TEXTURE_2D, pictures.getOrPut(c.id) { send(c.picture()) })
                     glDrawArrays(GL_TRIANGLES, c.from, c.count)
                 }
-                use(boards, now)
+                use(plain, now)
             }
             if (now.mesh.count > now.mesh.glass) {
                 glEnable(GL_BLEND)
@@ -107,8 +128,35 @@ class WorkshopView(context: Context) : GLSurfaceView(context) {
                 glDepthMask(true)
                 glDisable(GL_BLEND)
             }
-            glDisableVertexAttribArray(1)
-            glDisableVertexAttribArray(2)
+            for (slot in 1..4) glDisableVertexAttribArray(slot)
+        }
+
+        /** The house as the sun sees it: only when it has changed. */
+        private fun cast(mesh: BoardMesh, sun: BoardMesh.Sun) {
+            glBindFramebuffer(GL_FRAMEBUFFER, page[0])
+            glViewport(0, 0, BoardMesh.Sun.SIDE, BoardMesh.Sun.SIDE)
+            glClear(GL_DEPTH_BUFFER_BIT)
+            glUseProgram(shadows)
+            glUniformMatrix4fv(glGetUniformLocation(shadows, "sun"), 1, false, sun.matrix, 0)
+            numbers(1, 0, 3, BoardMesh.STRIDE, 0)
+            glDrawArrays(GL_TRIANGLES, sun.from, mesh.solid - sun.from)
+            glBindFramebuffer(GL_FRAMEBUFFER, 0)
+        }
+
+        private fun makeMap(): Int {
+            val made = IntArray(1)
+            glGenTextures(1, made, 0)
+            glBindTexture(GL_TEXTURE_2D, made[0])
+            glTexStorage2D(GL_TEXTURE_2D, 1, GL_DEPTH_COMPONENT16, BoardMesh.Sun.SIDE, BoardMesh.Sun.SIDE)
+            for ((what, how) in listOf(GL_TEXTURE_MIN_FILTER to GL_LINEAR, GL_TEXTURE_MAG_FILTER to GL_LINEAR, GL_TEXTURE_WRAP_S to GL_CLAMP_TO_EDGE, GL_TEXTURE_WRAP_T to GL_CLAMP_TO_EDGE, GL_TEXTURE_COMPARE_MODE to GL_COMPARE_REF_TO_TEXTURE, GL_TEXTURE_COMPARE_FUNC to GL_LEQUAL))
+                glTexParameteri(GL_TEXTURE_2D, what, how)
+            glGenFramebuffers(1, page, 0)
+            glBindFramebuffer(GL_FRAMEBUFFER, page[0])
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, made[0], 0)
+            glDrawBuffers(1, intArrayOf(GL_NONE), 0)
+            check(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) { "No way to draw shadows" }
+            glBindFramebuffer(GL_FRAMEBUFFER, 0)
+            return made[0]
         }
 
         /** With smaller and smaller copies for what's far away, and sharp where it's seen nearly edge on. */
@@ -132,6 +180,7 @@ class WorkshopView(context: Context) : GLSurfaceView(context) {
             glUseProgram(program)
             glUniformMatrix4fv(glGetUniformLocation(program, "camera"), 1, false, now.camera, 0)
             glUniform1f(glGetUniformLocation(program, "wide"), density)
+            glUniform1i(glGetUniformLocation(program, "shadows"), 1)
         }
 
         private fun numbers(buffer: Int, slot: Int, count: Int, stride: Int, from: Int) {
@@ -209,14 +258,49 @@ class WorkshopView(context: Context) : GLSurfaceView(context) {
                 color = vec4(mix(vec3(0.165, 0.129, 0.094), shade, clamp(min(d.x, d.y) - (wide - 1.0) * 0.6, 0.0, 1.0)), 1.0);
             }"""
 
+        const val SHADOW_AT = """
+            layout(location = 0) in vec3 at;
+            uniform mat4 sun;
+            void main() { gl_Position = vec4((sun * vec4(at, 1.0)).xyz * 2.0 - 1.0, 1.0); }"""
+
+        const val SHADOW = "void main() {}"
+
+        const val SCENE_AT = """
+            layout(location = 0) in vec3 at;
+            layout(location = 1) in vec3 paint;
+            layout(location = 2) in vec4 side;
+            layout(location = 3) in vec3 unlit;
+            layout(location = 4) in vec3 look;
+            uniform mat4 camera;
+            out vec3 shade;
+            out vec3 dark;
+            out vec3 from;
+            out vec2 along;
+            void main() { shade = paint; dark = unlit; from = look; along = side.xy; gl_Position = camera * vec4(at, 1.0); }"""
+
+        /** How much of the sun gets there: 16 looks around it, so a shadow's edge is soft. */
+        const val SUNLIT = """
+            in vec3 shade;
+            in vec3 dark;
+            in vec3 from;
+            in vec2 along;
+            uniform highp sampler2DShadow shadows;
+            float sunlit() {
+                float all = 0.0;
+                for (int i = 0; i < 16; i++) all += texture(shadows, from + vec3(vec2(i % 4, i / 4) * 2.0 - 3.0, 0.0) / float(${BoardMesh.Sun.SIDE}));
+                return all / 16.0;
+            }"""
+
+        const val SCENE = """
+            out vec4 color;
+            void main() { color = vec4(mix(dark, shade, sunlit()), 1.0); }"""
+
         /** A floor's picture in the light on it, summed as light and then turned into screen color. */
         const val COVER = """
-            in vec3 shade;
-            in vec2 along;
             uniform highp sampler2D picture;
             out vec4 color;
             void main() {
-                vec3 light = clamp(texture(picture, along).rgb * shade, 0.0, 1.0);
+                vec3 light = clamp(texture(picture, along).rgb * mix(dark, shade, sunlit()), 0.0, 1.0);
                 color = vec4(mix(light * 12.92, 1.055 * pow(light, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, light)), 1.0);
             }"""
     }

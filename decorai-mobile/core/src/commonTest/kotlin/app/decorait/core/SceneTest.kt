@@ -105,6 +105,75 @@ class SceneTest {
         assertEquals(listOf("oak"), seen("""{"$a":{"floor":"oak"},"$b":{"floor":"oak"}}""", inside = 0.0).second.covers.map { it.id })
     }
 
+    private fun BoardMesh.Sun.see(p: List<Float>) = List(3) { r -> matrix[r] * p[0] + matrix[4 + r] * p[1] + matrix[8 + r] * p[2] + matrix[12 + r] }
+    private fun BoardMesh.Sun.at(i: Int) = List(BoardMesh.Sun.STRIDE) { corners[i * BoardMesh.Sun.STRIDE + it] }
+
+    /** How much of the sun reaches a corner, with straight lines instead of a picture. */
+    private fun BoardMesh.reached(i: Int, dx: Float = 0f, dy: Float = 0f): Boolean {
+        val sun = sun!!
+        val (x, y, far) = sun.at(i).subList(3, 6).let { (x, y, z) -> listOf(x + dx, y + dy, z) }
+        return (sun.from until solid step 3).none { t ->
+            val (a, b, c) = List(3) { sun.see(points(t + it, t + it + 1)[0]) }
+            fun side(p: List<Float>, q: List<Float>) = (q[0] - p[0]) * (y - p[1]) - (q[1] - p[1]) * (x - p[0])
+            val (u, v, w) = listOf(side(b, c), side(c, a), side(a, b))
+            val all = u + v + w
+            abs(all) > 1e-9 && u / all >= 0 && v / all >= 0 && w / all >= 0 && (u * a[2] + v * b[2] + w * c[2]) / all < far
+        }
+    }
+
+    @Test fun theSunSeesAllThatCastsAShadow() {
+        val dressed = floor(item("shower") + "," + item("dining-table").replace("\"x\":100", "\"x\":-300"), """{"${floor().rooms[0].key}":{"floor":"oak"}}""")
+        for (scene in listOf(FloorScene(dressed), FloorScene(listOf(dressed, dressed)), FloorScene(dressed, inside = 0.0))) {
+            val mesh = scene.seen(scene.fit(400.0, 400.0)).mesh
+            val sun = mesh.sun!!
+            assertEquals(mesh.count * BoardMesh.Sun.STRIDE, sun.corners.size)
+            val at = mesh.points()
+            for (i in sun.from until mesh.count) {
+                val seen = sun.see(at[i])
+                assertTrue(seen.all { it in 0f..1f }, "$i $seen")
+                // Never lighter out of the sun.
+                assertTrue((0..2).all { sun.at(i)[it] <= at[i][3 + it] + 1e-6 })
+                // What the sun can shine on looks from a hair nearer to it, and no farther off than that.
+                if ((0..2).all { sun.at(i)[it] > at[i][3 + it] - 1e-6 }) continue
+                val look = sun.at(i).subList(3, 6)
+                assertTrue(look[2] < seen[2] && seen[2] - look[2] < 0.02 && abs(look[0] - seen[0]) < 0.01 && abs(look[1] - seen[1]) < 0.01, "$i $seen $look")
+            }
+        }
+    }
+
+    @Test fun thingsStandInTheirOwnShadow() {
+        // One room with a table in the middle and nothing else in the way.
+        val scene = FloorScene(floor(item("dining-table").replace("\"x\":100,\"y\":100", "\"x\":200,\"y\":400"), """{"${floor().rooms[0].key}":{"floor":"oak"}}"""))
+        val mesh = scene.seen(scene.fit(400.0, 400.0)).mesh
+        val at = mesh.points()
+        // The top of the table is in the sun, and under it, on the floor, the feet of its legs are not.
+        val table = (mesh.sun!!.from until mesh.solid).filter { i -> (at[i][0] / 4 + scene.origin.x) in 3.9..7.1 && (at[i][2] / 4 + scene.origin.y) in 7.9..11.1 }
+        val high = table.maxOf { at[it][1] }
+        assertTrue(high / 4 in 2.0..3.0)
+        val top = table.filter { i -> at[i][1] == high && mesh.sun!!.at(i)[0] < at[i][3] - 0.05 }
+        assertTrue(top.isNotEmpty() && top.all { mesh.reached(it) })
+    }
+
+    @Test fun theSunComesInAtTheWindows() {
+        val plan = Plan().also { assertTrue(it.restore(Json.parseToJsonElement("""{"corners":[{"id":"a","x":0,"y":0},{"id":"b","x":600,"y":0},{"id":"c","x":600,"y":600},{"id":"d","x":0,"y":600}],
+            "walls":[{"id":"1","startId":"a","endId":"b","openings":[]},{"id":"2","startId":"b","endId":"c","openings":[]},{"id":"3","startId":"c","endId":"d","openings":[]},{"id":"4","startId":"d","endId":"a","openings":[{"id":"o","type":"window","position":0.5,"width":200}]}],"furniture":[]}""").jsonObject)) }.let { Floor.of(it, it.wallThickness) }
+        val inside = FloorScene(plan, inside = 0.0).let { it.seen(it.fit(400.0, 400.0)).mesh }
+        val above = FloorScene(plan).let { it.seen(it.fit(400.0, 400.0)).mesh }
+        // Its pane lets the sun through from inside only: the ground's six corners and the pane come before what casts a shadow.
+        assertEquals(6 + 36, inside.sun!!.from)
+        assertEquals(0, above.sun!!.from)
+        // Under the ceiling, all of the floor's corners are in the shade.
+        val low = (inside.sun!!.from until inside.solid).filter { i -> inside.points(i, i + 1)[0].let { p -> p[1] == 0f && abs(p[0]) == 24f && abs(p[2]) == 24f && inside.sun!!.at(i)[0] < p[3] - 0.01 } }
+        assertTrue(low.isNotEmpty() && low.none { inside.reached(it) })
+        // Nor does any leak in along the ceiling, where a blurred shadow looks a little to every side.
+        val sun = inside.sun!!
+        val seen = List(inside.count) { inside.points(it, it + 1)[0] }
+        val high = (sun.from until inside.solid).filter { i -> seen[i][1] == plan.ceiling.toFloat() * 4 && abs(seen[i][0]) < 24f && abs(seen[i][2]) < 24f && sun.at(i)[0] < seen[i][3] - 0.01 }
+        assertTrue(high.isNotEmpty())
+        val by = 4f / BoardMesh.Sun.SIDE
+        for (i in high) for (dx in listOf(-by, 0f, by)) for (dy in listOf(-by, 0f, by)) assertTrue(inside.reached(i, dx, dy).not(), "$i $dx $dy ${seen[i]}")
+    }
+
     @Test fun floorPicturesSuitTheChip() {
         for (f in PlanCatalog.floors) {
             val p = BoardMesh.Cover(f, 0, 3).picture()

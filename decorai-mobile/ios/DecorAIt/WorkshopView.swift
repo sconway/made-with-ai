@@ -29,24 +29,29 @@ struct WorkshopView: UIViewRepresentable {
     }
 
     final class Drawer: NSObject, MTKViewDelegate {
-        static let color = MTLPixelFormat.bgra8Unorm, depth = MTLPixelFormat.depth32Float, samples = 4
+        static let color = MTLPixelFormat.bgra8Unorm, depth = MTLPixelFormat.depth32Float, shadow = MTLPixelFormat.depth16Unorm, samples = 4
         let device: MTLDevice
         var view: WoodView?
         private let queue: MTLCommandQueue
         private let floor: MTLRenderPipelineState
         private let boards: MTLRenderPipelineState
+        private let scene: MTLRenderPipelineState
         private let covers: MTLRenderPipelineState
         private let glass: MTLRenderPipelineState
+        private let shadows: MTLRenderPipelineState
         private let nearer: MTLDepthStencilState
         /// Behind what's nearer, but in front of nothing.
         private let through: MTLDepthStencilState
         private var sent: BoardMesh?
         private var corners: MTLBuffer?
+        private var shades: MTLBuffer?
+        /// How far from the sun what's nearest to it is.
+        private var map: MTLTexture?
         /// The floors' pictures the chip has, by whose they are.
         private var pictures: [String: MTLTexture] = [:]
 
-        private init(device: MTLDevice, queue: MTLCommandQueue, floor: MTLRenderPipelineState, boards: MTLRenderPipelineState, covers: MTLRenderPipelineState, glass: MTLRenderPipelineState, nearer: MTLDepthStencilState, through: MTLDepthStencilState) {
-            self.device = device; self.queue = queue; self.floor = floor; self.boards = boards; self.covers = covers; self.glass = glass; self.nearer = nearer; self.through = through
+        private init(device: MTLDevice, queue: MTLCommandQueue, floor: MTLRenderPipelineState, boards: MTLRenderPipelineState, scene: MTLRenderPipelineState, covers: MTLRenderPipelineState, glass: MTLRenderPipelineState, shadows: MTLRenderPipelineState, nearer: MTLDepthStencilState, through: MTLDepthStencilState) {
+            self.device = device; self.queue = queue; self.floor = floor; self.boards = boards; self.scene = scene; self.covers = covers; self.glass = glass; self.shadows = shadows; self.nearer = nearer; self.through = through
             super.init()
         }
 
@@ -70,13 +75,16 @@ struct WorkshopView: UIViewRepresentable {
                     wants.rasterSampleCount = samples
                     return try device.makeRenderPipelineState(descriptor: wants)
                 }
+                let cast = MTLRenderPipelineDescriptor()
+                cast.vertexFunction = library.makeFunction(name: "shadowAt")
+                cast.depthAttachmentPixelFormat = shadow
                 let nearest = MTLDepthStencilDescriptor()
                 nearest.depthCompareFunction = .less
                 nearest.isDepthWriteEnabled = true
                 guard let nearer = device.makeDepthStencilState(descriptor: nearest) else { return nil }
                 nearest.isDepthWriteEnabled = false
                 guard let through = device.makeDepthStencilState(descriptor: nearest) else { return nil }
-                return try Drawer(device: device, queue: queue, floor: pipeline("floorAt", "floorColor"), boards: pipeline("boardAt", "boardColor"), covers: pipeline("boardAt", "coverColor"), glass: pipeline("boardAt", "boardColor", clear: true), nearer: nearer, through: through)
+                return try Drawer(device: device, queue: queue, floor: pipeline("floorAt", "floorColor"), boards: pipeline("boardAt", "boardColor"), scene: pipeline("sceneAt", "sceneColor"), covers: pipeline("sceneAt", "coverColor"), glass: pipeline("sceneAt", "sceneColor", clear: true), shadows: device.makeRenderPipelineState(descriptor: cast), nearer: nearer, through: through)
             } catch {
                 assertionFailure("\(error)")
                 return nil
@@ -89,12 +97,18 @@ struct WorkshopView: UIViewRepresentable {
             guard let view, page.bounds.width > 0 else { return }
             for cover in view.mesh.covers where pictures[cover.id] == nil { pictures[cover.id] = send(cover.picture()) }
             guard let pass = page.currentRenderPassDescriptor, let drawable = page.currentDrawable,
-                  let commands = queue.makeCommandBuffer(), let draw = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+                  let commands = queue.makeCommandBuffer() else { return }
             if sent !== view.mesh {
                 sent = view.mesh
                 // A new one each time: the chip may still be reading the last.
                 corners = view.mesh.count == 0 ? nil : view.corners().withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count) }
+                shades = nil
+                if let corners, let sun = view.mesh.sun {
+                    shades = sun.cornerData().withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count) }
+                    cast(view.mesh, sun, corners, commands)
+                }
             }
+            guard let draw = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
             let scale = page.drawableSize.width / page.bounds.width
             draw.setViewport(MTLViewport(originX: 0, originY: 0, width: view.width * scale, height: view.height * scale, znear: 0, zfar: 1))
             draw.setDepthStencilState(nearer)
@@ -106,7 +120,9 @@ struct WorkshopView: UIViewRepresentable {
                 draw.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             }
             if let corners {
-                draw.setRenderPipelineState(boards)
+                draw.setRenderPipelineState(shades == nil ? boards : scene)
+                draw.setVertexBuffer(shades, offset: 0, index: 2)
+                draw.setFragmentTexture(map, index: 1)
                 draw.setVertexBuffer(corners, offset: 0, index: 0)
                 draw.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Int(view.mesh.solid))
                 if !view.mesh.covers.isEmpty {
@@ -127,6 +143,29 @@ struct WorkshopView: UIViewRepresentable {
             draw.endEncoding()
             commands.present(drawable)
             commands.commit()
+        }
+
+        /// The house as the sun sees it: only when it has changed.
+        private func cast(_ mesh: BoardMesh, _ sun: BoardMesh.Sun, _ corners: MTLBuffer, _ commands: MTLCommandBuffer) {
+            if map == nil {
+                let side = Int(BoardMesh.SunCompanion.shared.SIDE)
+                let wants = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: Self.shadow, width: side, height: side, mipmapped: false)
+                wants.usage = [.renderTarget, .shaderRead]
+                wants.storageMode = .private
+                map = device.makeTexture(descriptor: wants)
+            }
+            let pass = MTLRenderPassDescriptor()
+            pass.depthAttachment.texture = map
+            pass.depthAttachment.loadAction = .clear
+            pass.depthAttachment.clearDepth = 1
+            pass.depthAttachment.storeAction = .store
+            guard map != nil, let draw = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
+            draw.setRenderPipelineState(shadows)
+            draw.setDepthStencilState(nearer)
+            draw.setVertexBuffer(corners, offset: 0, index: 0)
+            sun.matrixData().withUnsafeBytes { draw.setVertexBytes($0.baseAddress!, length: $0.count, index: 1) }
+            if mesh.solid > sun.from { draw.drawPrimitives(type: .triangle, vertexStart: Int(sun.from), vertexCount: Int(mesh.solid - sun.from)) }
+            draw.endEncoding()
         }
 
         /// With smaller and smaller copies for what's far away. It's there by the time anything sent later is drawn.
@@ -173,10 +212,32 @@ struct WorkshopView: UIViewRepresentable {
             float2 d = min(in.along, in.size - in.along) / max(fwidth(in.along), 1e-6);
             return float4(mix(float3(0.165, 0.129, 0.094), in.paint, saturate(min(d.x, d.y) - (wide - 1) * 0.6)), 1);
         }
+
+        // Down the picture here, which is up on Android's.
+        vertex float4 shadowAt(uint i [[vertex_id]], const device Corner *corners [[buffer(0)]], constant float4x4 &sun [[buffer(1)]]) {
+            float3 p = (sun * float4(corners[i].at, 1)).xyz;
+            return float4(p.x * 2 - 1, 1 - p.y * 2, p.z, 1);
+        }
+        struct Shade { packed_float3 dark; packed_float3 look; };
+        struct Lit { float4 at [[position]]; float3 paint; float3 dark; float3 look; float2 along; };
+        vertex Lit sceneAt(uint i [[vertex_id]], const device Corner *corners [[buffer(0)]], constant float4x4 &camera [[buffer(1)]], const device Shade *shades [[buffer(2)]]) {
+            Corner c = corners[i];
+            return { seen(camera, c.at), c.paint, shades[i].dark, shades[i].look, c.along };
+        }
+        // How much of the sun gets there: 16 looks around it, so a shadow's edge is soft.
+        static float sunlit(depth2d<float> shadows, float3 look) {
+            constexpr sampler near(address::clamp_to_edge, filter::linear, compare_func::less_equal);
+            float all = 0;
+            for (int i = 0; i < 16; i++) all += shadows.sample_compare(near, look.xy + (float2(i % 4, i / 4) * 2 - 3) / shadows.get_width(), look.z);
+            return all / 16;
+        }
+        fragment float4 sceneColor(Lit in [[stage_in]], depth2d<float> shadows [[texture(1)]]) {
+            return float4(mix(in.dark, in.paint, sunlit(shadows, in.look)), 1);
+        }
         // A floor's picture in the light on it, summed as light and then turned into screen color.
-        fragment float4 coverColor(Side in [[stage_in]], texture2d<float> picture [[texture(0)]]) {
+        fragment float4 coverColor(Lit in [[stage_in]], texture2d<float> picture [[texture(0)]], depth2d<float> shadows [[texture(1)]]) {
             constexpr sampler near(address::repeat, filter::linear, mip_filter::linear, max_anisotropy(8));
-            float3 light = saturate(picture.sample(near, in.along).rgb * in.paint);
+            float3 light = saturate(picture.sample(near, in.along).rgb * mix(in.dark, in.paint, sunlit(shadows, in.look)));
             return float4(mix(light * 12.92, 1.055 * pow(light, 1 / 2.4) - 0.055, step(0.0031308, light)), 1);
         }
         """

@@ -22,7 +22,7 @@ import kotlin.math.roundToInt
  * First come the [solid] ones, to draw as they are. Then those that wear a picture, in [covers]. Those from [glass] on
  * are to draw last and see through.
  */
-class BoardMesh internal constructor(val corners: FloatArray, solid: Int? = null, val covers: List<Cover> = emptyList()) {
+class BoardMesh internal constructor(val corners: FloatArray, solid: Int? = null, val covers: List<Cover> = emptyList(), /** null where nothing casts a shadow. */ val sun: Sun? = null) {
     val count get() = corners.size / STRIDE
     val solid = solid ?: count
     val glass get() = covers.lastOrNull()?.let { it.from + it.count } ?: solid
@@ -36,6 +36,20 @@ class BoardMesh internal constructor(val corners: FloatArray, solid: Int? = null
         val id get() = finish.id
         /** One picture, which repeats without a seam. Drawn anew each time. Its sides are powers of two. */
         fun picture(): Pixels = FloorPicture.whole(finish)
+    }
+
+    /**
+     * What it takes for shadows. The colors (or light) in the corners are those in the sun. The chip first draws how far
+     * from the sun what's nearest to it is, on a square [SIDE] across: the corners from [from] up to [solid], each put
+     * by [matrix], column by column, at 0 to 1 across, up and away from the sun.
+     * @param corners for each corner [STRIDE] numbers: its color out of the sun, then where to look on that square, a
+     * hair nearer to the sun so nothing shades itself
+     */
+    class Sun internal constructor(val corners: FloatArray, val matrix: FloatArray, val from: Int) {
+        companion object {
+            const val STRIDE = 6
+            const val SIDE = 2048
+        }
     }
 
     companion object {

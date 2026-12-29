@@ -5,6 +5,7 @@ package app.decorait.core.image
 import app.decorait.core.PlanModel
 import app.decorait.core.RedesignModel
 import app.decorait.core.WoodView
+import app.decorait.core.wood.BoardMesh
 import app.decorait.core.design.PixelSize
 import app.decorait.core.plan.PlanDrawing
 import kotlinx.cinterop.BetaInteropApi
@@ -301,6 +302,8 @@ fun PlanModel.openFile(name: String, data: NSData) = openFile(name, data.toBytes
 
 /** For the graphics chip: all the numbers at once. */
 fun WoodView.corners(): NSData = mesh.corners.toData()
+fun BoardMesh.Sun.cornerData(): NSData = corners.toData()
+fun BoardMesh.Sun.matrixData(): NSData = matrix.toData()
 fun WoodView.cameraData(): NSData = camera.toData()
 /** Its dots: red, green, blue and one more, row by row. */
 fun Pixels.dots(): NSData = rgba.usePinned { NSData.create(bytes = it.addressOf(0), length = rgba.size.toULong()) }
