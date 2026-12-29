@@ -65,6 +65,7 @@ class CurveTest {
                 near(want.getValue("from").numbers() + want.getValue("to").numbers(), listOf(got.a, got.b).flat(), i)
                 val holes = want.getValue("holes").list().map { it.jsonArray }
                 assertEquals(holes.map { it[0].jsonPrimitive.content }, got.holes.map { it.type }, "$i")
+                want["stops"]?.let { assertEquals(it.list().map { s -> s.jsonPrimitive.boolean }, listOf(got.stopsAtA, got.stopsAtB), "$i") }
                 near(holes.flatMap { listOf(it[1].jsonPrimitive.double, it[2].jsonPrimitive.double) }, got.holes.flatMap { listOf(it.position, it.width) }, i)
             }
             near(row.getValue("blocks").list().flatMap { it.points() }, floor.solids.flatMap { it.flat() }, i)

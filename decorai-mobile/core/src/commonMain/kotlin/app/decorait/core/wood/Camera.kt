@@ -62,7 +62,7 @@ internal data class Camera(val target: V3 = V3.ZERO, val away: Double = USUAL, /
     fun inches(at: V3) = max(0.1, (at - eye).dot(ahead)) / lens
 
     fun orbit(dx: Double, dy: Double) = copy(round = (round - 2 * PI * dx / height) % (2 * PI), down = (down - 2 * PI * dy / height).coerceIn(0.01, PI / 2 - 0.05))
-    fun zoom(by: Double) = copy(away = (away / by).coerceIn(6.0, 3000.0))
+    fun zoom(by: Double) = copy(away = (away / by).coerceIn(6.0, FARTHEST))
     fun pan(dx: Double, dy: Double) = (away / lens).let { k -> (target - right * (dx * k) + up * (dy * k)).let { copy(target = V3(it.x.coerceIn(-2000.0, 2000.0), it.y.coerceIn(0.0, 500.0), it.z.coerceIn(-2000.0, 2000.0))) } }
 
     /** The first view, or as far back as it takes to have [all] on the screen. */
@@ -96,6 +96,7 @@ internal data class Camera(val target: V3 = V3.ZERO, val away: Double = USUAL, /
     }
 
     companion object {
+        const val FARTHEST = 3000.0
         /** From (60, 60, 80) to the middle. */
         val USUAL = sqrt(60.0 * 60 + 60 * 60 + 80 * 80)
         val TAN = tan(45 * PI / 360)

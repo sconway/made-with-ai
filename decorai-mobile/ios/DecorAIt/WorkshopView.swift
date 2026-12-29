@@ -2,7 +2,7 @@ import DecoraitCore
 import MetalKit
 import SwiftUI
 
-/// The boards on the workshop floor, drawn by the graphics chip only when something has changed.
+/// The boards on the workshop floor, or a floor of a plan, drawn by the graphics chip only when something has changed.
 struct WorkshopView: UIViewRepresentable {
     let view: WoodView?
 
@@ -35,12 +35,15 @@ struct WorkshopView: UIViewRepresentable {
         private let queue: MTLCommandQueue
         private let floor: MTLRenderPipelineState
         private let boards: MTLRenderPipelineState
+        private let glass: MTLRenderPipelineState
         private let nearer: MTLDepthStencilState
+        /// Behind what's nearer, but in front of nothing.
+        private let through: MTLDepthStencilState
         private var sent: BoardMesh?
         private var corners: MTLBuffer?
 
-        private init(device: MTLDevice, queue: MTLCommandQueue, floor: MTLRenderPipelineState, boards: MTLRenderPipelineState, nearer: MTLDepthStencilState) {
-            self.device = device; self.queue = queue; self.floor = floor; self.boards = boards; self.nearer = nearer
+        private init(device: MTLDevice, queue: MTLCommandQueue, floor: MTLRenderPipelineState, boards: MTLRenderPipelineState, glass: MTLRenderPipelineState, nearer: MTLDepthStencilState, through: MTLDepthStencilState) {
+            self.device = device; self.queue = queue; self.floor = floor; self.boards = boards; self.glass = glass; self.nearer = nearer; self.through = through
             super.init()
         }
 
@@ -49,11 +52,17 @@ struct WorkshopView: UIViewRepresentable {
             guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { return nil }
             do {
                 let library = try device.makeLibrary(source: shaders, options: nil)
-                func pipeline(_ corner: String, _ point: String) throws -> MTLRenderPipelineState {
+                func pipeline(_ corner: String, _ point: String, clear: Bool = false) throws -> MTLRenderPipelineState {
                     let wants = MTLRenderPipelineDescriptor()
                     wants.vertexFunction = library.makeFunction(name: corner)
                     wants.fragmentFunction = library.makeFunction(name: point)
-                    wants.colorAttachments[0].pixelFormat = color
+                    let paint = wants.colorAttachments[0]!
+                    paint.pixelFormat = color
+                    if clear {
+                        paint.isBlendingEnabled = true
+                        paint.sourceRGBBlendFactor = .blendAlpha; paint.destinationRGBBlendFactor = .oneMinusBlendAlpha
+                        paint.sourceAlphaBlendFactor = .zero; paint.destinationAlphaBlendFactor = .one
+                    }
                     wants.depthAttachmentPixelFormat = depth
                     wants.rasterSampleCount = samples
                     return try device.makeRenderPipelineState(descriptor: wants)
@@ -62,7 +71,9 @@ struct WorkshopView: UIViewRepresentable {
                 nearest.depthCompareFunction = .less
                 nearest.isDepthWriteEnabled = true
                 guard let nearer = device.makeDepthStencilState(descriptor: nearest) else { return nil }
-                return try Drawer(device: device, queue: queue, floor: pipeline("floorAt", "floorColor"), boards: pipeline("boardAt", "boardColor"), nearer: nearer)
+                nearest.isDepthWriteEnabled = false
+                guard let through = device.makeDepthStencilState(descriptor: nearest) else { return nil }
+                return try Drawer(device: device, queue: queue, floor: pipeline("floorAt", "floorColor"), boards: pipeline("boardAt", "boardColor"), glass: pipeline("boardAt", "boardColor", clear: true), nearer: nearer, through: through)
             } catch {
                 assertionFailure("\(error)")
                 return nil
@@ -85,12 +96,20 @@ struct WorkshopView: UIViewRepresentable {
             view.cameraData().withUnsafeBytes { draw.setVertexBytes($0.baseAddress!, length: $0.count, index: 1) }
             var wide = Float(scale)
             draw.setFragmentBytes(&wide, length: 4, index: 0)
-            draw.setRenderPipelineState(floor)
-            draw.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            if view.ground {
+                draw.setRenderPipelineState(floor)
+                draw.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+            }
             if let corners {
                 draw.setRenderPipelineState(boards)
                 draw.setVertexBuffer(corners, offset: 0, index: 0)
-                draw.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Int(view.mesh.count))
+                draw.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Int(view.mesh.solid))
+                if view.mesh.count > view.mesh.solid {
+                    draw.setRenderPipelineState(glass)
+                    draw.setDepthStencilState(through)
+                    draw.setBlendColor(red: 0, green: 0, blue: 0, alpha: BoardMesh.companion.CLEAR)
+                    draw.drawPrimitives(type: .triangle, vertexStart: Int(view.mesh.solid), vertexCount: Int(view.mesh.count - view.mesh.solid))
+                }
             }
             draw.endEncoding()
             commands.present(drawable)

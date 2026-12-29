@@ -7,7 +7,9 @@ import app.decorait.core.net.fromDataUrl
 import app.decorait.core.net.json
 import app.decorait.core.plan.DoorKind
 import app.decorait.core.plan.Finish
+import app.decorait.core.plan.Floor
 import app.decorait.core.plan.FloorFinish
+import app.decorait.core.plan.FloorScene
 import app.decorait.core.plan.WallPaint
 import app.decorait.core.plan.Item
 import app.decorait.core.plan.Measure
@@ -49,6 +51,7 @@ import app.decorait.core.plan.rooms
 import app.decorait.core.plan.svg
 import app.decorait.core.store.JsonFile
 import app.decorait.core.store.writeWhole
+import app.decorait.core.wood.Camera
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -189,6 +192,8 @@ data class PlanState(
     val zoom: Double = 1.0,
     val panX: Double = 0.0,
     val panY: Double = 0.0,
+    /** This floor in 3D, in place of the plan. Touches turn it. */
+    val scene: WoodView? = null,
     /** For a screen reader. */
     val described: String = "",
 
@@ -324,6 +329,7 @@ class PlanModel internal constructor(
     fun close() {
         finishTyping()
         editor.stopDrawing()
+        leave3d()
         show()
         _state.update { it.copy(editing = false, feng = null, ask = null) }
         store()
@@ -338,6 +344,8 @@ class PlanModel internal constructor(
     private fun put(state: JsonObject?, planId: String?, name: String): Boolean {
         if (!editor.open(state, PlanEditor.Kept(planId, name))) return false
         tapped = null
+        built = null
+        turned = false
         editor.use(if (editor.plan.empty) PlanTool.WALL else PlanTool.SELECT)
         _state.update { it.copy(feng = null) }
         show()
@@ -403,7 +411,7 @@ class PlanModel internal constructor(
 
     private var view = 0.0 to 0.0
     /** Picking something makes the panel below grow. The plan mustn't jump under the finger, so it waits. */
-    fun size(width: Double, height: Double) { view = width to height; if (!began) { editor.setView(width, height); show() } }
+    fun size(width: Double, height: Double) { view = width to height; if (began3d == null) camera = camera?.let { c -> if (turned) c.copy(width = max(1.0, width), height = max(1.0, height)) else scene?.fit(width, height, c) }; if (!began) { editor.setView(width, height); show() } }
     private fun settle() { began = false; editor.setView(view.first, view.second) }
     /** A room's panel is tall, and opening it moves the plan: not until it's clear there's no second tap, to name the room, on its way. */
     private var waits = false
@@ -416,10 +424,11 @@ class PlanModel internal constructor(
         opening = scope.launch { delay(SECOND_TAP); waits = false; show() }
     }
 
-    fun press(x: Double, y: Double) { finishTyping(); opening?.cancel(); began = true; editor.press(x, y); show() }
-    fun moveTo(x: Double, y: Double) { if (began) { editor.moveTo(x, y); show() } }
+    fun press(x: Double, y: Double) { camera?.let { began3d = Triple(it, x, y); return }; finishTyping(); opening?.cancel(); began = true; editor.press(x, y); show() }
+    fun moveTo(x: Double, y: Double) { if (camera != null) began3d?.let { (c, a, b) -> return look(c.orbit(x - a, y - b)) }; if (began) { editor.moveTo(x, y); show() } }
 
     fun lift(x: Double, y: Double) {
+        if (camera != null) { moveTo(x, y); began3d = null; return }
         if (!began) return
         val again = tapped
         tapped = null
@@ -435,11 +444,55 @@ class PlanModel internal constructor(
     }
 
     /** A second finger came down, or the touch was taken away. */
-    fun takeBack() { waits = false; editor.takeBack(); settle(); show() }
-    fun pinch(by: Double, x: Double, y: Double, dx: Double, dy: Double) { editor.pan(dx, dy); editor.zoom(by, x, y); show() }
-    fun zoomIn() { editor.zoom(1.25); show() }
-    fun zoomOut() { editor.zoom(0.8); show() }
-    fun fit() { editor.fit(); show() }
+    fun takeBack() { if (camera != null) { began3d?.let { look(it.first) }; began3d = null; return }; waits = false; editor.takeBack(); settle(); show() }
+    fun pinch(by: Double, x: Double, y: Double, dx: Double, dy: Double) { camera?.let { return look(it.pan(dx, dy).zoom(by)) }; editor.pan(dx, dy); editor.zoom(by, x, y); show() }
+    fun zoomIn() { camera?.let { return look(it.zoom(1.25)) }; editor.zoom(1.25); show() }
+    fun zoomOut() { camera?.let { return look(it.zoom(0.8)) }; editor.zoom(0.8); show() }
+    fun fit() { if (camera != null) { turned = false; scene?.let { camera = it.fit(view.first, view.second) }; show(); return }; editor.fit(); show() }
+
+    // ── In 3D ───────────────────────────────────────────────────────────────
+
+    private var scene: FloorScene? = null
+    /** Null: the plan is on screen, not its floor in 3D. */
+    private var camera: Camera? = null
+    /** What it's a scene of: the edit it was built after, and which floor. */
+    private var built: Pair<Any, String>? = null
+    /** Someone has turned or moved it, so it stays as they left it. */
+    private var turned = false
+    private var began3d: Triple<Camera, Double, Double>? = null
+
+    /** The floor on screen, from above. */
+    fun open3d() {
+        if (camera != null) return
+        finishTyping()
+        editor.stopDrawing()
+        editor.letGo()
+        tapped = null
+        built = null
+        turned = false
+        camera = Camera()
+        show()
+    }
+
+    /** Back to the plan. */
+    fun close3d() { leave3d(); show() }
+    private fun leave3d() { camera = null; scene = null; began3d = null }
+
+    private fun look(from: Camera) { if (from != camera) { camera = from; turned = true; _state.update { it.copy(scene = scene?.seen(from)) } } }
+
+    /** As the plan is now. */
+    private fun build() {
+        if (camera == null) return
+        // What's picked is worked on in the plan.
+        if (editor.picked.isNotEmpty() || editor.drawing) return leave3d()
+        val now = editor.revision to editor.plan.shown
+        if (now == built) return
+        val same = now.second == built?.second
+        built = now
+        val made = FloorScene(Floor.of(editor.plan, editor.usualWall), scene?.origin?.takeIf { same })
+        scene = made
+        if (!same || !turned) camera = made.fit(view.first, view.second, camera?.takeIf { scene != null && (same || turned) }).also { turned = false }
+    }
 
     // ── Tools ───────────────────────────────────────────────────────────────
 
@@ -855,17 +908,20 @@ class PlanModel internal constructor(
         tapped = tapped?.let { t -> drawer.rooms.find { it.key == t.key } }
         val shown = tapped.takeIf { !waits }
         val rooms = drawer.rooms.size
+        build()
+        val seen = camera?.let { c -> scene?.seen(c) }
+        val nothing = scene?.empty == true
         _state.update {
             it.copy(
                 name = e.kept.name, unit = plan.unit,
                 working = if (plan.blank && id == null) null else it.copy(name = e.kept.name).title,
                 blank = plan.blank, floors = plan.levels.asReversed().map { l -> PlanFloor(l.id, l.name, l.id == plan.shown) }, showsUnder = e.showsUnder, underLabel = if (plan.below != null) "Show the floor below faintly" else "Show the floor above faintly",
-                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = e.hint, doorToPlace = e.doorToPlace.takeIf { _ -> e.tool == PlanTool.DOOR }, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
+                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = if (seen == null) e.hint else if (nothing) "Draw a room and it appears here." else "Drag to turn it · use two fingers to move and zoom", scene = seen, doorToPlace = e.doorToPlace.takeIf { _ -> e.tool == PlanTool.DOOR }, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
                 picked = picked(), room = shown?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" }, finish = shown?.let { r -> Finish.of(plan.roomFinishes[r.key]).let { RoomFinish(it.floor, it.wall) } },
                 snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = (e.usualWall * 24 / SCALE).roundToInt(), wallLabel = wallLabel(e.usualWall / SCALE, plan.unit),
                 ceiling = if (plan.hasCeiling) Measure.length(plan.ceiling, plan.unit) else "", usualCeiling = Measure.length(USUAL_CEILING, plan.unit),
                 back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions, tapped), zoom = e.zoom, panX = e.panX, panY = e.panY,
-                described = (if (plan.several) "${plan.level.name}: floor plan with" else "Floor plan with") + " ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture",
+                described = (if (seen != null) "3D view. " else "") + (if (plan.several) "${plan.level.name}: floor plan with" else "Floor plan with") + " ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture",
             )
         }
     }
@@ -920,6 +976,7 @@ class PlanModel internal constructor(
         floors?.cancel()
         opening?.cancel()
         waits = false
+        leave3d()
         editor.open(null)
         editor.plan.unit = PlanUnit.FEET
         editor.use(PlanTool.WALL)

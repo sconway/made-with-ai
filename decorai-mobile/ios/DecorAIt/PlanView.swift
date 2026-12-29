@@ -213,21 +213,22 @@ private struct PlanEditorView: View {
 
     var body: some View {
         GeometryReader { space in
+            let flat = state.scene == nil
             let wide = space.size.width >= wideEnough
             VStack(spacing: 0) {
                 bar
-                tools
+                if flat { tools }
                 HStack(spacing: 0) {
                     VStack(spacing: 0) {
                         Paper(plans: plans)
-                        if !wide {
+                        if !wide, flat {
                             ScrollView { PartPanel(plans: plans) { sheet = .furniture }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 } }
                                 .scrollBounceBehavior(.basedOnSize)
                                 .frame(height: min(panelHeight, max(120, space.size.height * 0.36)))
                                 .background(Color(token: T.shared.bgSecondary).ignoresSafeArea(edges: .bottom))
                         }
                     }
-                    if wide {
+                    if wide, flat {
                         VStack(spacing: 0) {
                             ScrollView { PartPanel(plans: plans, onFurniture: nil).onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 } }
                                 .scrollBounceBehavior(.basedOnSize).frame(height: min(panelHeight, space.size.height * 0.45))
@@ -318,7 +319,8 @@ private struct Paper: View {
     var body: some View {
         ZStack {
             Color.white
-            PlanSheet(layers: [state.back, state.base, state.over], scale: state.zoom, origin: CGPoint(x: state.panX, y: state.panY), pictures: pictures)
+            if let scene = state.scene { WorkshopView(view: scene) }
+            else { PlanSheet(layers: [state.back, state.base, state.over], scale: state.zoom, origin: CGPoint(x: state.panX, y: state.panY), pictures: pictures) }
             Fingers(
                 onTouch: { plans.model.press(x: $0.x, y: $0.y) }, onMove: { plans.model.moveTo(x: $0.x, y: $0.y) },
                 onLift: { plans.model.lift(x: $0.x, y: $0.y) }, onTakeBack: { plans.model.takeBack() },
@@ -340,7 +342,7 @@ private struct Paper: View {
                 .multilineTextAlignment(.center).padding(T.shared.space6.pt).allowsHitTesting(false)
             }
         }
-        .overlay(alignment: .bottomLeading) { FloorsMenu(plans: plans) }
+        .overlay(alignment: .bottomLeading) { HStack(spacing: 0) { FloorsMenu(plans: plans); solid } }
         .overlay(alignment: .bottomTrailing) {
             HStack(spacing: 0) {
                 if state.drawing { Button("Done") { plans.model.stopDrawing() }.buttonStyle(Pill(look: .plain)) }
@@ -357,7 +359,20 @@ private struct Paper: View {
         .task(id: state.base.traced) { pictures = await state.base.traced.pictures() }
     }
 
-    private var blank: Bool { state.empty && !state.drawing }
+    private var blank: Bool { state.empty && !state.drawing && state.scene == nil }
+
+    /// To the floor in 3D, and back.
+    private var solid: some View {
+        let shown = state.scene != nil
+        return Button { if shown { plans.model.close3d() } else { plans.model.open3d() } } label: {
+            Text(shown ? "Plan" : "3D").font(.body.weight(.medium)).padding(.horizontal, T.shared.space3.pt).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+        }
+        .accessibilityLabel(shown ? "Back to the plan" : "3D view")
+        .foregroundStyle(Color(token: T.shared.textPrimary))
+        .background(.white.opacity(0.92), in: .rect(cornerRadius: T.shared.radiusMd.pt))
+        .overlay { RoundedRectangle(cornerRadius: T.shared.radiusMd.pt).strokeBorder(Color(token: T.shared.borderSubtle)) }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
 }
 
 /// Which floor is on screen, and the others.

@@ -20,13 +20,16 @@ class PieceTest {
         for (row in rows) {
             val f = Floor.Piece(row.str("typeId"), row.num("cx"), row.num("cy"), row.num("w"), row.num("h"), row.num("rotation"), row["direction"]?.jsonPrimitive?.content == "down")
             if (!f.down) assertEquals(row.str("name"), RoomViews.furnitureName(f))
-            val want = row.getValue("solids").list().map { it.jsonArray }
-            val got = Solids.of(f)
-            assertEquals(want.size, got.size, f.type)
-            want.zip(got) { w, g ->
-                val at = rotated(Pt(f.x + g.x, f.y + g.y), Pt(f.x, f.y), f.rotation)
-                listOf(at.x, at.y, g.w, g.d, (g.low + g.high) / 2, g.high - g.low, g.color.toDouble()).forEachIndexed { i, v -> assertEquals(w[i].jsonPrimitive.double, v, 1e-5, "${f.type} $w") }
-                assertEquals(w[7].jsonPrimitive.boolean to w[8].jsonPrimitive.boolean, g.round to g.clear, f.type)
+            for ((key, open) in listOf("solids" to false, "open" to true)) {
+                val want = row.getValue(key).list().map { it.jsonArray }
+                val got = Solids.of(f, open = open)
+                assertEquals(want.size, got.size, f.type)
+                want.zip(got) { w, g ->
+                    val at = rotated(Pt(f.x + g.x, f.y + g.y), Pt(f.x, f.y), f.rotation)
+                    listOf(at.x, at.y, g.w, g.d, (g.low + g.high) / 2, g.high - g.low, g.color.toDouble()).forEachIndexed { i, v -> assertEquals(w[i].jsonPrimitive.double, v, 1e-5, "${f.type} $w") }
+                    assertEquals(w[7].jsonPrimitive.boolean to w[8].jsonPrimitive.boolean, g.round to g.clear, f.type)
+                    assertEquals(w.size > 9, g.ball, f.type)
+                }
             }
         }
     }

@@ -17,9 +17,15 @@ import kotlin.math.roundToInt
  * x y z, red green blue as shown, then where it is on its side of the board and
  * how large that side is, in inches, to draw the dark edges.
  */
-class BoardMesh internal constructor(val corners: FloatArray) {
+class BoardMesh internal constructor(val corners: FloatArray, solid: Int? = null) {
     val count get() = corners.size / STRIDE
-    companion object { const val STRIDE = 10 }
+    /** The first ones, to draw as they are. Those after them are glass, to draw last and see through. */
+    val solid = solid ?: count
+    companion object {
+        const val STRIDE = 10
+        /** How much of glass is seen. */
+        const val CLEAR = 0.35f
+    }
 }
 
 /** How the workshop looks: the colors and lights of the web's three.js scene. */

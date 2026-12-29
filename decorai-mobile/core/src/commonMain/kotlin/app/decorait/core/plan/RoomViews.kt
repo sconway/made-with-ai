@@ -24,7 +24,7 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
         /** Seen from the wall's other end. */
         fun turned() = if (kind == DoorKind.SWING) this else Look(!right, !out, saved)
     }
-    class Side(val a: Pt, val b: Pt, val thickness: Double, val holes: List<Hole>)
+    class Side(val a: Pt, val b: Pt, val thickness: Double, val holes: List<Hole>, /** Next to a door or window in a bent wall, it ends where that begins. */ val stopsAtA: Boolean = false, val stopsAtB: Boolean = false)
     class Piece(val type: String, val x: Double, val y: Double, val w: Double, val h: Double, val rotation: Double, /** Stairs to the floor below. */ val down: Boolean = false)
 
     companion object {
@@ -36,7 +36,8 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
                 // A bent wall is several short ones, each door and window on one its own size.
                 placeFree(plan.walls.flatMap { w ->
                     val pieces = if (w.control == null) listOf(WallPiece(Pt(w.start.x, w.start.y), Pt(w.end.x, w.end.y), w.openings.map { WallPiece.Held(it, it.position, it.width) })) else w.pieces()
-                    pieces.map { p -> Side(feet(p.a), feet(p.b), (w.thickness ?: usualWall) / SCALE, p.openings.map { Hole(it.of.type, it.position, it.width / SCALE, Look(it.of.swingRight, it.of.swingInvert, it.of.rest)) }) }
+                    fun stops(i: Int, next: Int) = w.control != null && pieces[i].openings.isEmpty() && pieces.getOrNull(next)?.openings?.isNotEmpty() == true
+                    pieces.mapIndexed { i, p -> Side(feet(p.a), feet(p.b), (w.thickness ?: usualWall) / SCALE, p.openings.map { Hole(it.of.type, it.position, it.width / SCALE, Look(it.of.swingRight, it.of.swingInvert, it.of.rest)) }, stops(i, i - 1), stops(i, i + 1)) }
                 }, plan.free.map { FreeOpening(it.id, it.type, feet(it.start), feet(it.end), it.swingRight, it.swingInvert, it.rest) }, usualWall / SCALE),
                 plan.furniture.map { Piece(it.typeId, it.middle.x / SCALE, it.middle.y / SCALE, it.width / SCALE, it.height / SCALE, it.rotation, it.typeId == Plan.STAIRS && it.direction == "down") },
                 spaces.filter { it.solid }.map { it.points.map(::feet) }, plan.ceiling,
@@ -80,7 +81,7 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
                     at = max(at, to)
                 }
             }
-            return walls.mapIndexed { i, w -> Side(w.a, w.b, w.thickness, holes[i]) } + pieces
+            return walls.mapIndexed { i, w -> Side(w.a, w.b, w.thickness, holes[i], w.stopsAtA, w.stopsAtB) } + pieces
         }
 
         fun area(points: List<At>): Double {

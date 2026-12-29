@@ -16,7 +16,7 @@ import javax.microedition.khronos.egl.EGLDisplay
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.roundToInt
 
-/** The boards on the workshop floor, drawn by the graphics chip only when something has changed. */
+/** The boards on the workshop floor, or a floor of a plan, drawn by the graphics chip only when something has changed. */
 class WorkshopView(context: Context) : GLSurfaceView(context) {
     private val drawer = Drawer(resources.displayMetrics.density)
     var view: WoodView? = null
@@ -71,14 +71,25 @@ class WorkshopView(context: Context) : GLSurfaceView(context) {
             val tall = (now.height * density).roundToInt()
             glViewport(0, height - tall, (now.width * density).roundToInt(), tall)
             if (sent !== now.mesh) { fill(1, now.mesh.corners); sent = now.mesh }
-            use(floor, now)
-            numbers(0, 0, 2, 2, 0)
-            glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+            if (now.ground) {
+                use(floor, now)
+                numbers(0, 0, 2, 2, 0)
+                glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+            }
             use(boards, now)
             numbers(1, 0, 3, BoardMesh.STRIDE, 0)
             numbers(1, 1, 3, BoardMesh.STRIDE, 3)
             numbers(1, 2, 4, BoardMesh.STRIDE, 6)
-            glDrawArrays(GL_TRIANGLES, 0, now.mesh.count)
+            glDrawArrays(GL_TRIANGLES, 0, now.mesh.solid)
+            if (now.mesh.count > now.mesh.solid) {
+                glEnable(GL_BLEND)
+                glBlendColor(0f, 0f, 0f, BoardMesh.CLEAR)
+                glBlendFuncSeparate(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE)
+                glDepthMask(false)
+                glDrawArrays(GL_TRIANGLES, now.mesh.solid, now.mesh.count - now.mesh.solid)
+                glDepthMask(true)
+                glDisable(GL_BLEND)
+            }
             glDisableVertexAttribArray(1)
             glDisableVertexAttribArray(2)
         }

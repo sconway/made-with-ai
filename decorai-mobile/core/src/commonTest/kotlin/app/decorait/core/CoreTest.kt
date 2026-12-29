@@ -2119,6 +2119,40 @@ class CoreTest {
         block()
     }
 
+    @Test fun aFloorIn3D() = planning {
+        app.plans.open3d()
+        assertEquals(0 to "Draw a room and it appears here.", plan.scene?.mesh?.count to plan.hint)
+        app.plans.close3d(); assertNull(plan.scene)
+        app.plans.use(PlanTool.ROOM)
+        drag(100, 100, 300, 260)
+        wait(); val before = listOf(plan.zoom, plan.panX, plan.panY)
+        app.plans.open3d()
+        val first = plan.scene!!
+        assertTrue(first.mesh.count > 100 && !first.ground && plan.described.startsWith("3D view."))
+        // A finger turns it and draws nothing; a second one takes that back, and moves and zooms.
+        drag(100, 100, 130, 100)
+        val turned = plan.scene!!
+        assertFalse(turned.camera.contentEquals(first.camera))
+        assertEquals("Floor plan with 4 walls, 1 room and 0 pieces of furniture", plan.described.removePrefix("3D view. "))
+        app.plans.press(100.0, 100.0); app.plans.moveTo(200.0, 150.0); app.plans.takeBack()
+        assertContentEquals(turned.camera, plan.scene!!.camera)
+        app.plans.pinch(1.5, 200.0, 200.0, 10.0, 0.0); assertFalse(turned.camera.contentEquals(plan.scene!!.camera))
+        app.plans.zoomIn(); app.plans.zoomOut()
+        // Left as it was turned when the view changes shape, until it's all wanted.
+        app.plans.size(400.0, 500.0); assertEquals(400.0, plan.scene!!.width)
+        app.plans.size(500.0, 500.0); app.plans.fit(); assertContentEquals(first.camera, plan.scene!!.camera)
+        // It follows the plan.
+        app.plans.undo(); assertEquals(0, plan.scene!!.mesh.count)
+        app.plans.redo(); assertEquals(first.mesh.count, plan.scene!!.mesh.count)
+        app.plans.addFloor(true); assertEquals("2nd floor", plan.floorLabel); assertTrue(plan.scene != null)
+        // What's picked is worked on in the plan, which is where it was.
+        app.plans.showFloor(plan.floors.last().id)
+        app.plans.close3d(); assertEquals(before, listOf(plan.zoom, plan.panX, plan.panY))
+        app.plans.open3d(); app.plans.selectAll(); assertTrue(plan.scene == null && plan.picked != null)
+        app.plans.open3d(); assertTrue(plan.scene != null && plan.picked == null)
+        app.plans.close(); assertNull(plan.scene)
+    }
+
     @Test fun drawingAPlan() = planning {
         assertEquals(listOf(true, true, PlanTool.WALL), listOf(plan.editing, plan.empty, plan.tool))
         app.plans.use(PlanTool.ROOM)

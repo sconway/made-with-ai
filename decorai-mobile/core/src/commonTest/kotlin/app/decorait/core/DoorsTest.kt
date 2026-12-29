@@ -92,6 +92,30 @@ class DoorsTest {
         assertTrue(built > 50 && walls > 100, "$built $walls")
     }
 
+    @Test fun wallsSeenFromAboveAreBuiltAlike() {
+        class Open(floor: Floor) : FloorBlocks(floor) {
+            val whole = mutableListOf<V>()
+            val low = mutableListOf<V>()
+            private var into = whole
+            override fun face(shape: List<V>, facing: V, paint: Paint) { into += shape }
+            init { for (w in floor.walls) wall(w) { draw -> into = low; draw(); into = whole } }
+        }
+        var built = 0
+        for ((i, row) in web.getValue("built").jsonArray.map { it.jsonObject }.withIndex()) {
+            val open = (row.getValue("open") as? JsonArray ?: continue).map { it.jsonPrimitive.content.split(",").map { p -> p.split(" ").map { n -> n.toDouble() } } }
+            val plan = Plan().also { assertTrue(it.restore(row.getValue("state").jsonObject)) }
+            val got = Open(Floor.of(plan, plan.wallThickness))
+            for ((want, have) in open.zip(listOf(got.whole, got.low))) {
+                val own = have.map { listOf(it.x * 1000, it.y * 1000, it.z * 1000) }.distinct()
+                fun close(a: List<Double>, b: List<Double>) = a.indices.all { kotlin.math.abs(a[it] - b[it]) < 1.01 }
+                want.forEach { p -> assertTrue(own.any { close(p, it) }, "$i: the web has a corner at $p") }
+                own.forEach { p -> assertTrue(want.any { close(p, it) }, "$i: the web has no corner at $p") }
+                built += want.size
+            }
+        }
+        assertTrue(built > 1000, "$built")
+    }
+
     @Test fun finishesAreToldOfAlike() = web.getValue("picked").jsonArray.map { it.jsonObject }.forEach { row ->
         val finish = Finish.of(row.getValue("finish"))
         assertEquals(row.getValue("label").jsonPrimitive.content to row.getValue("brief").jsonPrimitive.content, finish.label to finish.brief)

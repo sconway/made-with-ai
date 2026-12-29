@@ -739,7 +739,7 @@ const curved = (() => {
       // And each other kind of door, with what the plan calls it.
       doors: ['double', 'sliding', 'pocket', 'bifold', 'open'].map((kind, i) => editor(`{ unit = arg.unit; newDoorKind = arg.kind; const r = { unit, saved: newDoor(), at: walls.flatMap((w) => [0.2, 0.83].map((t) => { const s = standardOpening(w, { t }, 'door'); return s ? [(s.start.t + s.end.t) / 2, s.width] : []; })) }; unit = 'ft'; newDoorKind = 'swing'; r; }`, { kind, unit: i % 2 ? 'm' : 'ft' })),
       rooms: editor('findEnclosedRoomFaces().map((r) => ({ key: r.key, area: r.areaPx }))'), solids: editor('solidSpaces().map((r) => r.points)').map(pairs),
-      walls: built.walls.map((w) => ({ from: [w.a.x, w.a.y], to: [w.b.x, w.b.y], holes: w.openings.map((o) => [o.type, o.position, o.width]) })), blocks: built.solids.map(pairs),
+      walls: built.walls.map((w) => ({ from: [w.a.x, w.a.y], to: [w.b.x, w.b.y], holes: w.openings.map((o) => [o.type, o.position, o.width]), stops: [!!w.stopsAtA, !!w.stopsAtB] })), blocks: built.solids.map(pairs),
       feng: (() => { const r = editor('analyzeFengShui()'); return { score: r.overallScore, advice: r.suggestions.map((a) => [a.furnitureName, a.principle, a.description, a.priority]) }; })(),
     };
   });
@@ -833,7 +833,19 @@ const doorRows = (() => {
     openPlan(state);
     if (i % 3) state.roomFinishes = Object.fromEntries(editor('findEnclosedRoomFaces()').map((r, j) => [r.key, [{ wall: 'sage', floor: 'oak' }, { wall: '#123456' }, { floor: 'slate' }][(i + j) % 3]]));
     const floor = editor(`{ ceiling = arg.ceiling; roomFinishes = arg.roomFinishes || {}; const r = buildRenderPlan(() => ''); ceiling = null; roomFinishes = {}; r; }`, state);
-    return { state, rooms: floor.rooms.map((room) => ({ key: room.key, views: room3d.viewpointsFor(floor, room).map((v, k) => {
+    // Its walls from above, whole and cut down.
+    const open = i % 4 ? null : (() => {
+      const { walls } = room3d.buildFloor({ ...floor, rooms: floor.rooms.map((r) => ({ ...r, finish: null })), furniture: [] }, { open: true });
+      return ['full', 'low'].map((which) => {
+        const points = new Set();
+        for (const w of walls) {
+          w[which].updateMatrixWorld(true);
+          w[which].traverse((m) => { if (m.isMesh) for (let p = 0, at = m.geometry.attributes.position; p < at.count; p++) { const c = new THREE.Vector3().fromBufferAttribute(at, p).applyMatrix4(m.matrixWorld); points.add([c.x, -c.z, c.y].map((x) => Math.round(x * 1000)).join(' ')); } });
+        }
+        return [...points].join();
+      });
+    })();
+    return { state, open, rooms: floor.rooms.map((room) => ({ key: room.key, views: room3d.viewpointsFor(floor, room).map((v, k) => {
       const points = new Set(), painted = [];
       if (k === i % 2) {
         // Floors draw their pictures as they're built; those are checked by themselves.
@@ -897,22 +909,22 @@ const floorRows = (() => {
 const pieceRows = (() => {
   let n = 23;
   const upTo = (most) => { n = (n * 48271) % 2147483647; return n % most; };
-  const solids = (f) => {
-    const { root } = room3d.buildFloor({ rooms: [], walls: [], solids: [], furniture: [f] });
+  const solids = (f, open = false) => {
+    const { root } = room3d.buildFloor({ rooms: [], walls: [], solids: [], furniture: [f] }, { open });
     root.updateMatrixWorld(true);
     const out = [];
     root.traverse((m) => {
       if (!m.isMesh) return;
       const c = m.getWorldPosition(new THREE.Vector3()), k = m.getWorldScale(new THREE.Vector3()), g = m.geometry.parameters, round = m.geometry.type === 'CylinderGeometry';
-      out.push([c.x, -c.z, k.x * (g.width ?? 1), k.z * (g.depth ?? 1), c.y, k.y * g.height, m.material.color.getHex(), round, m.material.transparent]);
+      out.push([c.x, -c.z, k.x * (g.width ?? 1), k.z * (g.depth ?? 1), c.y, k.y * (g.height ?? 1), m.material.color.getHex(), round, m.material.transparent, ...(m.geometry.type === 'SphereGeometry' ? [true] : [])]);
     });
     return out;
   };
   const shapes = [...furnitureLibrary.map((f) => f.id), 'from-the-future'].flatMap((id) => {
     const { width, height } = furnitureLibrary.find((f) => f.id === id) || { width: 2, height: 3 };
-    return [[1, 1, 0], [0.6, 1.3, 30], [1.7, 0.8, -90]].map(([a, b, rotation]) => { const f = { typeId: id, cx: 4, cy: -3, w: width * a, h: height * b, rotation }; return { ...f, name: room3d.furnitureLabel(id), solids: solids(f) }; });
+    return [[1, 1, 0], [0.6, 1.3, 30], [1.7, 0.8, -90]].map(([a, b, rotation]) => { const f = { typeId: id, cx: 4, cy: -3, w: width * a, h: height * b, rotation }; return { ...f, name: room3d.furnitureLabel(id), solids: solids(f), open: solids(f, true) }; });
   });
-  shapes.push(...['up', 'down'].map((direction) => { const f = { typeId: 'stairs', direction, cx: 1, cy: 2, w: 3, h: 10, rotation: 20 }; return { ...f, name: 'staircase', solids: solids(f) }; }));
+  shapes.push(...['up', 'down'].map((direction) => { const f = { typeId: 'stairs', direction, cx: 1, cy: 2, w: 3, h: 10, rotation: 20 }; return { ...f, name: 'staircase', solids: solids(f), open: solids(f, true) }; }));
   // The last 40 have a rug or two under a bed, a sofa or a table, which goes with it.
   const rooms = Array.from({ length: 100 }, (_, k) => {
     const w = 500 + upTo(500), h = 450 + upTo(450), two = k % 3 === 0, gap = [['door', 0.3 + upTo(5) / 10, 150]];

@@ -65,6 +65,8 @@ class WoodView internal constructor(
     val camera: FloatArray,
     /** In points, from the top left of the view. While a finger is down it stays as it was, whatever the view does. */
     val width: Double, val height: Double,
+    /** On the workshop's floor, with its lines every inch. */
+    val ground: Boolean = true,
 )
 
 data class WoodState(

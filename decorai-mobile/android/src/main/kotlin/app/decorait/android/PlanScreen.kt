@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -112,6 +113,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.withSave
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.decorait.core.PickedPart
@@ -274,12 +276,12 @@ private fun Card(plan: SavedPlan, opening: String?, plans: PlanModel) {
 private fun Editor(state: PlanState, plans: PlanModel, rooms: RoomModel, onOpenFile: () -> Unit, onPicture: () -> Unit) {
     var options by rememberSaveable { mutableStateOf(false) }
     var furniture by rememberSaveable { mutableStateOf(false) }
-    BackHandler { if (state.picked != null || state.drawing) { plans.stopDrawing(); plans.letGo() } else plans.close() }
+    BackHandler { if (state.scene != null) plans.close3d() else if (state.picked != null || state.drawing) { plans.stopDrawing(); plans.letGo() } else plans.close() }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(T.bgPrimary))) {
         val wide = maxWidth >= WIDE
         Column(Modifier.fillMaxSize()) {
             Bar(state, plans, rooms, onOpenFile, onPicture) { options = true }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = T.space3.dp), Arrangement.spacedBy(T.space2.dp)) {
+            if (state.scene == null) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = T.space3.dp), Arrangement.spacedBy(T.space2.dp)) {
                 PlanTool.entries.forEach { tool ->
                     val locked = state.locked(tool)
                     FilterChip(state.tool == tool, { plans.use(tool) }, { Text(if (locked) "${tool.label} 🔒" else tool.label) }, Modifier.heightIn(min = 48.dp).then(if (locked) Modifier.semantics { contentDescription = "${tool.label}, needs a subscription" } else Modifier))
@@ -288,9 +290,9 @@ private fun Editor(state: PlanState, plans: PlanModel, rooms: RoomModel, onOpenF
             Row(Modifier.weight(1f)) {
                 Column(Modifier.weight(1f).fillMaxHeight()) {
                     Paper(state, plans, Modifier.weight(1f).fillMaxWidth())
-                    if (!wide) Box(Modifier.fillMaxWidth().background(Color(T.bgSecondary)).imePadding()) { Part(state, plans) { furniture = true } }
+                    if (!wide && state.scene == null) Box(Modifier.fillMaxWidth().background(Color(T.bgSecondary)).imePadding()) { Part(state, plans) { furniture = true } }
                 }
-                if (wide) Column(Modifier.width(320.dp).fillMaxHeight().background(Color(T.bgSecondary))) {
+                if (wide && state.scene == null) Column(Modifier.width(320.dp).fillMaxHeight().background(Color(T.bgSecondary))) {
                     Part(state, plans, null)
                     HorizontalDivider()
                     Furniture(plans, Modifier.weight(1f)) {}
@@ -375,9 +377,11 @@ private fun Paper(state: PlanState, plans: PlanModel, modifier: Modifier) {
     val pen = remember { PlanPen() }
     val pictures = tracedPictures(state.base)
     Box(modifier.clipToBounds().background(Color.White).onSizeChanged { with(density) { plans.size(it.width.toDp().value.toDouble(), it.height.toDp().value.toDouble()) } }) {
+        state.scene?.let { scene -> AndroidView(::WorkshopView, Modifier.fillMaxSize()) { it.view = scene } }
         Canvas(
             Modifier.fillMaxSize().semantics { contentDescription = state.described }.fingers(plans::press, plans::moveTo, plans::lift, plans::takeBack, plans::pinch),
         ) {
+            if (state.scene != null) return@Canvas
             val by = density.density * state.zoom.toFloat()
             drawIntoCanvas { c ->
                 c.nativeCanvas.withSave {
@@ -387,11 +391,15 @@ private fun Paper(state: PlanState, plans: PlanModel, modifier: Modifier) {
                 }
             }
         }
-        if (state.empty && !state.drawing) Column(Modifier.align(Alignment.Center).padding(T.space6.dp), Arrangement.spacedBy(T.space1.dp), Alignment.CenterHorizontally) {
+        if (state.empty && !state.drawing && state.scene == null) Column(Modifier.align(Alignment.Center).padding(T.space6.dp), Arrangement.spacedBy(T.space1.dp), Alignment.CenterHorizontally) {
             Text("Start drawing, or trace a picture of a plan", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             Text(state.hint, color = Color(T.textSecondary), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
         } else Text(state.hint, Modifier.align(Alignment.TopStart).padding(T.space2.dp).widthIn(max = 260.dp).background(Color.White.copy(alpha = 0.8f)), color = Color(T.textSecondary), style = MaterialTheme.typography.bodySmall)
-        Floors(state, plans, Modifier.align(Alignment.BottomStart).padding(T.space2.dp))
+        Row(Modifier.align(Alignment.BottomStart).padding(T.space2.dp), Arrangement.spacedBy(T.space2.dp)) {
+            Floors(state, plans, Modifier)
+            val shown = state.scene != null
+            TextButton({ if (shown) plans.close3d() else plans.open3d() }, Modifier.height(48.dp).clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium).semantics { contentDescription = if (shown) "Back to the plan" else "3D view" }) { Text(if (shown) "Plan" else "3D") }
+        }
         Row(Modifier.align(Alignment.BottomEnd).padding(T.space2.dp).clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium), verticalAlignment = Alignment.CenterVertically) {
             if (state.drawing) TextButton(plans::stopDrawing) { Text("Done") }
             IconButton(plans::zoomOut, Modifier.size(48.dp).semantics { contentDescription = "Zoom out" }) { Text("−", style = MaterialTheme.typography.titleLarge) }
