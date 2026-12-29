@@ -106,7 +106,9 @@ class PlanParityTest {
     @Test fun namesFollowTheirRooms() = rows("planNames").forEach { row ->
         val plan = row.plan()
         plan.roomNames = row.getValue("given").jsonObject.mapValues { it.value.jsonPrimitive.content }
+        plan.roomFinishes = row.getValue("given").jsonObject.mapValues { JsonObject(mapOf("wall" to it.value)) }
         if (row.getValue("known").jsonPrimitive.boolean) plan.lastRooms = plan.rooms()
+        row["after"]?.let { after -> Plan().also { it.restore(after.jsonObject) }.let { plan.corners = it.corners; plan.walls = it.walls } }
         for ((id, at) in row.getValue("move").jsonObject) plan.corners.first { it.id == id }.let { it.x = at.jsonArray[0].jsonPrimitive.double; it.y = at.jsonArray[1].jsonPrimitive.double }
         val gone = row.getValue("drop").strings()
         if (gone.isNotEmpty()) {
@@ -117,6 +119,7 @@ class PlanParityTest {
         }
         plan.followRooms(plan.rooms())
         assertEquals(row.getValue("out").jsonObject.mapValues { it.value.jsonPrimitive.content }, plan.roomNames, "$row")
+        assertEquals(row.getValue("finished"), JsonObject(plan.roomFinishes), "$row")
     }
 
     @Test fun doorsSwingAlike() = rows("planDoors").forEach { row ->

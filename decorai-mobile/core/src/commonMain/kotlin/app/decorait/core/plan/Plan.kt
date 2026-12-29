@@ -62,10 +62,12 @@ internal class Plan {
     var free: List<FreeOpening> = emptyList()
     var pictures: List<RefImage> = emptyList()
     var roomNames: Map<String, String> = emptyMap()
+    /** By room, like the names: see [Finish]. */
+    var roomFinishes: Map<String, JsonElement> = emptyMap()
     /** How thick a wall without a thickness of its own is. */
     var wallThickness = USUAL_WALL
     var unit = PlanUnit.FEET
-    /** The rooms as last shown, so names can follow them when walls move. */
+    /** The rooms as last shown, so names and finishes can follow them when walls move. */
     var lastRooms: List<Room> = emptyList()
     private var rest: Map<String, JsonElement> = emptyMap()
     /** What's the whole plan's rather than a floor's, and this app doesn't know. */
@@ -127,7 +129,7 @@ internal class Plan {
             JsonObject(r.rest + mapOf("id" to JsonPrimitive(r.id), "dataUrl" to JsonPrimitive(r.dataUrl), "x" to num(r.x), "y" to num(r.y), "width" to num(r.width), "height" to num(r.height), "opacity" to num(r.opacity)) + listOfNotNull(r.snaps?.let { "snapData" to it.write() }))
         }),
         "roomNames" to JsonObject(roomNames.mapValues { JsonPrimitive(it.value) }),
-    ))
+    ) + if (roomFinishes.isEmpty()) emptyMap() else mapOf("roomFinishes" to JsonObject(roomFinishes)))
 
     /** Plans from before they kept their unit and wall thickness leave those as they are. @return false, and nothing changed, when it isn't a plan. */
     fun restore(state: JsonObject, /** The floor to show, if it has it, or else its main one. */ show: String? = null): Boolean {
@@ -220,6 +222,7 @@ internal class Plan {
             RefImage(r.str("id") ?: newId("ref-image"), r.str("dataUrl") ?: "", r.num("x") ?: 0.0, r.num("y") ?: 0.0, r.num("width") ?: return@mapNotNull null, r.num("height") ?: return@mapNotNull null, r.num("opacity") ?: 0.5, Snaps.read(r["snapData"]), r)
         }
         roomNames = (state["roomNames"] as? JsonObject).orEmpty().mapNotNull { (k, v) -> (v as? JsonPrimitive)?.contentOrNull?.let { k to it } }.toMap()
+        roomFinishes = (state["roomFinishes"] as? JsonObject).orEmpty()
         lastRooms = emptyList()
         rest = state.filterKeys { it !in KNOWN }
     }
@@ -338,7 +341,7 @@ internal class Plan {
     companion object {
         const val STAIRS = "stairs"
         private const val SMALLEST = 20
-        private val KNOWN = setOf("corners", "walls", "furniture", "labels", "freeformOpenings", "referenceImages", "roomNames")
+        private val KNOWN = setOf("corners", "walls", "furniture", "labels", "freeformOpenings", "referenceImages", "roomNames", "roomFinishes")
         private val SETTINGS = setOf("unit", "wallThickness", "homeStyle", "materials", "floors")
         private const val CEILING = "ceiling"
         private val ONLY = Level("floor-1", "1st floor")

@@ -46,6 +46,7 @@ const { SAMPLE_ROOMS } = await web('uploadStates.js');
 const reference = await web('referenceStyle.js');
 const room3d = await web('room3d/scene.js');
 const { ROOM_STYLES } = await web('room3d/dialog.js');
+const finishes = await web('room3d/finishes.js');
 
 const { parseStructureCheck, structureNoteText } = await web('roomStructure.js');
 const { PROPLABS_MODEL, SD35_MODEL, NANO_BANANA_MODEL, BRIA_ERASER_MODEL } = await import(join(WEB, 'lib/jobSpec.js'));
@@ -213,6 +214,10 @@ object PlanCatalog {
     val furniture = ${list(furnitureLibrary.map((f) => `PlanFurniture(${str(f.id)}, ${str(f.name)}, ${str(f.category)}, ${double(f.width)}, ${double(f.height)}, ${str(f.color)})`))}
 
     val roomStyles = ${list(ROOM_STYLES.map((s) => `RoomStyle(${str(s.id)}, ${str(s.label)}, ${str(s.desc)}, ${strings(s.swatches)}, ${str(s.prompt)})`))}
+
+    val floors = ${list(finishes.FLOORS.map((f) => `FloorFinish(${str(f.id)}, ${str(f.name)}, ${str(f.color)}, ${str(f.brief)})`))}
+
+    val paints = ${list(finishes.WALLS.map((w) => `WallPaint(${str(w.id)}, ${str(w.name)}, ${str(w.color)})`))}
 
     internal val drawings by lazy {
         mapOf(
@@ -656,12 +661,14 @@ const planPoints = [planShapes.two, planShapes.slanted, planShapes.bay].flatMap(
   editor('unit = "ft"; zoom = 1; currentSnapTarget = null');
   return { state, unit, zoom, points };
 }));
-// Names following their rooms: corners are moved, or walls and corners go.
+const halved = plan([[0, 0], [300, 0], [600, 0], [600, 500], [300, 500], [0, 500]], [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 0], [1, 4]]);
+// Names and finishes following their rooms: corners are moved, or walls and corners go.
 const planNames = [
   { state: planShapes.two, names: ['Hall', 'Kitchen'], move: { c1: [950, 0], c4: [950, 500] } }, { state: planShapes.two, names: ['Hall', 'Kitchen'], move: { c0: [-300, -200] } }, { state: planShapes.four, names: ['A', 'B', 'C', 'D'], move: { c4: [150, 640] } },
   { state: planShapes.two, names: ['Hall', 'Kitchen'], drop: ['w6'] }, { state: planShapes.one, names: ['Den'], drop: ['w0'] }, { state: planShapes.one, names: ['Den'], drop: ['w0', 'w1'] }, { state: planShapes.apart, names: ['Den', 'Shed'], drop: ['w4', 'w5', 'w6', 'w7'] },
+  { state: planShapes.two, names: ['Hall'], move: { c1: [950, 0], c4: [950, 500] } }, { state: planShapes.one, names: ['Den'], split: true },
   { state: planShapes.bay, saved: { 'room-300-250': 'Den', 'room-5000--40': 'Gone' } }, { state: planShapes.two, saved: { 'room-310-240': 'Old' }, names: [null, 'New'] },
-].map(({ state, names = [], saved = {}, move = {}, drop = [] }) => {
+].map(({ state, names = [], saved = {}, move = {}, drop = [], split = false }) => {
   openPlan(state);
   const roomsOf = () => editor('findEnclosedRoomFaces()');
   const before = roomsOf();
@@ -669,8 +676,9 @@ const planNames = [
   editor('for (const c of corners) if (arg[c.id]) [c.x, c.y] = arg[c.id]', move);
   editor('walls = walls.filter((w) => !arg.includes(w.id)); corners.forEach((c) => { c.walls = c.walls.filter((w) => walls.includes(w)); }); corners = corners.filter((c) => c.walls.length)', drop);
   const known = Object.keys(saved).length ? [] : before;
+  if (split) openPlan(halved);
   const left = drop.length ? geometry.dropLostRoomNames(given, known, editor('corners')) : given;
-  return { state, given, known: known.length > 0, move, drop, out: geometry.carryRoomNames(left, known, roomsOf()) };
+  return { state, ...(split ? { after: halved } : {}), given, known: known.length > 0, move, drop, out: geometry.carryRoomNames(left, known, roomsOf()), finished: geometry.carryRoomFinishes(Object.fromEntries(Object.entries(left).map(([key, name]) => [key, { wall: name }])), known, roomsOf()) };
 });
 const planDoors = [false, true].map((right) => { const { hinge, leafEnd, arc } = geometry.doorSwing(150, right); return { right, hinge, leafEnd, end: arc.split(' ').slice(-2).map(Number) }; });
 // A plan with everything in it, as the web saves it.
@@ -798,6 +806,20 @@ const doorRows = (() => {
   const kinds = [{}, { double: true }, { kind: 'sliding' }, { kind: 'pocket' }, { kind: 'bifold' }, { kind: 'open' }];
   const look = (i) => ({ ...kinds[i % 6], swingRight: !!upTo(2), swingInvert: !!upTo(2), ...(upTo(2) ? { height: 250 + upTo(300) } : {}) });
   const glazed = () => [{}, { sill: 0, height: 400 }, { sill: 250, height: 75 }, { sill: upTo(300), height: 50 + upTo(400) }][upTo(4)];
+  // What a floor's picture is drawn with, step by step, as one number.
+  const steps = (floor) => {
+    let sum = 0, count = 0;
+    const add = (...all) => { for (const v of all) sum = (Math.imul(sum, 31) + Math.round(v * 1000)) | 0; count += 1; };
+    const rgb = (c) => (c[0] === '#' ? [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)) : c.match(/\d+/g).map(Number));
+    const line = [];
+    const ctx = { globalAlpha: 1, save() {}, restore() { ctx.globalAlpha = 1; }, rect() {}, clip() {}, beginPath() { line.length = 0; }, moveTo(...p) { line.push(...p); }, bezierCurveTo(...p) { line.push(...p); },
+      fillRect(...r) { add(...rgb(ctx.fillStyle), ctx.globalAlpha, ...r); }, stroke() { add(...rgb(ctx.strokeStyle), ctx.globalAlpha, ctx.lineWidth, ...line); } };
+    floor.paint(ctx, 64);
+    return { id: floor.id, wide: floor.wide, deep: floor.deep, sum, count };
+  };
+  const floors = finishes.FLOORS.map(steps);
+  const picked = [null, {}, { floor: 'walnut' }, { wall: 'sage' }, { floor: 'oak', wall: 'navy' }, { wall: '#A1b2C3' }, { floor: 'gold', wall: 'x' }, { floor: 'marble', wall: '#12' }, 'oak', { floor: 3, wall: 'pale-blue' }, { floor: 'white-tile', wall: 'sky' }]
+    .map((finish) => ({ finish, label: finishes.finishLabel(finish), brief: finishes.finishBrief(finish) }));
   const built = Array.from({ length: 30 }, (_, i) => {
     const dress = (s) => { s.walls.forEach((w) => w.openings.forEach((o, j) => Object.assign(o, o.type === 'door' ? look(i + j) : o.type === 'window' ? glazed() : {}))); return s; };
     const state = dress(plan([[0, 0], [600, 0], [1200, 0], [1200, 500], [600, 500], [0, 500]], [
@@ -807,15 +829,28 @@ const doorRows = (() => {
     if (i % 4 === 0) state.free = state.freeformOpenings = [{ ...loose('door', 0, 350, 0, 200), ...look(i + 3) }, { ...loose('door', 200, 200, 380, 260), ...look(i + 1) }, { ...loose('window', 900, 502, 700, 502), ...glazed() }];
     state.furniture = [{ id: 's', typeId: 'stairs', name: 'Stairs', x: 1000, y: 60, width: 150, height: 400, rotation: 0, direction: 'up' }];
     openPlan(state);
-    const floor = editor(`{ ceiling = arg; const r = buildRenderPlan(() => ''); ceiling = null; r; }`, state.ceiling);
+    if (i % 3) state.roomFinishes = Object.fromEntries(editor('findEnclosedRoomFaces()').map((r, j) => [r.key, [{ wall: 'sage', floor: 'oak' }, { wall: '#123456' }, { floor: 'slate' }][(i + j) % 3]]));
+    const floor = editor(`{ ceiling = arg.ceiling; roomFinishes = arg.roomFinishes || {}; const r = buildRenderPlan(() => ''); ceiling = null; roomFinishes = {}; r; }`, state);
     return { state, rooms: floor.rooms.map((room) => ({ key: room.key, views: room3d.viewpointsFor(floor, room).map((v, k) => {
-      const points = new Set();
+      const points = new Set(), painted = [];
       if (k === i % 2) {
+        // Floors draw their pictures as they're built; those are checked by themselves.
+        globalThis.document = { createElement: () => ({ getContext: () => new Proxy({}, { get: () => () => {}, set: () => true }) }) };
         const { root } = room3d.buildFloor(floor, { from: v.pos });
+        delete globalThis.document;
         root.updateMatrixWorld(true);
         root.traverse((m) => { if (m.isMesh) for (let p = 0, at = m.geometry.attributes.position; p < at.count; p++) { const c = new THREE.Vector3().fromBufferAttribute(at, p).applyMatrix4(m.matrixWorld); points.add([c.x, -c.z, c.y].map((x) => Math.round(x * 1000)).join(' ')); } });
+        // Each side of a wall that has a paint of its own.
+        root.traverse((m) => { if (Array.isArray(m.material)) for (const side of [4, 5]) {
+          const color = m.material[side]?.color.getHex();
+          if (color === undefined || color === 0xece7dd) continue;
+          const c = new THREE.Vector3();
+          for (let p = 0; p < 4; p++) c.add(new THREE.Vector3().fromBufferAttribute(m.geometry.attributes.position, side * 4 + p));
+          c.divideScalar(4).applyMatrix4(m.matrixWorld);
+          painted.push([c.x, -c.z, c.y].map((x) => Math.round(x * 1000)).join(' ') + ` ${color}`);
+        } });
       }
-      return { id: v.id, said: room3d.roomBrief(floor, room, v), points: [...points].join() };
+      return { id: v.id, said: room3d.roomBrief(floor, room, v), points: [...points].join(), painted: painted.join() };
     }) })) };
   });
   const stood = [...furnitureLibrary.map((f) => f.id), 'stairs'].flatMap((typeId) => [6, 8.5, 13].map((ceiling) => {
@@ -825,7 +860,7 @@ const doorRows = (() => {
     root.traverse((m) => { if (m.isMesh) { const b = new THREE.Box3().setFromObject(m); out.push(b.min.y, b.max.y); } });
     return { typeId, ceiling, out: out.map((v) => Math.round(v * 1e6) / 1e6) };
   }));
-  return { shapes, clear, heights, turned, typed, holes, ceilings, built, stood };
+  return { shapes, clear, heights, turned, typed, holes, ceilings, built, stood, floors, picked };
 })();
 
 // ── Floors ──

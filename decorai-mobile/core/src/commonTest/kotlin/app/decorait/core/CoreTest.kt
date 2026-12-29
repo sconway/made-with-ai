@@ -2537,6 +2537,16 @@ class CoreTest {
         app.rooms.tapMap(16.0, 13.0); app.rooms.pick(render.rooms[0].id); assertEquals(1, render.renders.size)
     }
 
+    @Test fun aRenderHasTheFloorAndWallsPicked() = planning {
+        app.plans.openFile("plan.json", """{"format":"decorait-layout","version":1,"state":{"unit":"ft","corners":[{"id":"a","x":0,"y":0},{"id":"b","x":600,"y":0},{"id":"c","x":600,"y":500},{"id":"d","x":0,"y":500}],"walls":[{"id":"1","startId":"a","endId":"b"},{"id":"2","startId":"b","endId":"c"},{"id":"3","startId":"c","endId":"d"},{"id":"4","startId":"d","endId":"a"}],"roomFinishes":{"room-300-250":{"floor":"walnut","wall":"sage"}}}}""".encodeToByteArray()); wait()
+        app.rooms.open(); wait()
+        assertTrue(render.facts.endsWith(". Walnut floor, sage walls"), render.facts)
+        answers["HEAD /api/photos/*"] = { Reply(200, "") }
+        answers["POST /api/jobs"] = { Reply(402, "{}") }
+        app.rooms.render(); wait()
+        assertEquals("the floor is dark walnut planks and the walls are painted sage (#a3b18f)", last("/api/jobs").json().str("finishes"))
+    }
+
     // ── Buying ──────────────────────────────────────────────────────────────
 
     private val PurchaseModel.now get() = state.value

@@ -170,6 +170,8 @@ data class JobRequest(
     // ── A room of a floor plan: [ROOM_RENDER] ──
     val stylePrompt: String? = null,
     val roomBrief: String? = null,
+    /** What was picked for its floor and walls. */
+    val finishes: String? = null,
     val roomName: String? = null,
 ) {
     /** Of a picture that's there, not a new design. */

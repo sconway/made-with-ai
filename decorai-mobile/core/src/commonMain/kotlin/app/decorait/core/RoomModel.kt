@@ -135,7 +135,7 @@ class RoomModel internal constructor(
         val size = if (unit == PlanUnit.METRES) "${Measure.length(about.width, unit)} × ${Measure.length(about.depth, unit)}, ${Measure.areaOfFeet(about.area, unit)}" else "${whole(about.width)} × ${whole(about.depth)} ft, ${Measure.areaOfFeet(about.area, unit)}"
         val renders = made[kept(r.key)].orEmpty()
         _state.update {
-            it.copy(roomId = r.key, facts = size + windows, views = views.map { v -> RoomChoice(v.id, v.label) }, renders = renders, shown = renders.lastOrNull(), error = null)
+            it.copy(roomId = r.key, facts = size + windows + r.finish.label.let { l -> if (l.isEmpty()) "" else ". $l" }, views = views.map { v -> RoomChoice(v.id, v.label) }, renders = renders, shown = renders.lastOrNull(), error = null)
         }
         look(views.firstOrNull())
     }
@@ -228,7 +228,7 @@ class RoomModel internal constructor(
                 // One key for one press: sent again, it's the same render.
                 val key = Uuid.random().toHexString()
                 val path = withContext(worker) {
-                    val job = api.withPicture(null, { photo }) { ref -> api.startJob(JobRequest(key, ref, kind = JobRequest.ROOM_RENDER, premium = true, stylePrompt = style.prompt, roomBrief = RoomViews.brief(f, r, view), roomName = r.name.ifEmpty { null })) }
+                    val job = api.withPicture(null, { photo }) { ref -> api.startJob(JobRequest(key, ref, kind = JobRequest.ROOM_RENDER, premium = true, stylePrompt = style.prompt, roomBrief = RoomViews.brief(f, r, view), finishes = r.finish.brief.ifEmpty { null }, roomName = r.name.ifEmpty { null })) }
                     val done = api.awaitJob(job.id)
                     val picture = done.imageUrl?.takeIf { done.status == "succeeded" }?.let { api.download(it) } ?: throw ApiException(422, "FAILED", done.error?.message?.ifEmpty { null } ?: "The render came back empty. Try again.")
                     if (images.size(picture) == null) throw ApiException(null, "BAD_PICTURE", "The picture didn’t arrive whole. Please try again.")

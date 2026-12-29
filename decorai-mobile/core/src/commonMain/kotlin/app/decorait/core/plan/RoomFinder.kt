@@ -163,10 +163,10 @@ private fun Plan.isSolid(points: List<Pt>, area: Double): Boolean {
  * known by its corners ([before] is how the rooms were), or by lying where the
  * named one was. A name with no room is kept, for when its wall is drawn again.
  */
-internal fun carryRoomNames(names: Map<String, String>, before: List<Room>, rooms: List<Room>): Map<String, String> {
+internal fun <T> carryRoomNames(names: Map<String, T>, before: List<Room>, rooms: List<Room>): Map<String, T> {
     val current = rooms.map { it.key }.toSet()
     val (kept, lost) = names.entries.partition { it.key in current }
-    val out = LinkedHashMap<String, String>()
+    val out = LinkedHashMap<String, T>()
     for ((key, name) in kept) out[key] = name
     val taken = kept.map { it.key }.toMutableSet()
     for ((key, name) in lost) {
@@ -184,21 +184,38 @@ internal fun carryRoomNames(names: Map<String, String>, before: List<Room>, room
     return out
 }
 
+/** The same for floor and wall finishes. A room split in two keeps its finish in both halves, unlike its name. */
+internal fun <T> carryRoomFinishes(finishes: Map<String, T>, before: List<Room>, rooms: List<Room>): Map<String, T> {
+    if (finishes.isEmpty()) return finishes
+    val out = LinkedHashMap(carryRoomNames(finishes, before, rooms))
+    val known = before.map { it.key }.toSet()
+    for (room in rooms) {
+        if (room.key in out || room.key in known) continue
+        val from = before.find { it.key in finishes && inside(room.middle, it.points) } ?: continue
+        // Not if it's another room that has grown into the finished one.
+        if (before.none { r -> r !== from && r.cornerIds.toSet().count { it in room.cornerIds } > 2 }) out[room.key] = finishes.getValue(from.key)
+    }
+    return out
+}
+
 private val KEY = Regex("room-(-?\\d+)-(-?\\d+)")
 private fun placeOf(key: String) = KEY.matchEntire(key)?.destructured?.let { (x, y) -> Pt(x.toDouble(), y.toDouble()) }
 
-/** The walls may have changed: names go with their rooms. */
+/** The walls may have changed: names and finishes go with their rooms. */
 internal fun Plan.followRooms(rooms: List<Room>) {
     roomNames = carryRoomNames(roomNames, lastRooms, rooms)
+    roomFinishes = carryRoomFinishes(roomFinishes, lastRooms, rooms)
     val shown = rooms.map { it.key }.toSet()
-    // A named room that isn't closed right now is remembered, for when it is again.
-    lastRooms = rooms + lastRooms.filter { it.key in roomNames && it.key !in shown }
+    // A named or finished room that isn't closed right now is remembered, for when it is again.
+    lastRooms = rooms + lastRooms.filter { (it.key in roomNames || it.key in roomFinishes) && it.key !in shown }
 }
 
-/** After walls were deleted: a new room drawn there doesn't get the old one's name. One with most of its corners left only lost a wall. */
+/** After walls were deleted: a new room drawn there doesn't get the old one's name or finish. One with most of its corners left only lost a wall. */
 internal fun Plan.dropLostNames() {
     val left = corners.map { it.id }.toSet()
-    roomNames = roomNames - lastRooms.filter { r -> r.cornerIds.toSet().count { it in left } < 3 }.map { it.key }.toSet()
+    val gone = lastRooms.filter { r -> r.cornerIds.toSet().count { it in left } < 3 }.map { it.key }.toSet()
+    roomNames = roomNames - gone
+    roomFinishes = roomFinishes - gone
 }
 
 /** A blank name takes it away, along with any left from a room this one took in. */

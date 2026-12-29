@@ -94,6 +94,36 @@ object PlanCatalog {
         RoomStyle("luxury", "Classic luxury", "Marble, brass and rich fabrics", listOf("#efe9e1", "#b08d57", "#2f3d4a"), "luxury interior, elegant furnishings, marble and brass, rich fabrics, sophisticated"),
     )
 
+    val floors = listOf(
+        FloorFinish("light-oak", "Light oak", "#d9bd92", "light natural oak planks"),
+        FloorFinish("oak", "Honey oak", "#b98650", "warm honey-colored oak planks"),
+        FloorFinish("walnut", "Walnut", "#6b4a34", "dark walnut planks"),
+        FloorFinish("gray-wood", "Gray wood", "#a39c92", "weathered gray wood planks"),
+        FloorFinish("white-tile", "White tile", "#eeeeea", "square white ceramic tiles with light gray grout"),
+        FloorFinish("checker", "Black and white", "#f0efea", "black and white checkerboard tiles"),
+        FloorFinish("terracotta", "Terracotta", "#bf6f4a", "square terracotta tiles"),
+        FloorFinish("slate", "Slate", "#5b6166", "large dark slate tiles"),
+        FloorFinish("marble", "Marble", "#ecebe8", "large polished white marble tiles with soft gray veins"),
+        FloorFinish("concrete", "Concrete", "#a9a8a4", "smooth polished concrete"),
+        FloorFinish("beige-carpet", "Beige carpet", "#cfc0a8", "soft beige wall-to-wall carpet"),
+        FloorFinish("gray-carpet", "Gray carpet", "#94979c", "soft gray wall-to-wall carpet"),
+    )
+
+    val paints = listOf(
+        WallPaint("white", "White", "#f6f5f1"),
+        WallPaint("cream", "Cream", "#efe3c8"),
+        WallPaint("greige", "Greige", "#cdc3b4"),
+        WallPaint("light-gray", "Light gray", "#c9ccce"),
+        WallPaint("sage", "Sage", "#a3b18f"),
+        WallPaint("forest", "Forest green", "#3f5a48"),
+        WallPaint("sky", "Pale blue", "#b4cbd9"),
+        WallPaint("navy", "Navy", "#2f415c"),
+        WallPaint("blush", "Blush", "#e2bfb3"),
+        WallPaint("clay", "Clay", "#b9714f"),
+        WallPaint("mustard", "Mustard", "#d0a243"),
+        WallPaint("charcoal", "Charcoal", "#45484c"),
+    )
+
     internal val drawings by lazy {
         mapOf(
             "sofa" to Drawn(0.0, 0.0, 70.0, 30.0, listOf(

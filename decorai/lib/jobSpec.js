@@ -193,7 +193,7 @@ const KINDS = {
   /** A room of the floor plan, from its 3D blockout. Premium only. */
   'room-render'(body) {
     const stylePrompt = text(body.stylePrompt, 400);
-    const prompt = roomRenderPrompt({ stylePrompt, roomBrief: text(body.roomBrief) });
+    const prompt = roomRenderPrompt({ stylePrompt, roomBrief: text(body.roomBrief), finishes: text(body.finishes, 300) });
     return {
       images: { photo: imageField(body, 'photo') },
       prompt, sentPrompt: keepFraming(prompt), route: 'room3d', provider: 'openai', model: 'openai', cost: 'premium',

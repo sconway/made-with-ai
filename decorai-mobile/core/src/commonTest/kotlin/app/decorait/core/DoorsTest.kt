@@ -62,6 +62,7 @@ class DoorsTest {
 
     @Test fun roomsIn3DAreBuiltAndToldOfAlike() {
         var built = 0
+        var walls = 0
         for ((i, row) in web.getValue("built").jsonArray.map { it.jsonObject }.withIndex()) {
             val plan = Plan().also { assertTrue(it.restore(row.getValue("state").jsonObject)) }
             val floor = Floor.of(plan, plan.wallThickness)
@@ -74,15 +75,42 @@ class DoorsTest {
                 want.zip(views) { w, v ->
                     assertEquals(w.getValue("said").jsonPrimitive.content, RoomViews.brief(floor, room, v), "$i ${v.label}")
                     val points = w.getValue("points").jsonPrimitive.content.ifEmpty { return@zip }.split(",").map { p -> p.split(" ").map { it.toInt() } }
-                    val got = RoomGuide(floor, room, v, 90, 60).look().second.flatMap { f -> f.shape.map { listOf(it.x * 1000, it.y * 1000, it.z * 1000) } }.distinct()
+                    val faces = RoomGuide(floor, room, v, 90, 60).look().second
+                    val got = faces.flatMap { f -> f.shape.map { listOf(it.x * 1000, it.y * 1000, it.z * 1000) } }.distinct()
                     fun close(a: List<Number>, b: List<Number>) = a.indices.all { kotlin.math.abs(a[it].toDouble() - b[it].toDouble()) < 1.01 }
                     points.forEach { p -> assertTrue(got.any { close(p, it) }, "$i ${v.label}: the web has a corner at $p") }
                     got.forEach { p -> assertTrue(points.any { close(p, it) }, "$i ${v.label}: the web has no corner at $p") }
+                    val paint = w.getValue("painted").jsonPrimitive.content.split(",").filter { it.isNotEmpty() }.map { p -> p.split(" ").map { it.toInt() } }
+                    val own = faces.filter { f -> f.piece == null && paint.any { it[3] == f.color } }.map { f -> listOf(f.shape.sumOf { it.x }, f.shape.sumOf { it.y }, f.shape.sumOf { it.z }).map { it * 250 } + f.color.toDouble() }
+                    assertEquals(paint.size, own.size, "$i ${v.label}")
+                    paint.forEach { p -> assertTrue(own.any { close(p, it) && it[3].toInt() == p[3] }, "$i ${v.label}: the web has paint at $p") }
+                    walls += paint.size
                     built += 1
                 }
             }
         }
-        assertTrue(built > 50, "$built")
+        assertTrue(built > 50 && walls > 100, "$built $walls")
+    }
+
+    @Test fun finishesAreToldOfAlike() = web.getValue("picked").jsonArray.map { it.jsonObject }.forEach { row ->
+        val finish = Finish.of(row.getValue("finish"))
+        assertEquals(row.getValue("label").jsonPrimitive.content to row.getValue("brief").jsonPrimitive.content, finish.label to finish.brief)
+    }
+
+    @Test fun floorsAreDrawnAlike() = web.getValue("floors").jsonArray.map { it.jsonObject }.forEach { row ->
+        val pattern = FloorPattern.of(PlanCatalog.floors.first { it.id == row.getValue("id").jsonPrimitive.content })
+        var sum = 0
+        var count = 0
+        fun add(color: Int, vararg all: Double) {
+            for (v in listOf(16, 8, 0).map { (color shr it and 0xFF).toDouble() } + all.toList()) sum = sum * 31 + kotlin.math.floor(v * 1000 + 0.5).toLong().toInt()
+            count += 1
+        }
+        pattern.paint(object : Sheet {
+            override fun fill(color: Int, x: Double, y: Double, w: Double, h: Double, alpha: Double) = add(color, alpha, x, y, w, h)
+            override fun vein(color: Int, x: Double, y: Double, side: Double, at: List<Double>, wide: Double, alpha: Double) =
+                add(color, alpha, wide, at[0], y, at[1], y + side * 0.3, at[2], y + side * 0.7, at[3], y + side)
+        }, 64.0)
+        assertEquals(listOf(row.getValue("wide"), row.getValue("deep")).map { it.jsonPrimitive.double } + listOf(row.getValue("sum"), row.getValue("count")).map { it.jsonPrimitive.int }, listOf(pattern.wide, pattern.deep, sum, count), "$row")
     }
 
     @Test fun furnitureStaysUnderTheCeilingAlike() = rows("stood").forEach { row ->

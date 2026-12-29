@@ -13,7 +13,7 @@ import kotlin.math.sin
 
 /** A plan in feet, for making a picture of a room: the web app's src/room3d/scene.js. */
 internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furniture: List<Piece>, /** The small spaces behind curves, as solid as the walls around them. */ val solids: List<List<Pt>> = emptyList(), /** How high it is. */ val ceiling: Double = USUAL_CEILING) {
-    class Space(val key: String, var name: String, val points: List<Pt>)
+    class Space(val key: String, var name: String, val points: List<Pt>, val finish: Finish = Finish())
     class Hole(val type: String, val position: Double, val width: Double, val look: Look = Look()) {
         val door get() = if (type == "door") look.kind else null
         fun heights(ceiling: Double) = heights(type, look.saved, ceiling)
@@ -32,7 +32,7 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
             fun feet(p: At) = Pt(p.x / SCALE, p.y / SCALE)
             val spaces = plan.spaces()
             val floor = Floor(
-                spaces.filter { !it.solid }.map { r -> Space(r.key, plan.roomNames[r.key].orEmpty(), r.points.map(::feet)) },
+                spaces.filter { !it.solid }.map { r -> Space(r.key, plan.roomNames[r.key].orEmpty(), r.points.map(::feet), Finish.of(plan.roomFinishes[r.key])) },
                 // A bent wall is several short ones, each door and window on one its own size.
                 placeFree(plan.walls.flatMap { w ->
                     val pieces = if (w.control == null) listOf(WallPiece(Pt(w.start.x, w.start.y), Pt(w.end.x, w.end.y), w.openings.map { WallPiece.Held(it, it.position, it.width) })) else w.pieces()

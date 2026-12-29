@@ -27,14 +27,14 @@ internal class V(val x: Double, val y: Double, val z: Double) {
  * with the same sizes, colors and lights.
  */
 internal class RoomGuide(private val floor: Floor, private val room: Floor.Space, private val view: RoomView, private val width: Int = WIDTH, private val height: Int = HEIGHT) {
-    /** A color, with a [glow] of its own, or [clear] as glass is. */
-    private class Paint(hex: Int, glow: Int? = null, val clear: Boolean = false) {
+    /** A color, with a [glow] of its own, or [clear] as glass is, or a [picture] of a floor. */
+    private class Paint(val hex: Int, glow: Int? = null, val clear: Boolean = false, val picture: FloorPicture? = null) {
         val color = linear(hex)
         val glow = glow?.let { linear(it).map { c -> c * 0.9 }.toDoubleArray() }
     }
 
-    /** A flat shape in the room, facing out of what it's on, and the piece of furniture it's part of. */
-    class Face(val shape: List<V>, val facing: V, val piece: Floor.Piece?)
+    /** A flat shape in the room, facing out of what it's on, its color, and the piece of furniture it's part of. */
+    class Face(val shape: List<V>, val facing: V, val color: Int, val piece: Floor.Piece?)
 
     private val ceiling = floor.ceiling
     private val rgba = ByteArray(width * height * 4)
@@ -48,6 +48,10 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
     private val right = V(-ahead.y, ahead.x, 0.0)
     private val lens = width / 2.0 / tan(view.fov * PI / 360)
     private val lamp = RoomViews.centroid(room.points).let { V(it.x, it.y, ceiling - 1) }
+
+    private val painted = floor.rooms.mapNotNull { r -> r.finish.wall?.let { r.points to Paint(FloorPattern.hex(it.color)) } }
+    /** Where on the floor a dot is, and its color there. */
+    private val spot = DoubleArray(3)
 
     fun draw(): Pixels {
         for (i in 0 until width * height) { rgba[i * 4] = 0xDD.toByte(); rgba[i * 4 + 1] = 0xE6.toByte(); rgba[i * 4 + 2] = 0xEE.toByte(); rgba[i * 4 + 3] = -1 }
@@ -70,10 +74,13 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
             val b = points[(i + 1) % points.size]
             face(listOf(V(a.x, a.y, 0.0), V(b.x, b.y, 0.0), V(b.x, b.y, ceiling), V(a.x, a.y, ceiling)), V(b.y - a.y, a.x - b.x, 0.0).unit(), WALL)
         }
-        for (r in floor.rooms) for ((a, b, c) in triangles(r.points)) {
-            val ground = if (r === room) FLOOR else OTHER_FLOOR
-            face(listOf(a, b, c).map { V(it.x, it.y, 0.0) }, V(0.0, 0.0, 1.0), ground)
-            face(listOf(a, b, c).map { V(it.x, it.y, ceiling) }, V(0.0, 0.0, 1.0), CEILINGS)
+        val pictures = mutableMapOf<Pair<String, Boolean>, Paint>()
+        for (r in floor.rooms) {
+            val ground = r.finish.floor?.takeIf { whose == null }?.let { f -> r.long.let { pictures.getOrPut(f.id to it) { Paint(0xFFFFFF, picture = FloorPicture(f, it, ::linearOf)) } } } ?: if (r === room) FLOOR else OTHER_FLOOR
+            for ((a, b, c) in triangles(r.points)) {
+                face(listOf(a, b, c).map { V(it.x, it.y, 0.0) }, V(0.0, 0.0, 1.0), ground)
+                face(listOf(a, b, c).map { V(it.x, it.y, ceiling) }, V(0.0, 0.0, 1.0), CEILINGS)
+            }
         }
         val glass = mutableListOf<() -> Unit>()
         for (f in floor.furniture) for (s in Solids.of(f, ceiling)) {
@@ -92,7 +99,12 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
             if (to - from < 0.02 || high - low < 0.01) return
             val a = at(from)
             val b = at(to)
-            box(Pt((a.x + b.x) / 2, (a.y + b.y) / 2), to - from, thick, degrees(w.b.y - w.a.y, w.b.x - w.a.x), low, high, paint)
+            val middle = Pt((a.x + b.x) / 2, (a.y + b.y) / 2)
+            // Each long side of a wall wears the paint of the room it's in.
+            val off = (thick / 2 + 0.2) / length
+            fun side(way: Int) = Pt(middle.x + (w.b.y - w.a.y) * off * way, middle.y - (w.b.x - w.a.x) * off * way).let { p -> painted.find { inside(p, it.first) }?.second } ?: paint
+            val sides = if (paint === WALL && painted.isNotEmpty()) listOf(side(1), paint, side(-1), paint) else null
+            box(middle, to - from, thick, degrees(w.b.y - w.a.y, w.b.x - w.a.x), low, high, paint, sides)
         }
         val thick = max(0.25, w.thickness)
         var done = 0.0
@@ -146,17 +158,17 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
         block(c, s.low, s.high, paint)
     }
 
-    private fun box(at: Pt, w: Double, d: Double, turned: Double, low: Double, high: Double, paint: Paint) {
+    private fun box(at: Pt, w: Double, d: Double, turned: Double, low: Double, high: Double, paint: Paint, sides: List<Paint>? = null) {
         val c = listOf(-w to -d, w to -d, w to d, -w to d).map { (x, y) -> rotated(Pt(at.x + x / 2, at.y + y / 2), at, turned) }
-        block(c, low, high, paint)
+        block(c, low, high, paint, sides)
     }
 
     /** Straight up from what it stands on, whose corners go round clockwise on the plan. */
-    private fun block(c: List<Pt>, low: Double, high: Double, paint: Paint) {
+    private fun block(c: List<Pt>, low: Double, high: Double, paint: Paint, sides: List<Paint>? = null) {
         for (i in c.indices) {
             val a = c[i]
             val b = c[(i + 1) % c.size]
-            face(listOf(V(a.x, a.y, low), V(b.x, b.y, low), V(b.x, b.y, high), V(a.x, a.y, high)), V(b.y - a.y, a.x - b.x, 0.0).unit(), paint)
+            face(listOf(V(a.x, a.y, low), V(b.x, b.y, low), V(b.x, b.y, high), V(a.x, a.y, high)), V(b.y - a.y, a.x - b.x, 0.0).unit(), sides?.get(i) ?: paint)
         }
         face(c.map { V(it.x, it.y, high) }, V(0.0, 0.0, 1.0), paint)
         if (low > 0) face(c.map { V(it.x, it.y, low) }, V(0.0, 0.0, -1.0), paint)
@@ -164,7 +176,7 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
 
     /** One flat shape, cut off just in front of the camera. */
     private fun face(shape: List<V>, facing: V, paint: Paint) {
-        if (whose != null) faces += Face(shape, facing, piece)
+        if (whose != null) faces += Face(shape, facing, paint.hex, piece)
         if (paint.clear && facing.dot(eye - shape[0]) < 0) return
         val seen = shape.map { p -> val d = p - eye; V(d.dot(right), d.z, d.dot(ahead)) }
         val cut = ArrayList<V>(seen.size + 1)
@@ -208,12 +220,18 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
             val lz = lamp.z - (eye.z + (height / 2 - py) / lens * z)
             val far = max(0.1, lx * lx + ly * ly + lz * lz)
             val lit = max(0.0, (n.x * lx + n.y * ly + n.z * lz) / sqrt(far)) * 2.2 / far.pow(0.6)
+            // Farther off, a dot covers more floor, and more still away from the camera.
+            paint.picture?.at(lamp.x - lx, lamp.y - ly, z / lens, z * z / (lens * EYE), ahead.x, ahead.y, spot)
+            val own = if (paint.picture == null) paint.color else spot
             for (k in 0..2) {
-                val color = shown(paint.color[k] * (even[k] + lit * LAMP[k]) / PI + (paint.glow?.get(k) ?: 0.0))
+                val color = shown(own[k] * (even[k] + lit * LAMP[k]) / PI + (paint.glow?.get(k) ?: 0.0))
                 rgba[i * 4 + k] = if (paint.clear) (CLEAR * (color.toInt() and 0xFF) + (1 - CLEAR) * (rgba[i * 4 + k].toInt() and 0xFF) + 0.5).toInt().toByte() else color
             }
         }
     }
+
+    /** Longer down the plan than across it: planks run the long way. */
+    private val Floor.Space.long get() = points.maxOf { it.y } - points.minOf { it.y } > points.maxOf { it.x } - points.minOf { it.x }
 
     companion object {
         const val WIDTH = 1152
@@ -225,7 +243,8 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
         private const val CLEAR = 0.35
         private const val CLOSE = 0.05
 
-        private fun linear(hex: Int) = DoubleArray(3) { val c = (hex shr (16 - it * 8) and 0xFF) / 255.0; if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4) }
+        private fun linearOf(level: Int) = (level / 255.0).let { c -> if (c <= 0.04045) c / 12.92 else ((c + 0.055) / 1.055).pow(2.4) }
+        private fun linear(hex: Int) = DoubleArray(3) { linearOf(hex shr (16 - it * 8) and 0xFF) }
         private val SCREEN = ByteArray(4097) { val c = it / 4096.0; ((if (c <= 0.0031308) c * 12.92 else 1.055 * c.pow(1 / 2.4) - 0.055) * 255 + 0.5).toInt().toByte() }
         private fun shown(light: Double) = SCREEN[(light.coerceIn(0.0, 1.0) * 4096).toInt()]
 

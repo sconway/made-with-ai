@@ -85,6 +85,12 @@ test('erase, upscale and room renders', () => {
   assert.equal(spec({ kind: 'room-render', premium: false }).cost, 'premium');
 });
 
+test('a room render keeps the floor and walls picked for it', () => {
+  const finishes = 'the floor is dark walnut planks and the walls are painted sage (#a3b18f)';
+  assert.ok(spec({ kind: 'room-render', finishes }).prompt.includes(`chosen finishes for this room: ${finishes}.`));
+  assert.doesNotMatch(spec({ kind: 'room-render' }).prompt, /chosen finishes/);
+});
+
 test('feng shui applied is an instruction, whichever tier', () => {
   const report = { score: 6, suggestions: [{ title: 'Bed', instruction: 'Move the bed to the far wall', change: 'room', priority: 'high', why: 'w' }] };
   const s = spec({ kind: 'feng-shui', report });
