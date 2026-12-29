@@ -6,6 +6,9 @@ import app.decorait.core.net.ApiException
 import app.decorait.core.net.fromDataUrl
 import app.decorait.core.net.json
 import app.decorait.core.plan.DoorKind
+import app.decorait.core.plan.Finish
+import app.decorait.core.plan.FloorFinish
+import app.decorait.core.plan.WallPaint
 import app.decorait.core.plan.Item
 import app.decorait.core.plan.Measure
 import app.decorait.core.plan.Pick
@@ -85,6 +88,13 @@ data class SavedPlan(val id: String, val name: String, val line: String?, val pr
 /** Something to ask before going on: a yes or no, or some words when there's a [field]. Then [PlanModel.answer] or [PlanModel.dismiss]. */
 class PlanAsk internal constructor(val title: String, val text: String?, val yes: String, /** What's in the text field; null: there isn't one. */ val field: String? = null, val hint: String = "", val limit: Int = 80, val destructive: Boolean = false, /** There's nothing to decide: only [yes]. */ val tells: Boolean = false, internal val then: (String) -> Unit)
 
+/** The floor and wall color picked for a room; null is none. */
+class RoomFinish internal constructor(val floor: FloorFinish?, val wall: WallPaint?) {
+    val floorLabel get() = "Floor: ${floor?.name ?: "not picked"}"
+    val wallLabel get() = "Walls: ${wall?.name ?: "not picked"}"
+    val any get() = floor != null || wall != null
+}
+
 /** What's picked, and what can be done with it. Sizes are in the plan's units of measure, as they'd be typed. */
 data class PickedPart(
     val title: String,
@@ -153,6 +163,10 @@ data class PlanState(
     val picked: PickedPart? = null,
     /** The room last tapped: its name, or "Unnamed room". */
     val room: String? = null,
+    /** Of that room. */
+    val finish: RoomFinish? = null,
+    /** How each floor looks, by its id: a file, once it's drawn. */
+    val floorPictures: Map<String, String> = emptyMap(),
     val grid: Boolean = true,
     val snaps: Boolean = true,
     /** In points on the screen, within [SNAP_REACH]. */
@@ -228,6 +242,7 @@ class PlanModel internal constructor(
     private var listing: Job? = null
     private var keeping: Job? = null
     private var working: Job? = null
+    private var floors: Job? = null
     /** Traced pictures already on this phone, by plan picture. "" can't be shown. */
     private val traced = mutableMapOf<String, String>()
     /** The ones that are lines from a DXF or PDF file. */
@@ -388,16 +403,28 @@ class PlanModel internal constructor(
     /** Picking something makes the panel below grow. The plan mustn't jump under the finger, so it waits. */
     fun size(width: Double, height: Double) { view = width to height; if (!began) { editor.setView(width, height); show() } }
     private fun settle() { began = false; editor.setView(view.first, view.second) }
-    fun press(x: Double, y: Double) { finishTyping(); began = true; editor.press(x, y); show() }
+    /** A room's panel is tall, and opening it moves the plan: not until it's clear there's no second tap, to name the room, on its way. */
+    private var waits = false
+    private var opening: Job? = null
+    private fun open(room: Room) {
+        tapped = room
+        drawFloors()
+        if (_state.value.room != null) return
+        waits = true
+        opening = scope.launch { delay(SECOND_TAP); waits = false; show() }
+    }
+
+    fun press(x: Double, y: Double) { finishTyping(); opening?.cancel(); began = true; editor.press(x, y); show() }
     fun moveTo(x: Double, y: Double) { if (began) { editor.moveTo(x, y); show() } }
 
     fun lift(x: Double, y: Double) {
         if (!began) return
         val again = tapped
         tapped = null
+        waits = false
         when (val wants = editor.lift(x, y)) {
             is PlanEditor.Wants.LabelAt -> ask(PlanAsk("Add a label", "Enter room label:", "Add", "", "Label") { edit { addLabel(it, wants.at) } })
-            is PlanEditor.Wants.TappedRoom -> { tapped = wants.room; if (again?.key == wants.room.key) nameRoom() }
+            is PlanEditor.Wants.TappedRoom -> if (again?.key == wants.room.key) { tapped = wants.room; nameRoom() } else open(wants.room)
             null -> Unit
         }
         settle()
@@ -406,7 +433,7 @@ class PlanModel internal constructor(
     }
 
     /** A second finger came down, or the touch was taken away. */
-    fun takeBack() { editor.takeBack(); settle(); show() }
+    fun takeBack() { waits = false; editor.takeBack(); settle(); show() }
     fun pinch(by: Double, x: Double, y: Double, dx: Double, dy: Double) { editor.pan(dx, dy); editor.zoom(by, x, y); show() }
     fun zoomIn() { editor.zoom(1.25); show() }
     fun zoomOut() { editor.zoom(0.8); show() }
@@ -541,6 +568,31 @@ class PlanModel internal constructor(
     fun nameRoom() {
         val room = tapped ?: return
         ask(PlanAsk("Name this room", null, "Save", editor.plan.roomNames[room.key].orEmpty(), "Room name") { edit { nameRoom(room, it) } })
+    }
+
+    /** For the room last tapped: one of PlanCatalog.floors, or null for none. */
+    fun pickFloor(id: String?) { val room = tapped ?: return; if (id == null || PlanCatalog.floors.any { it.id == id }) edit { finishRoom(room, "floor", id) } }
+
+    /** One of PlanCatalog.paints, or any color as "#a3b18f", or null for none. */
+    fun pickWalls(id: String?) {
+        val room = tapped ?: return
+        val to = if (id?.startsWith("#") == true) id.lowercase() else id
+        if (to == null || Finish.of(JsonObject(mapOf("wall" to JsonPrimitive(to)))).wall != null) edit { finishRoom(room, "wall", to) }
+    }
+
+    fun finishEveryRoom() {
+        val room = tapped ?: return
+        if (_state.value.finish?.any != true) return
+        edit { finishLike(room) }
+        say(if (editor.plan.several) "Every room on this floor now has this floor and wall color." else "Every room now has this floor and wall color.")
+    }
+
+    private fun drawFloors() {
+        if (floors?.isActive == true || _state.value.floorPictures.isNotEmpty()) return
+        floors = scope.launch {
+            val made = withContext(worker) { PlanCatalog.floors.mapNotNull { f -> images.jpeg(f.swatch(), 90)?.let { keep("floor-${f.id}.jpg", it) }?.let { f.id to it } }.toMap() }
+            _state.update { it.copy(floorPictures = made) }
+        }
     }
 
     fun add(piece: PlanFurniture) {
@@ -796,6 +848,7 @@ class PlanModel internal constructor(
         }
         // Undo or a dragged wall can take the room away.
         tapped = tapped?.let { t -> drawer.rooms.find { it.key == t.key } }
+        val shown = tapped.takeIf { !waits }
         val rooms = drawer.rooms.size
         _state.update {
             it.copy(
@@ -803,10 +856,10 @@ class PlanModel internal constructor(
                 working = if (plan.blank && id == null) null else it.copy(name = e.kept.name).title,
                 blank = plan.blank, floors = plan.levels.asReversed().map { l -> PlanFloor(l.id, l.name, l.id == plan.shown) }, showsUnder = e.showsUnder, underLabel = if (plan.below != null) "Show the floor below faintly" else "Show the floor above faintly",
                 empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = e.tool.hint, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
-                picked = picked(), room = tapped?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" },
+                picked = picked(), room = shown?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" }, finish = shown?.let { r -> Finish.of(plan.roomFinishes[r.key]).let { RoomFinish(it.floor, it.wall) } },
                 snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = (e.usualWall * 24 / SCALE).roundToInt(), wallLabel = wallLabel(e.usualWall / SCALE, plan.unit),
                 ceiling = if (plan.hasCeiling) Measure.length(plan.ceiling, plan.unit) else "", usualCeiling = Measure.length(USUAL_CEILING, plan.unit),
-                back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions), zoom = e.zoom, panX = e.panX, panY = e.panY,
+                back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions, tapped), zoom = e.zoom, panX = e.panX, panY = e.panY,
                 described = (if (plan.several) "${plan.level.name}: floor plan with" else "Floor plan with") + " ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture",
             )
         }
@@ -859,6 +912,9 @@ class PlanModel internal constructor(
         listing?.cancel()
         working?.cancel()
         keeping?.cancel()
+        floors?.cancel()
+        opening?.cancel()
+        waits = false
         editor.open(null)
         editor.plan.unit = PlanUnit.FEET
         editor.use(PlanTool.WALL)
@@ -873,7 +929,7 @@ class PlanModel internal constructor(
 
     /** Signing out: no plan of theirs stays on the phone. */
     internal suspend fun forget() {
-        listOf(listing, working, keeping).forEach { it?.cancelAndJoin() }
+        listOf(listing, working, keeping, floors).forEach { it?.cancelAndJoin() }
         clear()
         withContext(worker) { draft.delete(); try { fs.deleteRecursively(dir) } catch (_: IOException) { } }
     }
@@ -897,6 +953,8 @@ class PlanModel internal constructor(
         val FORMATS = setOf(FORMAT, "decorai-layout")
         const val PREVIEW = 120
         const val TRACED = 2000
+        /** How long a second tap can take. */
+        private const val SECOND_TAP = 350L
         const val SETTLE = 600L
         /** 4000 × 4000, about 64 MB while it's drawn. */
         const val MOST_PIXELS = 16_000_000.0

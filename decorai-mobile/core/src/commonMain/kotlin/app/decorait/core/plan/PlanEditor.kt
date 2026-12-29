@@ -4,6 +4,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -52,6 +53,8 @@ internal class PlanEditor {
 
     val usualWall get() = plan.wallThickness
     private var thickened = -1
+    /** The room a color of its own was just put in, and when. */
+    private var painted: Pair<String, Int>? = null
 
     /** How high this floor's ceiling is, as typed (setCeiling in the web editor). Nothing typed is the usual. */
     fun raiseCeiling(text: String) {
@@ -946,6 +949,30 @@ internal class PlanEditor {
     fun nameRoom(room: Room, name: String) {
         remember()
         plan.nameRoom(room, name)
+    }
+
+    /** Its [part], "floor" or "wall", is [to] now; null is none. A color of one's own changes as it's picked: all of that is one step to undo. */
+    fun finishRoom(room: Room, part: String, to: String?) {
+        val was = plan.roomFinishes[room.key] as? JsonObject ?: JsonObject(emptyMap())
+        if ((was[part] as? JsonPrimitive)?.contentOrNull?.ifEmpty { null } == to) return
+        val own = to?.startsWith("#") == true
+        if (!own || painted != room.key to revision) remember()
+        put(room, JsonObject(was - part + listOfNotNull(to?.let { part to JsonPrimitive(it) })))
+        unsaved = true
+        revision += 1
+        painted = if (own) room.key to revision else null
+    }
+
+    /** Every room on this floor gets the floor and walls of this one. */
+    fun finishLike(room: Room) {
+        val finish = plan.roomFinishes[room.key] as? JsonObject ?: return
+        remember()
+        for (r in plan.rooms()) put(r, finish)
+        revision += 1
+    }
+
+    private fun put(room: Room, finish: JsonObject) {
+        plan.roomFinishes = plan.roomFinishes - room.key + if (listOf("floor", "wall").all { (finish[it] as? JsonPrimitive)?.contentOrNull.isNullOrEmpty() }) emptyMap() else mapOf(room.key to finish)
     }
 
     fun addPicture(dataUrl: String, width: Int, height: Int, rest: Map<String, JsonElement>) {

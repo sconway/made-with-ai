@@ -1,5 +1,6 @@
 package app.decorait.core.plan
 
+import app.decorait.core.image.Pixels
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -12,7 +13,10 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /** A floor to pick for a room. [brief] is what the image model is told. */
-class FloorFinish internal constructor(val id: String, val name: String, val color: String, internal val brief: String)
+class FloorFinish internal constructor(val id: String, val name: String, val color: String, internal val brief: String) {
+    /** Three feet of it, to pick it by. */
+    internal fun swatch(): Pixels = FloorPicture.corner(this, 96, 32.0)
+}
 
 /** A paint to pick for a room's walls: one of the app's, or a color of one's [own]. */
 class WallPaint internal constructor(val id: String, val name: String, val color: String, val own: Boolean = false)
@@ -213,10 +217,17 @@ internal class FloorPicture(finish: FloorFinish, /** The planks run down the pla
         }
     }
 
-    private companion object {
+    companion object {
+        /** The corner of a floor's picture, [side] dots across, with [px] of them to a foot. */
+        fun corner(finish: FloorFinish, side: Int, px: Double): Pixels {
+            val dots = FloatArray(side * side * 3)
+            FloorPattern.of(finish).paint(Dots(side, side, dots), px)
+            return Pixels(side, side, ByteArray(side * side * 4) { i -> if (i % 4 == 3) -1 else (dots[i / 4 * 3 + i % 4] + 0.5f).toInt().coerceIn(0, 255).toByte() })
+        }
+
         /** Dots to a foot, as on the web. */
-        const val PX = 64.0
+        private const val PX = 64.0
         /** Looks at up to this many places for one dot, for a floor seen nearly edge on. */
-        const val MOST = 8
+        private const val MOST = 8
     }
 }

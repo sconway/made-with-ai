@@ -422,6 +422,7 @@ private struct PartPanel: View {
                 if let room = state.room {
                     HStack { Text(room).font(.headline); Spacer(); Button("Name room") { plans.model.nameRoom() }.buttonStyle(Pill(look: .plain)) }
                 }
+                if let finish = state.finish { Finishes(finish: finish, pictures: state.floorPictures, plans: plans) }
                 if let onFurniture { Button("Add furniture", action: onFurniture).buttonStyle(WideButton(primary: false)) }
                 else if state.room == nil { Text("Nothing is selected.").secondary().padding(.vertical, T.shared.space2.pt) }
             }
@@ -461,6 +462,61 @@ private struct PartPanel: View {
         Text("Opacity \(Int((opacity * 100).rounded()))%").font(.subheadline)
         Slider(value: Binding { opacity } set: { plans.model.fade(opacity: $0) }).accessibilityLabel("Opacity")
         Text("Drag a corner until the picture’s rooms are the right size, turn on snapping, then trace the walls with the Wall tool.").font(.subheadline).secondary()
+    }
+}
+
+/// The floor and wall color of the room that was tapped.
+private struct Finishes: View {
+    let finish: RoomFinish
+    let pictures: [String: String]
+    let plans: PlanStore
+    private let corner = T.shared.radiusSm.pt
+
+    var body: some View {
+        Text(finish.floorLabel).font(.subheadline)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 0) {
+                none("No floor picked", finish.floor == nil) { plans.model.pickFloor(id: nil) }
+                ForEach(PlanCatalog.shared.floors, id: \.id) { floor in
+                    swatch(floor.name, floor.id == finish.floor?.id) { plans.model.pickFloor(id: floor.id) } look: {
+                        if let picture = pictures[floor.id] { RoomPicture(path: picture, maxEdge: 96) } else { Color(hex: floor.color) }
+                    }
+                }
+            }
+        }
+        Text(finish.wallLabel).font(.subheadline)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 0) {
+                none("No wall color picked", finish.wall == nil) { plans.model.pickWalls(id: nil) }
+                ForEach(PlanCatalog.shared.paints, id: \.id) { paint in
+                    swatch(paint.name, paint.id == finish.wall?.id) { plans.model.pickWalls(id: paint.id) } look: { Color(hex: paint.color) }
+                }
+            }
+        }
+        HStack {
+            ColorPicker("Your own color", selection: Binding { Color(hex: finish.wall?.color ?? "#a3b18f") } set: { if let hex = $0.hex { plans.model.pickWalls(id: hex) } }, supportsOpacity: false)
+                .fixedSize()
+            Spacer()
+            Button("Use in every room") { plans.model.finishEveryRoom() }.buttonStyle(Pill(look: .plain)).disabled(!finish.any)
+        }
+    }
+
+    private func none(_ name: String, _ on: Bool, _ pick: @escaping () -> Void) -> some View {
+        swatch(name, on, pick) {
+            Color.white.overlay { GeometryReader { box in Path { $0.move(to: CGPoint(x: 0, y: box.size.height)); $0.addLine(to: CGPoint(x: box.size.width, y: 0)) }.stroke(Color(token: T.shared.statusError), lineWidth: 2) } }
+        }
+    }
+
+    private func swatch(_ name: String, _ on: Bool, _ pick: @escaping () -> Void, @ViewBuilder look: () -> some View) -> some View {
+        Button(action: pick) {
+            look().clipShape(.rect(cornerRadius: corner))
+                .overlay { RoundedRectangle(cornerRadius: corner).stroke(Color(token: T.shared.borderPrimary)) }
+                .padding(5)
+                .overlay { if on { RoundedRectangle(cornerRadius: corner + 4).strokeBorder(Color(token: T.shared.accentPrimary), lineWidth: 3) } }
+                .frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name).accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 

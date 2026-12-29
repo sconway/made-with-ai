@@ -2147,7 +2147,7 @@ class CoreTest {
         app.plans.redo(); assertTrue(plan.canRedo && plan.canUndo)
         // A room is named by a second tap, and a second finger undoes nothing.
         app.plans.letGo()
-        touch(130, 230); assertEquals("Unnamed room", plan.room)
+        touch(130, 230); wait(); assertEquals("Unnamed room", plan.room)
         touch(130, 230); assertEquals("Room name", plan.ask?.hint)
         app.plans.answer(" Den "); assertTrue(plan.over.any { it is PlanText && it.text == "Den" })
         app.plans.press(100.0, 180.0); app.plans.moveTo(60.0, 180.0); app.plans.takeBack(); app.plans.pinch(1.5, 200.0, 200.0, 4.0, 0.0)
@@ -2535,6 +2535,35 @@ class CoreTest {
         app.rooms.render(); wait(); assertEquals("Render failed: Too busy." to true, render.error to render.canRender)
         app.rooms.pick(render.rooms[1].id); wait(); assertEquals(0 to "10 × 8 ft, 80 sq ft", render.renders.size to render.facts)
         app.rooms.tapMap(16.0, 13.0); app.rooms.pick(render.rooms[0].id); assertEquals(1, render.renders.size)
+    }
+
+    @Test fun aRoomsFloorAndWallsArePicked() = planning {
+        app.plans.use(PlanTool.ROOM); drag(100, 100, 200, 180); drag(220, 100, 400, 260)
+        app.plans.use(PlanTool.SELECT); assertNull(plan.finish); app.plans.pickFloor("oak"); assertNull(plan.finish)
+        fun fills() = plan.base.filterIsInstance<PlanPath>().mapNotNull { it.fill }
+        fun outlined() = plan.over.filterIsInstance<PlanPath>().any { it.fill == null && it.stroke == 0xFF4F46E5 && it.width == 2 / plan.zoom && it.steps.last() == 4.0 }
+        val plain = fills()
+        // The panel waits for a second tap, which names the room.
+        touch(150, 120); assertTrue(outlined()); assertNull(plan.room)
+        touch(150, 120); assertEquals("Name this room", plan.ask!!.title); app.plans.answer(); assertNotNull(plan.room)
+        app.plans.letGo(); touch(150, 120); wait()
+        assertEquals("Floor: not picked" to "Walls: not picked", plan.finish!!.run { floorLabel to wallLabel }); assertFalse(plan.finish!!.any)
+        assertTrue(outlined()); assertEquals(PlanCatalog.floors.map { it.id }.toSet(), plan.floorPictures.keys); assertTrue(plan.floorPictures.values.all { fs.exists(it.toPath()) })
+        app.plans.finishEveryRoom(); app.plans.pickWalls("no-such"); app.plans.pickFloor("no-such"); assertEquals(plain, fills())
+
+        app.plans.pickFloor("walnut"); assertTrue(0x666B4A34 in fills()); app.plans.pickWalls("sage")
+        assertEquals("Floor: Walnut" to "Walls: Sage", plan.finish!!.run { floorLabel to wallLabel })
+        // Sliding through colors is one step to undo.
+        app.plans.pickWalls("#112233"); app.plans.pickWalls("#112244"); app.plans.pickWalls("#AABBCC")
+        assertEquals("#aabbcc" to true, plan.finish!!.wall!!.run { color to own })
+        app.plans.undo(); assertEquals("Walls: Sage", plan.finish!!.wallLabel); app.plans.redo(); assertEquals("Walls: #AABBCC", plan.finish!!.wallLabel)
+        app.plans.pickWalls("#010203"); app.plans.undo(); assertEquals("Walls: #AABBCC", plan.finish!!.wallLabel)
+
+        touch(300, 150); assertFalse(plan.finish!!.any); app.plans.pickWalls("navy"); app.plans.pickWalls(null); assertFalse(plan.finish!!.any)
+        touch(150, 120); app.plans.finishEveryRoom(); assertEquals("Every room now has this floor and wall color.", plan.said)
+        touch(300, 150); assertEquals("Floor: Walnut" to "Walls: #AABBCC", plan.finish!!.run { floorLabel to wallLabel })
+        app.plans.undo(); assertFalse(plan.finish!!.any)
+        app.plans.letGo(); assertNull(plan.finish); assertFalse(outlined())
     }
 
     @Test fun aRenderHasTheFloorAndWallsPicked() = planning {

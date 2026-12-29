@@ -31,7 +31,8 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
             if (kept != null) shapes += Underlay.placed(kept, r.x, r.y, r.width, r.height, r.opacity) else shapes += PlanPicture(r.id, files[r.id], r.x, r.y, r.width, r.height, r.opacity)
         }
         // Over a drawing, a picture or another floor, the web's color, which what's beneath shows through.
-        rooms.forEachIndexed { i, r -> shape(r.points, fill = if (plan.pictures.isEmpty() && under == null) tint((i * 47 + 200) % 360) else 0x0D6366F1) }
+        // A floor that's picked is pale enough to read the room's name on.
+        rooms.forEachIndexed { i, r -> shape(r.points, fill = Finish.of(plan.roomFinishes[r.key]).floor?.let { 0x66000000L or FloorPattern.hex(it.color).toLong() } ?: if (plan.pictures.isEmpty() && under == null) tint((i * 47 + 200) % 360) else 0x0D6366F1) }
         val ink = if (finished) INK else Tokens.textSecondary
         for (s in spaces) if (s.solid) shape(s.points, fill = ink)
         for (w in plan.walls) {
@@ -178,8 +179,9 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
     }
 
     /** What's over the plan on the screen: words and measures big enough to read, the frame, and what's being drawn. */
-    fun over(e: PlanEditor, dimensions: Boolean): List<PlanShape> = Sketch().apply {
+    fun over(e: PlanEditor, dimensions: Boolean, /** The room last tapped. */ room: Room? = null): List<PlanShape> = Sketch().apply {
         val px = 1 / e.zoom
+        if (room != null && e.picked.isEmpty()) shape(room.points, stroke = PICKED, width = 2 * px)
         for (r in rooms) {
             val box = Box.around(r.points)!!
             if (min(box.width, box.height) * e.zoom > 44) words(r, max(12 * px, min(14.0, 18 * px)))

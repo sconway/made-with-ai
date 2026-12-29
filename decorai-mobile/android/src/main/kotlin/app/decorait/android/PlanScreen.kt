@@ -44,6 +44,8 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -80,6 +82,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
@@ -116,6 +119,7 @@ import app.decorait.core.PlanAsk
 import app.decorait.core.PlanFeng
 import app.decorait.core.PlanModel
 import app.decorait.core.PlanState
+import app.decorait.core.RoomFinish
 import app.decorait.core.RoomModel
 import app.decorait.core.SavedPlan
 import app.decorait.core.design.Tokens as T
@@ -438,6 +442,7 @@ private fun Part(state: PlanState, plans: PlanModel, onFurniture: (() -> Unit)?)
                 TextButton(plans::nameRoom) { Text("Name room") }
             }
         }
+        state.finish?.let { Finishes(it, state.floorPictures, plans) }
         if (onFurniture != null) Wide("Add furniture", primary = false, onClick = onFurniture)
         else if (state.room == null) Text("Nothing is selected.", Modifier.padding(vertical = T.space3.dp), color = Color(T.textSecondary))
         return@Column
@@ -468,6 +473,40 @@ private fun Part(state: PlanState, plans: PlanModel, onFurniture: (() -> Unit)?)
         Slider(it.toFloat(), { v -> plans.fade(v.toDouble()) }, Modifier.semantics { contentDescription = "Opacity" })
         Text("Drag a corner until the picture’s rooms are the right size, turn on snapping, then trace the walls with the Wall tool.", color = Color(T.textSecondary), style = MaterialTheme.typography.bodyMedium)
     }
+}
+
+/** The floor and wall color of the room that was tapped. */
+@Composable
+private fun Finishes(finish: RoomFinish, pictures: Map<String, String>, plans: PlanModel) {
+    var picking by rememberSaveable { mutableStateOf(false) }
+    @Composable fun swatch(name: String, on: Boolean, pick: () -> Unit, look: @Composable () -> Unit) = Box(
+        Modifier.size(48.dp).clip(MaterialTheme.shapes.small).selectable(on, role = Role.RadioButton, onClick = pick).semantics { contentDescription = name }
+            .border(if (on) 3.dp else 0.dp, if (on) Color(T.accentPrimary) else Color.Transparent, MaterialTheme.shapes.small).padding(5.dp),
+    ) { look() }
+    @Composable fun none(name: String, on: Boolean, pick: () -> Unit) = swatch(name, on, pick) {
+        val line = Color(T.statusError)
+        Canvas(Modifier.fillMaxSize().clip(MaterialTheme.shapes.small).background(Color.White).border(1.dp, Color(T.borderPrimary), MaterialTheme.shapes.small)) { drawLine(line, Offset(0f, size.height), Offset(size.width, 0f), 2.dp.toPx()) }
+    }
+    Text(finish.floorLabel, style = MaterialTheme.typography.bodyMedium)
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()) {
+        none("No floor picked", finish.floor == null) { plans.pickFloor(null) }
+        PlanCatalog.floors.forEach { f ->
+            swatch(f.name, f.id == finish.floor?.id, { plans.pickFloor(f.id) }) { Swatch(f.color, Modifier.fillMaxSize()); Picture(pictures[f.id], null, Modifier.fillMaxSize().clip(MaterialTheme.shapes.small), 96) }
+        }
+    }
+    Text(finish.wallLabel, style = MaterialTheme.typography.bodyMedium)
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).selectableGroup()) {
+        none("No wall color picked", finish.wall == null) { plans.pickWalls(null) }
+        PlanCatalog.paints.forEach { w -> swatch(w.name, w.id == finish.wall?.id, { plans.pickWalls(w.id) }) { Swatch(w.color, Modifier.fillMaxSize()) } }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(T.space1.dp)) {
+        TextButton({ picking = true }, Modifier.heightIn(min = 48.dp)) {
+            finish.wall?.takeIf { it.own }?.let { Swatch(it.color, Modifier.padding(end = T.space2.dp).size(24.dp)) }
+            Text("Your own color")
+        }
+        TextButton(plans::finishEveryRoom, Modifier.heightIn(min = 48.dp), enabled = finish.any) { Text("Use in every room") }
+    }
+    if (picking) ColorDialog(finish.wall?.color ?: "#a3b18f", { picking = false }) { plans.pickWalls(it); picking = false }
 }
 
 @Composable
