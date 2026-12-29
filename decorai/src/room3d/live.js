@@ -20,7 +20,7 @@ const FROM_INSIDE = 'Walking through the floor plan. Up and down arrows walk, le
  * @param {() => object[]} getPlans the floors to show now, lowest first (see scene.js)
  * @param {{ onContent?: (hasAny: boolean) => void, onWalk?: (at: { x: number, y: number, turn: number, room: string|null, rooms: Array<{ key: string, name: string }> } | null) => void }} [options]
  *   onWalk: where someone walking is now (feet, on the plan), or null when they've left
- * @returns {{ refresh: () => void, reset: () => void, walkIn: (roomKey?: string|null) => void, leave: () => void, ownView: () => object|null, destroy: () => void }} throws if the browser can't draw 3D
+ * @returns {{ refresh: () => void, reset: () => void, walkIn: (roomKey?: string|null, at?: { x: number, y: number, turn: number }|null) => void, stand: (at: { x: number, y: number, turn: number }) => void, leave: () => void, ownView: () => object|null, destroy: () => void }} throws if the browser can't draw 3D
  */
 export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
@@ -131,13 +131,14 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
         camera.updateProjectionMatrix();
     }
 
-    /** Stand in a room, by its key, or else in the biggest one. */
-    function walkIn(key) {
+    /** Stand in a room, by its key, or else in the biggest one; at a place in it if there is one, or else in its doorway. */
+    function walkIn(key, at = null) {
         person ||= {};
         controls.enabled = false;
         canvas.setAttribute('aria-label', FROM_INSIDE);
         canvas.classList.add('is-walking');
         person.wanted = key;
+        person.from = at;
         person.starting = true;
         setLens();
         refresh();
@@ -162,8 +163,10 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
         if (!plan.rooms.length) { leave(); return; }
         const boxes = solids(plan), size = (r) => { const b = new THREE.Box2().setFromPoints(r.points.map((p) => new THREE.Vector2(p.x, p.y))).getSize(new THREE.Vector2()); return b.x * b.y; };
         const biggest = () => plan.rooms.reduce((a, b) => (size(b) > size(a) ? b : a));
-        const stay = !person.starting && placeToStand(plan, boxes, person);
-        Object.assign(person, stay || wayIn(plan, boxes, plan.rooms.find((r) => r.key === person.wanted) || biggest()), stay ? {} : { tilt: -0.12 });
+        const from = person.starting ? person.from : person, stay = from && placeToStand(plan, boxes, from);
+        Object.assign(person, stay ? { x: stay.x, y: stay.y } : wayIn(plan, boxes, plan.rooms.find((r) => r.key === person.wanted) || biggest()));
+        if (stay && person.starting) person.turn = person.from.turn;
+        if (!stay || person.starting) person.tilt = -0.12;
         Object.assign(person, { plan, boxes, rooms: namedRooms(plan), starting: false });
         indoors.visible = true;
         ground.visible = !(plan.up < 0); // a basement has none to see
@@ -202,6 +205,14 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
         if (!ahead && !side) return;
         const cos = Math.cos(person.turn), sin = Math.sin(person.turn);
         Object.assign(person, walk(person.plan, person.boxes, person, cos * ahead - sin * side, sin * ahead + cos * side));
+    }
+
+    /** Be put down somewhere else on this floor, where there's space to stand. */
+    function stand({ x, y, turn }) {
+        if (!person) return;
+        stop();
+        Object.assign(person, { x, y, turn });
+        went();
     }
 
     /** Go to the floor at this point of the picture, if that's what is there. */
@@ -385,7 +396,7 @@ export function openLiveView(host, getPlans, { onContent, onWalk } = {}) {
 
     return {
         refresh,
-        walkIn, leave, ownView,
+        walkIn, stand, leave, ownView,
         /** Back to the start: of the room someone's in, or to seeing it all. */
         reset() {
             if (person) { stop(); walkIn(roomAt(person.plan, person)?.key ?? person.wanted); return; }

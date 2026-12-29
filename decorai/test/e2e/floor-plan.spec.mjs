@@ -1877,6 +1877,150 @@ test('the 3D view turns by mouse and keyboard without touching the plan, and Res
 /** Where someone walking is on the plan, in feet, and which way they look, in degrees. */
 const walker = (page) => page.locator('.walk-marker').evaluate((el) => { const [x, y, turn] = el.getAttribute('transform').match(/-?[\d.]+(?:e-?\d+)?/g).map(Number); return { x: x / 50, y: y / 50, turn }; });
 
+const apart = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+/** A place on the marker on the screen: its middle, or where its ring is. */
+const onMarker = async (page, ring = false) => { const b = await page.locator(ring ? '.walk-marker-look' : '.walk-marker circle:not(.walk-marker-look)').boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+
+test('someone can stand in a room picked on the plan, be dragged and turned, and seen from', async ({ page }) => {
+  const seen = await openEditor(page);
+  await load(page, HOME);
+  const saved = JSON.stringify(await state(page));
+  const here = page.locator('#stand-here'), see = page.locator('#stand-see'), marker = page.locator('.walk-marker');
+  await expect(see).toBeHidden();
+  await click(page, 32, 21); // the bedroom's floor
+  await here.click();
+  await expect(marker).toHaveCount(1);
+  await expect(here).toBeHidden(); // they're in it
+  await expect(see).toBeFocused();
+  await expect(page.locator('#stand-hint')).toBeVisible();
+  await expect(page.locator('#plan-3d')).toBeHidden();
+  const start = await walker(page);
+  expect(start.x > 28 && start.x < 40 && start.y > 10 && start.y < 24, JSON.stringify(start)).toBe(true);
+  await shot(page, 'stand-here');
+
+  // As big at any zoom
+  const size = async () => (await page.locator('.walk-marker circle').first().boundingBox()).width, wide = await size();
+  await makeSpace(page, 3);
+  expect(Math.abs(await size() - wide)).toBeLessThan(0.5);
+  await page.locator('#zoom-fit-btn').click();
+
+  // The ring turns them where they are, the dot moves them as they look, and never into a wall or furniture
+  await page.mouse.move(...await onMarker(page, true));
+  await page.mouse.down();
+  await page.mouse.move(...await at(page, start.x, start.y + 5), { steps: 5 });
+  await page.mouse.up();
+  const turned = await walker(page);
+  expect(Math.abs(turned.turn - 90)).toBeLessThan(3); // a mouse moves in whole pixels
+  expect(apart(turned, start)).toBeLessThan(0.01);
+  await expect(page.locator('#stand-hint')).toBeHidden();
+  await pull(page, ...await onMarker(page), ...(([x, y], [x0, y0]) => [x - x0, y - y0])(await at(page, 33, 20), await onMarker(page)));
+  const moved = await walker(page);
+  expect(apart(moved, { x: 33, y: 20 })).toBeLessThan(0.3);
+  expect(moved.turn).toBeCloseTo(turned.turn, 3);
+  await pull(page, ...await onMarker(page), ...(([x, y], [x0, y0]) => [x - x0, y - y0])(await at(page, 39.9, 20), await onMarker(page)));
+  const edge = await walker(page);
+  expect(edge.x > 38 && edge.x < 39.7, `${edge.x}`).toBe(true);
+  // Nothing about it is part of the plan
+  expect(JSON.stringify(await state(page))).toBe(saved);
+
+  // Another room picked: the button is back
+  await click(page, 12, 22);
+  await expect(here).toBeVisible();
+
+  // The view from there, the 3D view opening for it
+  await see.click();
+  await expect(page.locator('#plan-3d-walk-btn')).toHaveText('View from above');
+  await expect(see).toBeHidden();
+  await expect(live(page)).toBeFocused();
+  let now = await walker(page);
+  expect(apart(now, edge)).toBeLessThan(0.01);
+  expect(now.turn).toBeCloseTo(edge.turn, 3);
+  await shot(page, 'stand-see');
+  // Dragged now, the view goes along
+  await page.waitForTimeout(300);
+  const before = await livePicture(page);
+  await pull(page, ...await onMarker(page), -60, 0);
+  now = await walker(page);
+  expect(now.x).toBeLessThan(edge.x - 0.5);
+  expect(await livePicture(page)).not.toBe(before);
+  // And into the room picked on the plan
+  await here.click();
+  expect((await walker(page)).x).toBeLessThan(28);
+  await expect(page.locator('#plan-3d-room option:checked')).toHaveText('Living room');
+  await page.locator('#plan-3d-close').click();
+  await expect(marker).toHaveCount(1);
+  await expect(see).toBeVisible();
+  expect(seen.errors).toEqual([]);
+});
+
+test('someone standing on the plan stays on their floor, steps out of the way, and is gone with the plan', async ({ page }) => {
+  const seen = await openEditor(page), marker = page.locator('.walk-marker'), see = page.locator('#stand-see');
+  await load(page, HOUSE);
+  await click(page, 32, 21);
+  await page.locator('#stand-here').click();
+  await expect(marker).toHaveCount(1);
+  const was = await walker(page);
+  // Its place is off the screen: the plan moves to show it
+  await click(page, 12, 22);
+  await page.mouse.wheel(3000, 0);
+  await page.locator('#stand-here').click();
+  const area = await page.locator('#layout-canvas-wrapper').boundingBox(), [mx] = await onMarker(page);
+  expect(mx > area.x && mx < area.x + area.width, `${mx}`).toBe(true);
+  await page.locator('#zoom-fit-btn').click();
+  await click(page, 32, 21);
+  await page.locator('#stand-here').click();
+  expect(apart(await walker(page), was)).toBeLessThan(0.01);
+  await goTo(page, '2nd floor');
+  await expect(marker).toHaveCount(0);
+  await expect(see).toBeHidden();
+  await goTo(page, '1st floor');
+  await expect(marker).toHaveCount(1);
+  expect(apart(await walker(page), was)).toBeLessThan(0.01);
+  // Another plan, with a room in the same place
+  await load(page, HOME);
+  await expect(marker).toHaveCount(0);
+
+  // A room there's no space in
+  await load(page, { ...HOME, furniture: [{ id: 'f', typeId: 'wardrobe', name: 'Wardrobe', x: 1410, y: 510, width: 580, height: 320, rotation: 0 }, { id: 'g', typeId: 'wardrobe', name: 'Wardrobe', x: 1410, y: 850, width: 580, height: 340, rotation: 0 }] });
+  for (let i = 0; i < 4; i++) await page.locator('#zoom-in-btn').click();
+  await click(page, 34, 16.8);
+  await page.locator('#stand-here').click();
+  await expect(page.getByText('There’s no space to stand in that room.')).toBeVisible();
+  await expect(marker).toHaveCount(0);
+  expect(seen.errors).toEqual([]);
+});
+
+test('on a phone the dot is put down, dragged by finger, and seen from', async ({ browser }) => {
+  const { context, page, seen } = await phone(browser);
+  await load(page, HOME);
+  await page.touchscreen.tap(...await at(page, 32, 21));
+  await page.locator('#furniture-sheet-toggle').tap();
+  const here = page.locator('#stand-here');
+  await expect(here).toBeVisible();
+  await page.waitForTimeout(400);
+  await shot(page, 'stand-phone-panel');
+  expect((await here.boundingBox()).height).toBeGreaterThanOrEqual(44);
+  await here.tap();
+  await expect(page.locator('.walk-marker')).toHaveCount(1);
+  await expect(page.locator('#furniture-panel')).not.toHaveClass(/is-sheet-open/); // the dot is in sight
+  await page.waitForTimeout(400);
+  await shot(page, 'stand-phone');
+  const [x, y] = await onMarker(page), was = await walker(page);
+  await fingers(page, 'touchstart', [[x + 6, y + 6]]);
+  await fingers(page, 'touchmove', [[x + 26, y + 16]]);
+  await fingers(page, 'touchmove', [[x + 46, y + 26]]);
+  await fingers(page, 'touchend', [[x + 46, y + 26]]);
+  expect(apart(await walker(page), was)).toBeGreaterThan(1);
+  const see = page.locator('#stand-see'), b = await see.boundingBox();
+  expect(b.height).toBeGreaterThanOrEqual(44);
+  expect(b.x >= 0 && b.x + b.width <= 375).toBe(true);
+  await see.tap();
+  await expect(page.locator('#plan-3d-walk-btn')).toHaveText('View from above');
+  await shot(page, 'stand-phone-see');
+  expect(seen.errors).toEqual([]);
+  await context.close();
+});
+
 test('the 3D view can be walked through at eye level: keys, looking, tapping the floor, and back out', async ({ page }) => {
   const seen = await openEditor(page);
   await page.locator('#plan-3d-btn').click();
@@ -1942,14 +2086,14 @@ test('the 3D view can be walked through at eye level: keys, looking, tapping the
   await page.keyboard.press('Escape');
   await expect(button).toHaveText('Walk through');
   await expect(rooms).toBeHidden();
-  await expect(page.locator('.walk-marker')).toHaveCount(0);
+  await expect(page.locator('.walk-marker')).toHaveCount(1); // where they still stand
   await live(page).blur(); // and its focus ring
   await expect.poll(async () => (await livePicture(page)) === above).toBe(true);
-  // Closing it while walking leaves nothing behind
+  // Walking again goes on from there, and closing it while walking leaves them there too
   await button.click();
-  await expect(page.locator('.walk-marker')).toHaveCount(1);
+  expect(apart(await walker(page), went)).toBeLessThan(0.01);
   await page.locator('#plan-3d-close').click();
-  await expect(page.locator('.walk-marker')).toHaveCount(0);
+  expect(apart(await walker(page), went)).toBeLessThan(0.01);
   expect(seen.errors).toEqual([]);
 });
 

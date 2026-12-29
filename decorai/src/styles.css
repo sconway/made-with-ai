@@ -5819,8 +5819,32 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 @media (pointer: coarse) { .plan-3d-walk > :is(select, button) { min-height: 44px; font-size: 1rem; } }
 /* Where someone walking through stands on the plan, and which way they look */
 .walk-marker { pointer-events: none; }
-.walk-marker path { fill: var(--primary-color); opacity: 0.22; }
-.walk-marker circle { fill: var(--primary-color); stroke: #fff; stroke-width: 3; }
+.walk-marker path { fill: var(--primary-color); opacity: 0.3; }
+.walk-marker circle { fill: var(--primary-color); stroke: #fff; stroke-width: 2.5; }
+.walk-marker .walk-marker-look { fill: #fff; stroke: var(--primary-color); stroke-width: 2; }
+#layout-svg.is-over-marker, #layout-svg.is-over-marker * { cursor: grab !important; }
+#layout-svg.is-moving-marker, #layout-svg.is-moving-marker * { cursor: grabbing !important; }
+.stand-bar:not([hidden]) {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  z-index: 5;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100% - 64px); /* the check is in the other corner */
+  pointer-events: none;
+}
+.stand-bar button { flex: none; width: auto; min-height: 36px; margin: 0; padding: 0 14px; font-size: 0.875rem; pointer-events: auto; }
+@media (pointer: coarse) { .stand-bar button { min-height: 44px; } }
+.stand-bar p { margin: 0; padding: 4px 10px; border-radius: 6px; font-size: 0.8125rem; line-height: 1.35; color: var(--color-text-primary); background: color-mix(in srgb, var(--color-bg-primary) 90%, transparent); }
+@media (max-width: 768px) {
+  /* Between the floors and the check, what to do above it */
+  .stand-bar:not([hidden]) { inset-inline: 60px; bottom: 7px; flex-direction: column-reverse; max-width: none; }
+  .stand-bar p { text-align: center; }
+}
+.stand-bar p[hidden], .layout-canvas-wrapper:is(.is-measuring, .is-flattening, .is-suggesting) .stand-bar { display: none; }
 .plan-3d-note {
   position: absolute;
   inset: 50% 24px auto;
@@ -6056,6 +6080,11 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 
 /* A room's floor and walls */
+.room-panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+.room-panel .room-panel-head h4 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.room-panel .room-panel-head .secondary-btn { flex: none; width: auto; min-height: 32px; margin: 0; padding: 0 12px; font-size: 0.8125rem; }
+.room-panel #stand-here[hidden] { display: none; }
+@media (pointer: coarse) { .room-panel .room-panel-head .secondary-btn { min-height: 44px; } }
 /* Furnish this room (src/furnishRoom.js) */
 .furnish-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .furnish-row select { flex: 1 1 110px; min-width: 0; min-height: 36px; padding: 6px 8px; border: 1px solid var(--color-border-primary); border-radius: 6px; background: var(--color-bg-primary); color: var(--color-text-primary); font: inherit; }

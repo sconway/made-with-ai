@@ -358,6 +358,7 @@ const FloorPlanEditor = (() => {
         dimensionsLayer = document.getElementById('dimensions-layer');
         cornersLayer = document.getElementById('corners-layer');
         followDimensions();
+        followStanding();
         
         // Button to open editor
         layoutEditorBtn.addEventListener('click', show);
@@ -491,10 +492,12 @@ const FloorPlanEditor = (() => {
         });
         document.getElementById('plan-3d-walk-btn').addEventListener('click', () => {
             if (walkingAt) live3D?.leave();
-            else { inside3D = true; live3D?.walkIn(chosenRoom); }
+            else walkFrom(standing());
             document.querySelector('#plan-3d-stage canvas')?.focus({ preventScroll: true }); // so the arrow keys work at once
         });
         document.getElementById('plan-3d-room').addEventListener('change', (e) => live3D?.walkIn(e.target.value));
+        document.getElementById('stand-here').addEventListener('click', standHere);
+        document.getElementById('stand-see').addEventListener('click', seeFromMarker);
         document.getElementById('plan-3d-reset')?.addEventListener('click', () => live3D?.reset());
         document.getElementById('plan-3d-render')?.addEventListener('click', () => {
             // The same window as in the Export menu, so the same rule
@@ -1235,6 +1238,10 @@ const FloorPlanEditor = (() => {
             return;
         }
         
+        if (!e.button && !e.shiftKey && holdMarker(e)) {
+            e.preventDefault?.();
+            return;
+        }
         if (suggesting) {
             if (!e.button) pressSuggestions(e);
             e.preventDefault?.();
@@ -1615,6 +1622,11 @@ const FloorPlanEditor = (() => {
             applyTransform();
             return;
         }
+        if (heldMarker) {
+            dragMarker(e);
+            return;
+        }
+        svg.classList.toggle('is-over-marker', !!markerUnder(e));
 
         if (suggesting) return;
         if (flattening) {
@@ -1834,6 +1846,10 @@ const FloorPlanEditor = (() => {
         if (isPanning) {
             isPanning = false;
             svg.style.cursor = '';
+            return;
+        }
+        if (heldMarker) {
+            letGoOfMarker();
             return;
         }
         
@@ -8860,6 +8876,7 @@ const FloorPlanEditor = (() => {
                     resetInteraction();
                     addToHistory(); // the whole file is one undo step
                     if (data.state.unit) setUnit(data.state.unit);
+                    stood = null;
                     restoreState(data.state);
                     materials = materialsIn(data.state);
                     plan = unsaved();
@@ -9083,6 +9100,7 @@ const FloorPlanEditor = (() => {
     function resetInteraction() {
         commitGesture();
         cancelDrawing();
+        letGoOfMarker();
         isDragging = isRotating = isRotatingSelection = isScaling = isMarqueeSelecting = false;
         dragTarget = rotationTarget = wallDragSnapshot = marqueeStart = null;
         endFurnitureDrag();
@@ -9131,6 +9149,7 @@ const FloorPlanEditor = (() => {
         resetInteraction();
         // Plans saved before they carried their settings: usual walls, and the unit in use
         if (state.unit) setUnit(state.unit);
+        stood = null;
         restoreState({ wallThickness: DEFAULT_WALL_THICKNESS, ...state });
         materials = materialsIn(state);
         plan = { ...unsaved(), ...saved };
@@ -9535,17 +9554,185 @@ const FloorPlanEditor = (() => {
             }
             if (at.room) list.value = at.room;
         }
-        // The same place on the plan
+        // The same place on the plan, where they still are when they stop walking
+        if (at) stood = { floor: floorId, x: at.x, y: at.y, turn: at.turn };
+        else markerNew = true;
+        showStanding();
+    }
+
+    // ── Where someone stands on the plan ──────────────────────────────────
+    // A dot with a cone the way they look, in feet. It's where a walk starts, not part of the plan: nothing to undo or save.
+    /** @type {{ floor: string, x: number, y: number, turn: number }|null} */
+    let stood = null;
+    /** How people get about (room3d/walk.js), once it's needed. */
+    let ways = null;
+    /** Where there's space to stand on the floor as it is now: { plan, boxes }, or null once it has changed. */
+    let ground = null;
+    /** Where the dot is drawn, and whether they may not know yet that it can be moved. */
+    let markerAt = null, markerNew = false;
+    /** The dot or the ring being dragged: where it all was to begin with. */
+    let heldMarker = null;
+    const MARKER_LOOK_PX = 40, NEAR_FT = 2; // how far off the ring is; how far they're moved clear of something
+
+    const onGround = () => (ground ||= ((plan) => ({ plan, boxes: ways.solids(plan) }))(buildRenderPlan(() => '')));
+
+    /** The nearest place to `p` with space to stand, or null. */
+    function placeNear(p) {
+        const { plan, boxes } = onGround(), to = ways.placeToStand(plan, boxes, p);
+        return to && Math.hypot(to.x - p.x, to.y - p.y) <= NEAR_FT ? { x: to.x, y: to.y } : null;
+    }
+
+    /** Where they stand on the floor on screen, as it is now; null if they don't, or there's no longer space there. */
+    function standing() {
+        if (walkingAt) return walkingAt;
+        const to = stood?.floor === floorId && ways && placeNear(stood);
+        return to ? { ...to, turn: stood.turn } : null;
+    }
+    const roomKeyAt = (at) => (at && ways ? ways.roomAt(onGround().plan, at)?.key ?? null : null);
+
+    /** Draw the dot, as big at any zoom. */
+    function drawMarker() {
         let marker = document.querySelector('.walk-marker');
-        if (!at) { marker?.remove(); return; }
+        if (!markerAt) { marker?.remove(); return; }
         if (!marker) {
             marker = document.createElementNS('http://www.w3.org/2000/svg', 'g');
             marker.setAttribute('class', 'walk-marker');
-            marker.innerHTML = '<path d="M 0 0 L 130 -75 A 150 150 0 0 1 130 75 Z"/><circle r="16"/>';
+            marker.innerHTML = `<path d="M 0 0 L 35 -19 A ${MARKER_LOOK_PX} ${MARKER_LOOK_PX} 0 0 1 35 19 Z"/><circle r="9"/><circle class="walk-marker-look" cx="${MARKER_LOOK_PX}" r="5"/>`;
             document.getElementById('floor-plan-group').appendChild(marker);
         }
-        marker.setAttribute('transform', `translate(${at.x * scale} ${at.y * scale}) rotate(${at.turn * 180 / Math.PI})`);
+        marker.setAttribute('transform', `translate(${markerAt.x * scale} ${markerAt.y * scale}) rotate(${markerAt.turn * 180 / Math.PI}) scale(${1 / zoom})`);
     }
+
+    function showStanding() {
+        markerAt = standing();
+        drawMarker();
+        // While they walk, the 3D view beside the plan is that view
+        document.getElementById('stand-bar').hidden = !markerAt || !!walkingAt;
+        document.getElementById('stand-hint').hidden = !markerNew;
+        showStandHere();
+    }
+
+    /** No need for the button in the room they're in. */
+    function showStandHere() {
+        document.getElementById('stand-here').hidden = !!chosenRoom && roomKeyAt(markerAt) === chosenRoom;
+    }
+
+    /** The plan was drawn again: they may have to step aside. */
+    function followStanding() {
+        let due = 0;
+        const watch = new MutationObserver(() => {
+            ground = null;
+            if (stood || markerAt) due ||= requestAnimationFrame(() => { due = 0; if (!walkingAt) showStanding(); });
+        });
+        for (const layer of [wallsLayer, furnitureLayer, roomsLayer]) watch.observe(layer, PLAN_CHANGES);
+    }
+
+    /** Put them somewhere there's space, the 3D view with them if it's being walked through. */
+    function standAt(at) {
+        if (walkingAt) { live3D.stand(at); return; }
+        stood = { floor: floorId, ...at };
+        showStanding();
+    }
+
+    /** In the chosen room, where walking into it starts. */
+    async function standHere() {
+        const key = chosenRoom, floor = floorId;
+        try {
+            ways ||= await import('./room3d/walk.js');
+        } catch (err) {
+            console.error('Could not work out where to stand:', err);
+            showLayoutFileMessage('That didn’t load. Check your connection and try again.');
+            return;
+        }
+        if (chosenRoom !== key || floorId !== floor) return; // they went on while it loaded
+        const { plan, boxes } = onGround(), room = plan.rooms.find(r => r.key === key);
+        const start = room && ways.wayIn(plan, boxes, room), to = start && placeNear(start);
+        if (!to || roomKeyAt(to) !== key) {
+            showLayoutFileMessage('There’s no space to stand in that room.');
+            return;
+        }
+        markerNew = true;
+        setFurnitureSheetOpen(false); // a phone's, over the plan
+        standAt({ ...to, turn: start.turn });
+        showMarkerPlace(markerAt);
+        // The button just went: on to what's next
+        (walkingAt ? document.querySelector('#plan-3d-stage canvas') : document.getElementById('stand-see')).focus({ preventScroll: true });
+    }
+
+    /** Move the plan if a place on it is off the screen, or under the button at the bottom. */
+    function showMarkerPlace({ x, y }) {
+        const { clientWidth, clientHeight } = document.getElementById('layout-canvas-wrapper');
+        const by = (at, size, end) => (size < 56 + end ? 0 : Math.min(Math.max(at, 56), size - end) - at);
+        const dx = by(x * scale * zoom + panOffset.x, clientWidth, 56), dy = by(y * scale * zoom + panOffset.y, clientHeight, 100);
+        if (!dx && !dy) return;
+        panOffset.x += dx;
+        panOffset.y += dy;
+        applyTransform();
+    }
+
+    /** The part of the marker under a press, 'dot' or 'look', or null. What's selected keeps its own handles. */
+    function markerUnder(e) {
+        if (!markerAt || currentTool !== 'select' || measuring || flattening || suggesting) return null;
+        if (e.target?.closest?.('.scale-handle-group, .rotation-handle')) return null;
+        const r = svg.getBoundingClientRect(), x = e.clientX - r.left - panOffset.x - markerAt.x * scale * zoom, y = e.clientY - r.top - panOffset.y - markerAt.y * scale * zoom;
+        const dot = Math.hypot(x, y), ring = Math.hypot(x - MARKER_LOOK_PX * Math.cos(markerAt.turn), y - MARKER_LOOK_PX * Math.sin(markerAt.turn));
+        return Math.min(dot, ring) > (e.type?.startsWith('mouse') ? 12 : 22) ? null : ring < dot ? 'look' : 'dot';
+    }
+
+    function holdMarker(e) {
+        const part = markerUnder(e);
+        if (!part) return false;
+        heldMarker = { part, from: { ...markerAt }, x: e.clientX, y: e.clientY, moved: false };
+        svg.classList.add('is-moving-marker');
+        return true;
+    }
+
+    function dragMarker(e) {
+        const { part, from, x, y } = heldMarker, dx = e.clientX - x, dy = e.clientY - y;
+        if (!heldMarker.moved && Math.hypot(dx, dy) < 4) return;
+        heldMarker.moved = true;
+        markerNew = false;
+        if (part === 'look') {
+            const at = svg.getBoundingClientRect(), way = (px, py) => Math.atan2(py - at.top - panOffset.y - from.y * scale * zoom, px - at.left - panOffset.x - from.x * scale * zoom);
+            standAt({ x: from.x, y: from.y, turn: from.turn + way(e.clientX, e.clientY) - way(x, y) });
+            return;
+        }
+        // Beside what's in the way. Off the plan it waits where it last could be
+        const to = placeNear({ x: from.x + dx / scale / zoom, y: from.y + dy / scale / zoom });
+        if (to) standAt({ ...to, turn: from.turn });
+    }
+
+    function letGoOfMarker() {
+        heldMarker = null;
+        svg?.classList.remove('is-moving-marker', 'is-over-marker');
+    }
+
+    /** Walk from where they stand, or else into the chosen room, or the biggest. */
+    function walkFrom(at) {
+        if (!live3D) return;
+        const room = roomKeyAt(at);
+        inside3D = true;
+        if (at && (!chosenRoom || room === chosenRoom)) live3D.walkIn(room, at);
+        else live3D.walkIn(chosenRoom);
+    }
+
+    /** Someone asked for the view from the dot, and the 3D view is still opening. */
+    let seeSoon = false;
+    function seeFromMarker() {
+        seeSoon = true;
+        if (live3D) seeNow();
+        else if (document.getElementById('plan-3d').hidden) toggleLive3D(true);
+    }
+    function seeNow() {
+        const at = seeSoon && standing();
+        seeSoon = false;
+        if (!at) return;
+        inside3D = true;
+        live3D.walkIn(roomKeyAt(at), at);
+        document.querySelector('#plan-3d-stage canvas')?.focus({ preventScroll: true }); // so the arrow keys work at once
+    }
+
+    const PLAN_CHANGES = { childList: true, subtree: true, attributes: true, attributeFilter: ['transform', 'd', 'x1', 'y1', 'x2', 'y2', 'points'] };
     let watch3D = null;
     /** Raised by every open and close, so a slow download can't open a view that was closed meanwhile. */
     let live3DTurn = 0;
@@ -9563,6 +9750,7 @@ const FloorPlanEditor = (() => {
             watch3D?.disconnect();
             live3D?.destroy();
             live3D = watch3D = null;
+            seeSoon = false;
             document.getElementById('plan-3d-walk').hidden = true;
             return;
         }
@@ -9571,8 +9759,9 @@ const FloorPlanEditor = (() => {
         const say = (text) => { note.textContent = text; note.hidden = !text; };
         say('Opening the 3D view…');
         try {
-            const { openLiveView } = await import('./room3d/live.js');
+            const [{ openLiveView }, walking] = await Promise.all([import('./room3d/live.js'), import('./room3d/walk.js')]);
             if (turn !== live3DTurn) return;
+            ways = walking;
             live3D = openLiveView(document.getElementById('plan-3d-stage'), floorsIn3D, {
                 onContent: (any) => { say(any ? '' : 'Draw a room and it appears here.'); showWalkButton(); },
                 onWalk: showWalk,
@@ -9580,6 +9769,7 @@ const FloorPlanEditor = (() => {
         } catch (err) {
             if (turn !== live3DTurn) return;
             console.error('The 3D view did not open:', err);
+            seeSoon = false;
             say('The 3D view didn’t open. Close it and try again, or check that your browser allows 3D graphics.');
             return;
         }
@@ -9589,8 +9779,9 @@ const FloorPlanEditor = (() => {
             due ||= requestAnimationFrame(() => { due = 0; live3D?.refresh(); });
         });
         for (const layer of [wallsLayer, furnitureLayer, roomsLayer]) {
-            watch3D.observe(layer, { childList: true, subtree: true, attributes: true, attributeFilter: ['transform', 'd', 'x1', 'y1', 'x2', 'y2', 'points'] });
+            watch3D.observe(layer, PLAN_CHANGES);
         }
+        seeNow();
     }
 
     function handleCanvasDoubleClick(e) {
@@ -9783,6 +9974,7 @@ const FloorPlanEditor = (() => {
         document.getElementById('finish-floor-picked').textContent = floorOf(finish)?.name || 'Not picked';
         document.getElementById('finish-wall-picked').textContent = wall?.name || 'Not picked';
         document.getElementById('finish-everywhere').disabled = !finish;
+        showStandHere();
         showFurnish();
         if (wall) document.getElementById('finish-wall-custom').value = wall.color;
         for (const [list, id] of [['finish-floors', floorOf(finish)?.id], ['finish-walls', wall?.custom ? 'custom' : finish?.wall]]) {
@@ -9924,6 +10116,7 @@ const FloorPlanEditor = (() => {
             group.setAttribute('transform', `translate(${panOffset.x}, ${panOffset.y}) scale(${zoom})`);
         }
         check?.sizeMarks(zoom);
+        drawMarker();
         moveLengthField();
         drawMeasure();
         drawFrame();
@@ -10310,6 +10503,7 @@ const FloorPlanEditor = (() => {
             const now = saveState(), turned = turnPlan(now, how, (image) => ({ ...pictures.get(image.id), id: newId('ref-image') }));
             if (turned === now) return; // nothing drawn yet
             addToHistory();
+            stood = null; // it isn't turned with the walls
             restoreState(turned, floorId);
             fitToContent();
             for (const i of snapping) await toggleReferenceImageSnap(referenceImages[i]);
@@ -10657,7 +10851,7 @@ const FloorPlanEditor = (() => {
         
         // Create a temporary canvas to render the SVG
         const svgClone = svg.cloneNode(true);
-        svgClone.querySelector('.check-marks')?.remove();
+        svgClone.querySelectorAll('.check-marks, .walk-marker').forEach(el => el.remove());
         const serializer = new XMLSerializer();
         const svgStr = serializer.serializeToString(svgClone);
         const blob = new Blob([svgStr], { type: 'image/svg+xml' });

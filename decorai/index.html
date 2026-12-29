@@ -1065,6 +1065,11 @@
                         <label for="door-bar-kind">Door type</label>
                         <select id="door-bar-kind"></select>
                     </div>
+                    <!-- Someone stands on the plan: see it from there (src/room3d/live.js) -->
+                    <div class="stand-bar" id="stand-bar" hidden>
+                        <button type="button" class="primary-btn" id="stand-see">See this view</button>
+                        <p id="stand-hint" role="status" hidden>Drag the dot to move, or the ring to look around</p>
+                    </div>
                     <div class="flatten-bar" id="flatten-bar" hidden>
                         <span id="flatten-bar-text" role="status"></span>
                         <button type="button" class="secondary-btn" id="flatten-cancel">Cancel</button>
@@ -1229,7 +1234,10 @@
                 
                 <!-- A room's floor and walls (shown when a room is clicked) -->
                 <div class="properties-panel room-panel hidden" id="room-panel" role="group" aria-labelledby="room-panel-name">
-                    <h4 id="room-panel-name">Room</h4>
+                    <div class="room-panel-head">
+                        <h4 id="room-panel-name">Room</h4>
+                        <button type="button" class="secondary-btn" id="stand-here">Stand here</button>
+                    </div>
                     <div class="furnish-row">
                         <select id="furnish-kind" aria-label="What the room is for"></select>
                         <button type="button" class="secondary-btn" id="furnish-btn">Furnish this room</button>
