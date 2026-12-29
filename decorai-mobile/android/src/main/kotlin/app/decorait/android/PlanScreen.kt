@@ -413,23 +413,24 @@ private fun Paper(state: PlanState, plans: PlanModel, modifier: Modifier) {
 @Composable
 private fun Floors(state: PlanState, plans: PlanModel, modifier: Modifier) = Box(modifier.clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium)) {
     var menu by remember { mutableStateOf(false) }
-    TextButton({ menu = true }, Modifier.heightIn(min = 48.dp).widthIn(max = 140.dp).semantics { contentDescription = if (state.severalFloors) "Floors: ${state.floorLabel}" else "Floors" }) { Text(state.floorLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+    TextButton({ menu = true }, Modifier.heightIn(min = 48.dp).widthIn(max = 140.dp).semantics { contentDescription = if (state.severalFloors) "Floors: ${state.shownLabel}" else "Floors" }) { Text(state.shownLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     DropdownMenu(menu, { menu = false }) {
         @Composable fun choice(text: String, red: Boolean = false, then: () -> Unit) = DropdownMenuItem({ Text(text, color = if (red) Color(T.statusError) else Color.Unspecified) }, { menu = false; then() })
         // The menu stays, to turn one and then add a floor.
         @Composable fun toggle(text: String, on: Boolean, set: (Boolean) -> Unit) =
             DropdownMenuItem({ Text(text) }, { set(!on) }, Modifier.semantics { toggleableState = if (on) ToggleableState.On else ToggleableState.Off }, trailingIcon = { Checkbox(on, null, Modifier.clearAndSetSemantics {}) })
         if (state.severalFloors) {
-            state.floors.forEach { f ->
-                DropdownMenuItem({ Text(f.name, fontWeight = if (f.shown) FontWeight.SemiBold else null) }, { menu = false; plans.showFloor(f.id) }, Modifier.semantics { selected = f.shown }, trailingIcon = if (f.shown) ({ Text("✓", Modifier.clearAndSetSemantics {}) }) else null)
-            }
+            @Composable fun floor(name: String, shown: Boolean, show: () -> Unit) =
+                DropdownMenuItem({ Text(name, fontWeight = if (shown) FontWeight.SemiBold else null) }, { menu = false; show() }, Modifier.semantics { selected = shown }, trailingIcon = if (shown) ({ Text("✓", Modifier.clearAndSetSemantics {}) }) else null)
+            if (state.scene != null) floor("All floors", state.allFloors, plans::showAllFloors)
+            state.floors.forEach { f -> floor(f.name, f.shown && !state.allFloors) { plans.showFloor(f.id) } }
             HorizontalDivider()
         }
         choice("Add a floor above") { plans.addFloor(true) }
         choice("Add a basement") { plans.addFloor(false) }
         toggle("Start with the outside walls", state.copiesOutside, plans::copyOutside)
-        if (state.severalFloors) {
-            toggle(state.underLabel, state.showsUnder, plans::showUnder)
+        if (state.severalFloors && !state.allFloors) {
+            if (state.scene == null) toggle(state.underLabel, state.showsUnder, plans::showUnder)
             HorizontalDivider()
             choice("Rename ${state.floorLabel}", then = plans::renameFloor)
             choice("Delete ${state.floorLabel}", red = true, then = plans::deleteFloor)

@@ -194,6 +194,8 @@ data class PlanState(
     val panY: Double = 0.0,
     /** This floor in 3D, in place of the plan. Touches turn it. */
     val scene: WoodView? = null,
+    /** In 3D: all the floors are there, stacked. Picking one shows it by itself. */
+    val allFloors: Boolean = false,
     /** For a screen reader. */
     val described: String = "",
 
@@ -211,6 +213,8 @@ data class PlanState(
     val severalFloors get() = floors.size > 1
     /** What the button for floors says: the one on screen, once there are several. */
     val floorLabel get() = if (severalFloors) floors.first { it.shown }.name else "Floors"
+    /** The same in 3D, where they can all be on screen. */
+    val shownLabel get() = if (allFloors) "All floors" else floorLabel
     val ceilingLabel get() = if (severalFloors) "Ceiling height, $floorLabel" else "Ceiling height"
     val zoomLabel get() = "${(zoom * 100).roundToInt()}%"
     val listTitle get() = if (!signedIn) "Sign in to draw floor plans" else if (failed) "Your floor plans didn’t load" else "No saved layouts yet"
@@ -459,6 +463,8 @@ class PlanModel internal constructor(
     private var built: Pair<Any, String>? = null
     /** Someone has turned or moved it, so it stays as they left it. */
     private var turned = false
+    /** With several floors, all of them are shown until one is picked. */
+    private var stacks = true
     private var began3d: Triple<Camera, Double, Double>? = null
 
     /** The floor on screen, from above. */
@@ -474,9 +480,12 @@ class PlanModel internal constructor(
         show()
     }
 
+    /** The whole house, in 3D. */
+    fun showAllFloors() { stacks = true; show() }
+
     /** Back to the plan. */
     fun close3d() { leave3d(); show() }
-    private fun leave3d() { camera = null; scene = null; began3d = null }
+    private fun leave3d() { camera = null; scene = null; built = null; began3d = null }
 
     private fun look(from: Camera) { if (from != camera) { camera = from; turned = true; _state.update { it.copy(scene = scene?.seen(from)) } } }
 
@@ -485,11 +494,15 @@ class PlanModel internal constructor(
         if (camera == null) return
         // What's picked is worked on in the plan.
         if (editor.picked.isNotEmpty() || editor.drawing) return leave3d()
-        val now = editor.revision to editor.plan.shown
+        val all = stacks && editor.plan.several
+        val now = editor.revision to if (all) "" else editor.plan.shown
+        val was = built?.second
         if (now == built) return
-        val same = now.second == built?.second
+        val same = now.second == was
+        // One floor and a stack are looked at from different heights.
+        if (was != null && was.isEmpty() != all) turned = false
         built = now
-        val made = FloorScene(Floor.of(editor.plan, editor.usualWall), scene?.origin?.takeIf { same })
+        val made = FloorScene((if (all) editor.allFloors() else listOf(editor.plan)).map { Floor.of(it, editor.usualWall) }, scene?.origin?.takeIf { same })
         scene = made
         if (!same || !turned) camera = made.fit(view.first, view.second, camera?.takeIf { scene != null && (same || turned) }).also { turned = false }
     }
@@ -521,7 +534,7 @@ class PlanModel internal constructor(
 
     // ── Floors ──────────────────────────────────────────────────────────────
 
-    fun showFloor(id: String) = turnTo { editor.showFloor(id) }
+    fun showFloor(id: String) = turnTo { if (camera != null) stacks = false; editor.showFloor(id) }
     fun addFloor(above: Boolean) = turnTo { editor.addFloor(above, _state.value.copiesOutside) }
     fun copyOutside(on: Boolean) = _state.update { it.copy(copiesOutside = on) }
     fun showUnder(on: Boolean) { editor.showsUnder = on; show() }
@@ -916,12 +929,12 @@ class PlanModel internal constructor(
                 name = e.kept.name, unit = plan.unit,
                 working = if (plan.blank && id == null) null else it.copy(name = e.kept.name).title,
                 blank = plan.blank, floors = plan.levels.asReversed().map { l -> PlanFloor(l.id, l.name, l.id == plan.shown) }, showsUnder = e.showsUnder, underLabel = if (plan.below != null) "Show the floor below faintly" else "Show the floor above faintly",
-                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = if (seen == null) e.hint else if (nothing) "Draw a room and it appears here." else "Drag to turn it · use two fingers to move and zoom", scene = seen, doorToPlace = e.doorToPlace.takeIf { _ -> e.tool == PlanTool.DOOR }, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
+                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = if (seen == null) e.hint else if (nothing) "Draw a room and it appears here." else "Drag to turn it · use two fingers to move and zoom", scene = seen, allFloors = seen != null && stacks && plan.several, doorToPlace = e.doorToPlace.takeIf { _ -> e.tool == PlanTool.DOOR }, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
                 picked = picked(), room = shown?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" }, finish = shown?.let { r -> Finish.of(plan.roomFinishes[r.key]).let { RoomFinish(it.floor, it.wall) } },
                 snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = (e.usualWall * 24 / SCALE).roundToInt(), wallLabel = wallLabel(e.usualWall / SCALE, plan.unit),
                 ceiling = if (plan.hasCeiling) Measure.length(plan.ceiling, plan.unit) else "", usualCeiling = Measure.length(USUAL_CEILING, plan.unit),
                 back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions, tapped), zoom = e.zoom, panX = e.panX, panY = e.panY,
-                described = (if (seen != null) "3D view. " else "") + (if (plan.several) "${plan.level.name}: floor plan with" else "Floor plan with") + " ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture",
+                described = if (seen != null && stacks && plan.several) "3D view of all ${plan.levels.size} floors" else (if (seen != null) "3D view. " else "") + (if (plan.several) "${plan.level.name}: floor plan with" else "Floor plan with") + " ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture",
             )
         }
     }
@@ -977,6 +990,7 @@ class PlanModel internal constructor(
         opening?.cancel()
         waits = false
         leave3d()
+        stacks = true
         editor.open(null)
         editor.plan.unit = PlanUnit.FEET
         editor.use(PlanTool.WALL)

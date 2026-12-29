@@ -890,6 +890,23 @@ const floorRows = (() => {
       ...all[main], unit: 'm', wallThickness: 25, homeStyle: 'coastal', floors: all.map((plan, i) => ({ id: `f${i}`, name: ['Cellar', '1st floor', '2nd floor'][i], ...(i === main ? {} : { plan }) })),
     });
   });
+  // One floor on another in 3D: where every corner is, seen from any side.
+  const stacks = Array.from({ length: 12 }, (_, i) => {
+    const w = 700 + upTo(300), h = 600 + upTo(200);
+    const states = [
+      { ...box(w, h, [[], [['window', 0.5, 200]], [], []]), ceiling: [null, 400, 520][i % 3], furniture: [flight(60 + upTo(80), 60 + upTo(60), 150, 400, [0, 20, 90, 180][i % 4]), ...(i % 2 ? [flight(480, 80, 150, 350)] : []), ...(i % 5 ? [] : [flight(300, 60, 150, 350, 0, 'down')])] },
+      { ...(i % 3 ? plan([[0, 0], [w, 0], [w, h], [0, h]], [[0, 1], [1, 2, [], i % 2 ? [w + 200, h / 2] : null], [2, 3], [3, 0]]) : planShapes.two), furniture: [flight(60, 60, 150, 400, 180, 'down'), flight(500, 200, 100, 200, 0, 'down')] },
+    ];
+    const built = states.map((state) => { openPlan(state); return editor("{ ceiling = arg.ceiling || null; const r = buildRenderPlan(() => ''); ceiling = null; r; }", state); });
+    const points = new Set();
+    built.forEach((floor, level) => {
+      const { root } = room3d.buildFloor(floor, { open: true, under: level === 0, wells: level ? room3d.stairwells(built[0]) : null });
+      root.updateMatrixWorld(true);
+      const up = level ? room3d.storeyFt(built[0]) : 0;
+      root.traverse((m) => { if (m.isMesh) for (let p = 0, at = m.geometry.attributes.position; p < at.count; p++) { const c = new THREE.Vector3().fromBufferAttribute(at, p).applyMatrix4(m.matrixWorld); points.add([c.x, -c.z, c.y + up].map((x) => Math.round(x * 100)).join(' ')); } });
+    });
+    return { states, points: [...points].join() };
+  });
   const outer = [...Object.values(planShapes), ...curved.map((r) => r.state)].map((state) => { openPlan(state); return { state, out: editor('outerWalls(walls, indoors()).map((w) => w.id)') }; });
   const sizes = [[150, 400], [400, 150], [200, 200], [100, 300]];
   const stairs = Array.from({ length: 200 }, (_, i) => {
@@ -901,7 +918,7 @@ const floorRows = (() => {
   });
   const names = [['1st floor'], ['1st floor', '2nd floor'], ['Basement', '1st floor'], ['Basement 2', 'Basement', 'Ground'], ['Ground', 'Loft'], ['1st floor', '3rd floor', 'Attic'], ['10th floor'], ['20th floor'], ['110th floor'], ['3rd floor', '1st floor', '2nd floor']]
     .map((list) => ({ list, out: editor('{ floors = arg.map((name, i) => ({ id: String(i), name, plan: null })); const r = [floorName(true), floorName(false)]; floors = [{ ...ONE_FLOOR }]; r; }', list) }));
-  return { saved, outer, stairs, names };
+  return { saved, stacks, outer, stairs, names };
 })();
 
 // ── Furniture ──

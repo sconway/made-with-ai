@@ -383,7 +383,8 @@ private struct FloorsMenu: View {
     var body: some View {
         Menu {
             if state.severalFloors {
-                Picker("Floor", selection: Binding { state.floors.first { $0.shown }?.id ?? "" } set: { plans.model.showFloor(id: $0) }) {
+                Picker("Floor", selection: Binding { state.allFloors ? "" : state.floors.first { $0.shown }?.id ?? "" } set: { if $0.isEmpty { plans.model.showAllFloors() } else { plans.model.showFloor(id: $0) } }) {
+                    if state.scene != nil { Text("All floors").tag("") }
                     ForEach(state.floors, id: \.id) { Text($0.name).tag($0.id) }
                 }
                 .pickerStyle(.inline).labelsHidden()
@@ -393,19 +394,19 @@ private struct FloorsMenu: View {
                 Button("Add a basement", systemImage: "plus") { plans.model.addFloor(above: false) }
                 Toggle("Start with the outside walls", isOn: Binding { state.copiesOutside } set: { plans.model.doCopyOutside(on: $0) })
             }
-            if state.severalFloors {
+            if state.severalFloors, !state.allFloors {
                 Section {
-                    Toggle(state.underLabel, isOn: Binding { state.showsUnder } set: { plans.model.showUnder(on: $0) })
+                    if state.scene == nil { Toggle(state.underLabel, isOn: Binding { state.showsUnder } set: { plans.model.showUnder(on: $0) }) }
                     Button("Rename \(state.floorLabel)", systemImage: "pencil") { plans.model.renameFloor() }
                     Button("Delete \(state.floorLabel)", systemImage: "trash", role: .destructive) { plans.model.deleteFloor() }
                 }
             }
         } label: {
-            Label(state.floorLabel, systemImage: "square.3.layers.3d").font(.body).lineLimit(1)
+            Label(state.shownLabel, systemImage: "square.3.layers.3d").font(.body).lineLimit(1)
                 .padding(.horizontal, T.shared.space2.pt).frame(minHeight: 44).frame(maxWidth: 160).fixedSize(horizontal: true, vertical: false).contentShape(.rect)
         }
         .menuOrder(.fixed)
-        .accessibilityLabel(state.severalFloors ? "Floors: \(state.floorLabel)" : "Floors")
+        .accessibilityLabel(state.severalFloors ? "Floors: \(state.shownLabel)" : "Floors")
         .foregroundStyle(Color(token: T.shared.textPrimary))
         .background(.white.opacity(0.92), in: .rect(cornerRadius: T.shared.radiusMd.pt))
         .overlay { RoundedRectangle(cornerRadius: T.shared.radiusMd.pt).strokeBorder(Color(token: T.shared.borderSubtle)) }

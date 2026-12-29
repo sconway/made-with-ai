@@ -2145,6 +2145,14 @@ class CoreTest {
         app.plans.undo(); assertEquals(0, plan.scene!!.mesh.count)
         app.plans.redo(); assertEquals(first.mesh.count, plan.scene!!.mesh.count)
         app.plans.addFloor(true); assertEquals("2nd floor", plan.floorLabel); assertTrue(plan.scene != null)
+        // They're all shown until one is picked, and whichever is being drawn it's the same house.
+        assertEquals(Triple(true, "All floors", "3D view of all 2 floors"), Triple(plan.allFloors, plan.shownLabel, plan.described))
+        val house = plan.scene!!
+        assertTrue(house.mesh.count > first.mesh.count)
+        app.plans.showFloor(plan.floors.first().id); assertEquals(false to "2nd floor", plan.allFloors to plan.shownLabel)
+        assertTrue(plan.scene!!.mesh.count < house.mesh.count)
+        app.plans.showAllFloors(); assertTrue(plan.allFloors); assertEquals(house.mesh.count, plan.scene!!.mesh.count); assertContentEquals(house.camera, plan.scene!!.camera)
+        app.plans.close3d(); assertEquals(false to "2nd floor", plan.allFloors to plan.shownLabel); app.plans.open3d(); assertTrue(plan.allFloors)
         // What's picked is worked on in the plan, which is where it was.
         app.plans.showFloor(plan.floors.last().id)
         app.plans.close3d(); assertEquals(before, listOf(plan.zoom, plan.panX, plan.panY))

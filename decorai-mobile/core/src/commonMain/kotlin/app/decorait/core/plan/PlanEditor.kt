@@ -225,6 +225,9 @@ internal class PlanEditor {
     }
 
     /** Looking isn't a change: there's nothing to undo or save. */
+    /** Every floor, the lowest first, the one on screen as it is now. */
+    fun allFloors(): List<Plan> = plan.levels.map { l -> l.state?.let { Plan().apply { restore(it); wallThickness = plan.wallThickness } } ?: plan }
+
     fun showFloor(id: String) {
         if (id == plan.shown) return
         leaveFloor()

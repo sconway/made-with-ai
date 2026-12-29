@@ -69,11 +69,14 @@ internal object Solids {
         else -> 0xA7ADB8
     }
 
-    /** @param open for looking in from above, where every piece shows its parts */
-    fun of(f: Floor.Piece, ceiling: Double = USUAL_CEILING, open: Boolean = false): List<Solid> {
+    /**
+     * @param open for looking in from above, where every piece shows its parts
+     * @param climb how far up stairs go: null when no floor stands on this one
+     */
+    fun of(f: Floor.Piece, ceiling: Double = USUAL_CEILING, open: Boolean = false, climb: Double? = null): List<Solid> {
         // Their steps are under this floor: a dark opening.
         if (f.down) return listOf(Solid(0.0, 0.0, f.w, f.h, 0.0, 0.03, 0x3A352E))
-        if (f.type == Plan.STAIRS) return stairs(f.w, f.h, ceiling)
+        if (f.type == Plan.STAIRS) return stairs(f.w, f.h, climb ?: (ceiling * 0.95))
         val w = max(f.w, 0.2)
         val d = max(f.h, 0.2)
         val parts = shaped(f.type, w, d) ?: if (open) detailed(f.type, w, d) else return listOf(Solid(0.0, 0.0, w, d, 0.0, min(ceiling - 0.05, TALL[f.type] ?: 2.5), color(f.type)))
@@ -83,7 +86,7 @@ internal object Solids {
         return if (up == 0.0 && by == 1.0) parts else parts.map { Solid(it.x, it.y, it.w, it.d, it.low * by + up, it.high * by + up, it.color, it.round, it.clear, it.ball) }
     }
 
-    private fun stairs(w: Double, h: Double, ceiling: Double): List<Solid> {
+    private fun stairs(w: Double, h: Double, climb: Double): List<Solid> {
         val along = w >= h
         val run = max(w, h)
         val steps = max(4, jsRound(run / (11 / 12.0)).toInt())
@@ -91,7 +94,7 @@ internal object Solids {
         return List(steps) { i ->
             // Up goes right, or to the top when it's the taller way, as the arrow on the plan does.
             val off = -run / 2 + deep * (i + 0.5)
-            Solid(if (along) off else 0.0, if (along) 0.0 else -off, if (along) deep else w, if (along) h else deep, 0.0, (i + 1.0) / steps * ceiling * 0.95, color(Plan.STAIRS))
+            Solid(if (along) off else 0.0, if (along) 0.0 else -off, if (along) deep else w, if (along) h else deep, 0.0, (i + 1.0) / steps * climb, color(Plan.STAIRS))
         }
     }
 

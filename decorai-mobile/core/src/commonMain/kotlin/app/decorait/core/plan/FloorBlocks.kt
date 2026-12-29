@@ -24,7 +24,7 @@ internal class V(val x: Double, val y: Double, val z: Double) {
  */
 internal abstract class FloorBlocks(protected val floor: Floor, private val stand: Pt? = null) {
     /** A color, with a [glow] of its own, or [clear] as glass is, or a [picture] of a floor. */
-    protected class Paint(val hex: Int, glow: Int? = null, val clear: Boolean = false, val picture: FloorPicture? = null) {
+    internal class Paint(val hex: Int, glow: Int? = null, val clear: Boolean = false, val picture: FloorPicture? = null) {
         val color = linear(hex)
         val glow = glow?.let { linear(it).map { c -> c * 0.9 }.toDoubleArray() }
     }
@@ -149,7 +149,7 @@ internal abstract class FloorBlocks(protected val floor: Floor, private val stan
         }
     }
 
-    protected companion object {
+    internal companion object {
         /** Sides to what's round. */
         const val ROUND = 20
         /** What a wall shows of itself while it's cut away, so the room still has an edge. */
