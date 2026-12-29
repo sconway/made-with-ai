@@ -23,6 +23,31 @@ internal object Measure {
         return (if (feet < 0 && inches > 0) "-" else "") + "${inches / 12}'" + if (inches % 12 > 0) " ${inches % 12}\"" else ""
     }
 
+    private const val NUMBER = "(\\d+(?:\\.\\d+)?|\\.\\d+)"
+    private val METRIC = Regex("(\\d+(?:[.,]\\d+)?|[.,]\\d+)\\s*(m|cm)?")
+    private val FEET_ALONE = Regex("$NUMBER\\s*(?:'|ft|feet)?")
+    private val INCHES_ALONE = Regex("$NUMBER\\s*(?:\"|in|inches)")
+    private val FEET_AND_INCHES = Regex("$NUMBER\\s*(?:'|ft|feet)\\s*$NUMBER\\s*(?:\"|in|inches)?")
+    private val NOTHING = Regex("0+([.,]0+)?\\s*('|\"|ft|in|m|cm)?", RegexOption.IGNORE_CASE)
+    private val BARE = Regex("[\\d.,]+")
+
+    /** A typed length in feet, or null if it isn't one. In feet: 12.5, 12', 12' 6", 12 ft 6 in, 150". In metres: 3.8, 3,8, 3.8m, 380cm. */
+    fun typed(text: String, unit: PlanUnit): Double? {
+        val s = text.trim().lowercase().replace(Regex("[’′]"), "'").replace(Regex("[”″]|''"), "\"")
+        fun MatchResult.number(i: Int) = groupValues[i].replace(',', '.').toDouble()
+        val feet = if (unit == PlanUnit.METRES) METRIC.matchEntire(s)?.let { toFeet(it.number(1) / (if (it.groupValues[2] == "cm") 100 else 1), unit) }
+        else FEET_ALONE.matchEntire(s)?.number(1) ?: INCHES_ALONE.matchEntire(s)?.let { it.number(1) / 12 } ?: FEET_AND_INCHES.matchEntire(s)?.let { it.number(1) + it.number(2) / 12 }
+        return feet?.takeIf { it > 0 && it.isFinite() }
+    }
+
+    /** A typed height in feet, 0 included, or null if it isn't one. A bare number over [most] feet, like 80 or 203, is in inches or centimetres. */
+    fun typedHeight(text: String, unit: PlanUnit, most: Double = 12.0): Double? {
+        val s = text.trim()
+        if (NOTHING.matches(s)) return 0.0
+        val feet = typed(s, unit)
+        return if (feet != null && feet > most && BARE.matches(s)) typed(s + if (unit == PlanUnit.METRES) "cm" else "in", unit) else feet
+    }
+
     /** A size to type over: as many as two decimals. */
     fun size(units: Double, unit: PlanUnit) = fixed(fromFeet(units / SCALE, unit), 2).trimEnd('0').trimEnd('.')
 

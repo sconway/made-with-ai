@@ -66,6 +66,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -118,6 +119,7 @@ import app.decorait.core.RoomModel
 import app.decorait.core.SavedPlan
 import app.decorait.core.design.Tokens as T
 import app.decorait.core.image.PlanPen
+import app.decorait.core.plan.DoorKind
 import app.decorait.core.plan.PlanCatalog
 import app.decorait.core.plan.PlanTool
 import app.decorait.core.plan.PlanUnit
@@ -443,8 +445,8 @@ private fun Part(state: PlanState, plans: PlanModel, onFurniture: (() -> Unit)?)
         Text(part.title, Modifier.weight(1f).semantics { heading(); liveRegion = LiveRegionMode.Polite }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
         TextButton(plans::letGo) { Text("Done") }
     }
-    if (part.width != null) Sizes(part, state.unit, plans)
-    part.heights?.let { Text(it, color = Color(T.textSecondary), style = MaterialTheme.typography.bodyMedium) }
+    part.door?.let { DoorType(it, plans) }
+    if (part.width != null) key(part.id) { Sizes(part, state.unit, plans) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(T.space1.dp)) {
         @Composable fun act(text: String, description: String = text, red: Boolean = false, then: () -> Unit) =
             TextButton(then, Modifier.heightIn(min = 48.dp).semantics { contentDescription = description }) { Text(text, color = if (red) Color(T.statusError) else MaterialTheme.colorScheme.primary) }
@@ -473,19 +475,41 @@ private fun Sizes(part: PickedPart, unit: PlanUnit, plans: PlanModel) = Row(hori
     var width by remember(part.width) { mutableStateOf(part.width.orEmpty()) }
     var depth by remember(part.depth) { mutableStateOf(part.depth.orEmpty()) }
     var turn by remember(part.rotation) { mutableStateOf(part.rotation.orEmpty()) }
-    val send = { plans.resize(width, part.depth?.let { depth }, part.rotation?.let { turn }) }
-    Number("Width ($short)", width, { width = it }, send)
-    if (part.depth != null) Number("Depth ($short)", depth, { depth = it }, send)
-    if (part.rotation != null) Number("Angle (°)", turn, { turn = it }, send)
+    var tall by remember(part.tall) { mutableStateOf(part.tall.orEmpty()) }
+    var sill by remember(part.sill) { mutableStateOf(part.sill.orEmpty()) }
+    val typed = { plans.typing(part.id, width, part.depth?.let { depth }, part.rotation?.let { turn }, part.tall?.let { tall }, part.sill?.let { sill }) }
+    val send = {
+        val now = plans.finishTyping()
+        if (now != null && now.id == part.id) { width = now.width.orEmpty(); depth = now.depth.orEmpty(); turn = now.rotation.orEmpty(); tall = now.tall.orEmpty(); sill = now.sill.orEmpty() }
+    }
+    // Feet and inches need their marks.
+    val keys = if (unit == PlanUnit.FEET) KeyboardType.Text else KeyboardType.Decimal
+    Number("Width ($short)", width, { width = it; typed() }, onDone = send)
+    if (part.depth != null) Number("Depth ($short)", depth, { depth = it; typed() }, onDone = send)
+    if (part.rotation != null) Number("Angle (°)", turn, { turn = it; typed() }, onDone = send)
+    if (part.tall != null) Number("Height", tall, { tall = it; typed() }, keys, 12, send)
+    if (part.sill != null) Number("Off floor", sill, { sill = it; typed() }, keys, 12, send)
+}
+
+/** What kind of door it is, and the others it can be. */
+@Composable
+private fun DoorType(kind: DoorKind, plans: PlanModel) = Box {
+    var open by remember { mutableStateOf(false) }
+    TextButton({ open = true }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Door type, ${kind.choice}" }) { Text("Type: ${kind.choice} ▾") }
+    DropdownMenu(open, { open = false }) {
+        DoorKind.entries.forEach { k ->
+            DropdownMenuItem({ Text(k.choice) }, { open = false; plans.turnInto(k) }, Modifier.heightIn(min = 48.dp).semantics { selected = k == kind }, trailingIcon = if (k == kind) ({ Text("✓") }) else null)
+        }
+    }
 }
 
 @Composable
-internal fun RowScope.Number(label: String, value: String, onChange: (String) -> Unit, onDone: () -> Unit) {
+internal fun RowScope.Number(label: String, value: String, onChange: (String) -> Unit, keys: KeyboardType = KeyboardType.Decimal, most: Int = 7, onDone: () -> Unit) {
     val focus = LocalFocusManager.current
     var had by remember { mutableStateOf(false) }
     OutlinedTextField(
-        value, { onChange(it.take(7)) }, Modifier.weight(1f).onFocusChanged { if (had && !it.isFocused) onDone(); had = it.isFocused }, label = { Text(label, maxLines = 1) }, singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+        value, { onChange(it.take(most)) }, Modifier.weight(1f).onFocusChanged { if (had && !it.isFocused) onDone(); had = it.isFocused }, label = { Text(label, maxLines = 1) }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = keys, imeAction = ImeAction.Done), keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
     )
 }
 

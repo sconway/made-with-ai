@@ -412,8 +412,8 @@ private struct PartPanel: View {
                     Spacer()
                     Button("Done") { plans.model.letGo() }.buttonStyle(Pill(look: .plain))
                 }
-                if part.width != nil { Sizes(part: part, unit: state.unit, plans: plans) }
-                if let heights = part.heights { Text(heights).font(.subheadline).secondary() }
+                if let door = part.door { DoorType(kind: door, plans: plans) }
+                if part.width != nil { Sizes(part: part, unit: state.unit, plans: plans).id(part.id) }
                 Flow { actions(part) }
                 if let opacity = part.opacity?.doubleValue { picture(part, opacity) }
             } else {
@@ -462,6 +462,27 @@ private struct PartPanel: View {
     }
 }
 
+/// What kind of door it is, and the others it can be.
+private struct DoorType: View {
+    let kind: DoorKind
+    let plans: PlanStore
+
+    var body: some View {
+        Menu {
+            Picker("Door type", selection: Binding { kind } set: { plans.model.turnInto(kind: $0) }) {
+                ForEach(DoorKind.entries, id: \.self) { Text($0.choice).tag($0) }
+            }
+            .pickerStyle(.inline).labelsHidden()
+        } label: {
+            HStack(spacing: 4) { Text("Type: \(kind.choice)"); Image(systemName: "chevron.up.chevron.down").font(.caption) }
+                .frame(minHeight: 44).contentShape(.rect)
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("Door type").accessibilityValue(kind.choice)
+        .foregroundStyle(Color(token: T.shared.accentPrimary))
+    }
+}
+
 private struct Sizes: View {
     let part: PickedPart
     let unit: PlanUnit
@@ -469,8 +490,10 @@ private struct Sizes: View {
     @State private var width = ""
     @State private var depth = ""
     @State private var turn = ""
+    @State private var tall = ""
+    @State private var sill = ""
     @FocusState private var typing: Field?
-    private enum Field { case width, depth, turn }
+    private enum Field { case width, depth, turn, tall, sill }
 
     var body: some View {
         let short = unit == .feet ? "ft" : "m"
@@ -478,16 +501,35 @@ private struct Sizes: View {
             number("Width (\(short))", $width, .width)
             if part.depth != nil { number("Depth (\(short))", $depth, .depth) }
             if part.rotation != nil { number("Angle (°)", $turn, .turn) }
+            if part.tall != nil { number("Height", $tall, .tall) }
+            if part.sill != nil { number("Off floor", $sill, .sill) }
         }
-        .onChange(of: part, initial: true) { width = part.width ?? ""; depth = part.depth ?? ""; turn = part.rotation ?? "" }
-        .onChange(of: typing) { old, _ in if old != nil { plans.model.resize(width: width, depth: part.depth == nil ? nil : depth, rotation: part.rotation == nil ? nil : turn) } }
+        .onChange(of: part, initial: true) { show(part) }
+        .onChange(of: typing) { old, _ in if old != nil, let now = plans.model.finishTyping(), now.id == part.id { show(now) } }
         .toolbar { ToolbarItemGroup(placement: .keyboard) { Spacer(); Button("Done") { typing = nil } } }
+    }
+
+    private func show(_ part: PickedPart) {
+        width = part.width ?? ""
+        depth = part.depth ?? ""
+        turn = part.rotation ?? ""
+        tall = part.tall ?? ""
+        sill = part.sill ?? ""
+    }
+
+    /// Only what's typed is sent on, not what the boxes are given to show.
+    private func typed(_ value: Binding<String>) -> Binding<String> {
+        Binding { value.wrappedValue } set: { new in
+            guard new != value.wrappedValue else { return }
+            value.wrappedValue = new
+            plans.model.typing(id: part.id, width: width, depth: part.depth == nil ? nil : depth, rotation: part.rotation == nil ? nil : turn, tall: part.tall == nil ? nil : tall, sill: part.sill == nil ? nil : sill)
+        }
     }
 
     private func number(_ label: String, _ value: Binding<String>, _ field: Field) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.caption).secondary().lineLimit(1).accessibilityHidden(true)
-            TextField(label, text: value).keyboardType(.numbersAndPunctuation).submitLabel(.done).focused($typing, equals: field)
+            TextField(label, text: typed(value)).keyboardType(.numbersAndPunctuation).submitLabel(.done).focused($typing, equals: field)
                 .padding(.horizontal, T.shared.space3.pt).frame(minHeight: 44)
                 .background(Color(token: T.shared.bgPrimary), in: .rect(cornerRadius: T.shared.radiusMd.pt))
                 .overlay { RoundedRectangle(cornerRadius: T.shared.radiusMd.pt).stroke(Color(token: typing == field ? T.shared.accentPrimary : T.shared.borderStrong)) }

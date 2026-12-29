@@ -25,7 +25,14 @@ internal class Corner(val id: String, override var x: Double, override var y: Do
     var walls: List<Wall> = emptyList()
 }
 
-internal class Opening(val id: String, val type: String, /** Its middle, from 0 to 1 along the wall. */ var position: Double, var width: Double, var swingRight: Boolean = false, var swingInvert: Boolean = false, val rest: Map<String, JsonElement> = emptyMap())
+/** A door, window or garage door. */
+internal interface Hole {
+    val type: String
+    /** What else is saved about it: a door's kind, and heights. */
+    var rest: Map<String, JsonElement>
+}
+
+internal class Opening(val id: String, override val type: String, /** Its middle, from 0 to 1 along the wall. */ var position: Double, var width: Double, var swingRight: Boolean = false, var swingInvert: Boolean = false, override var rest: Map<String, JsonElement> = emptyMap()) : Hole
 
 internal class Wall(val id: String, var start: Corner, var end: Corner, var openings: List<Opening> = emptyList(), /** Bends the wall. */ var control: Pt? = null, var thickness: Double? = null, val rest: Map<String, JsonElement> = emptyMap())
 
@@ -37,7 +44,7 @@ internal class Item(val id: String, val typeId: String, val name: String, var x:
 internal class Label(val id: String, var x: Double, var y: Double, var text: String, val rest: Map<String, JsonElement> = emptyMap())
 
 /** A door or window on no wall. */
-internal class FreeOpening(val id: String, val type: String, var start: Pt, var end: Pt, var swingRight: Boolean = false, var swingInvert: Boolean = false, val rest: Map<String, JsonElement> = emptyMap())
+internal class FreeOpening(val id: String, override val type: String, var start: Pt, var end: Pt, var swingRight: Boolean = false, var swingInvert: Boolean = false, override var rest: Map<String, JsonElement> = emptyMap()) : Hole
 
 /** A picture to trace over. */
 internal class RefImage(val id: String, val dataUrl: String, var x: Double, var y: Double, var width: Double, var height: Double, var opacity: Double, /** What's drawn on it, to snap to, once found. */ var snaps: Snaps? = null, val rest: Map<String, JsonElement> = emptyMap())

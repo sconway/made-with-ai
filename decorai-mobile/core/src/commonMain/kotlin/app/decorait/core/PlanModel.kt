@@ -94,8 +94,12 @@ data class PickedPart(
     val opacity: Double? = null, val snapLabel: String? = null,
     /** This phone can't show the picture. */
     val unseen: Boolean = false,
-    /** How tall a door or window is, and how far off the floor. */
-    val heights: String? = null,
+    /** Which one it is, so what's typed for one isn't given to the next. */
+    val id: String? = null,
+    /** What kind of door it is. */
+    val door: DoorKind? = null,
+    /** How tall a door or window is, and how far off the floor a window starts, as they'd be typed. */
+    val tall: String? = null, val sill: String? = null,
 )
 
 /** A floor of the plan. */
@@ -296,6 +300,7 @@ class PlanModel internal constructor(
 
     /** Out of the editor. The plan stays on this phone. */
     fun close() {
+        finishTyping()
         editor.stopDrawing()
         show()
         _state.update { it.copy(editing = false, feng = null, ask = null) }
@@ -304,6 +309,7 @@ class PlanModel internal constructor(
     }
 
     private fun leaving(then: () -> Unit) {
+        finishTyping()
         if (editor.unsaved && !editor.plan.blank) ask(PlanAsk("Unsaved changes", "“${_state.value.title}” has changes you haven’t saved. Leave without saving?", "Leave", destructive = true) { then() }) else then()
     }
 
@@ -320,6 +326,7 @@ class PlanModel internal constructor(
     // ── Saving ──────────────────────────────────────────────────────────────
 
     fun save() {
+        finishTyping()
         if (!unlocked("Saving")) return
         ask(PlanAsk("Save layout", null, "Save", _state.value.title, "Name") { name -> saveAs(name.trim().ifEmpty { UNTITLED }) })
     }
@@ -376,7 +383,7 @@ class PlanModel internal constructor(
     /** Picking something makes the panel below grow. The plan mustn't jump under the finger, so it waits. */
     fun size(width: Double, height: Double) { view = width to height; if (!began) { editor.setView(width, height); show() } }
     private fun settle() { began = false; editor.setView(view.first, view.second) }
-    fun press(x: Double, y: Double) { began = true; editor.press(x, y); show() }
+    fun press(x: Double, y: Double) { finishTyping(); began = true; editor.press(x, y); show() }
     fun moveTo(x: Double, y: Double) { if (began) { editor.moveTo(x, y); show() } }
 
     fun lift(x: Double, y: Double) {
@@ -403,15 +410,16 @@ class PlanModel internal constructor(
     // ── Tools ───────────────────────────────────────────────────────────────
 
     fun use(tool: PlanTool) {
+        finishTyping()
         if (_state.value.locked(tool)) return locked("${tool.label} is part of full access.")
         tapped = null
         editor.use(tool)
         show()
     }
 
-    fun stopDrawing() { editor.stopDrawing(); changed() }
-    fun undo() { editor.undo(); changed() }
-    fun redo() { editor.redo(); changed() }
+    fun stopDrawing() { finishTyping(); editor.stopDrawing(); changed() }
+    fun undo() { finishTyping(); editor.undo(); changed() }
+    fun redo() { finishTyping(); editor.redo(); changed() }
     fun showGrid(on: Boolean) { _state.update { it.copy(grid = on) }; show() }
     fun showDimensions(on: Boolean) { _state.update { it.copy(dimensions = on) }; show() }
     fun snap(on: Boolean) { editor.snap.on = on; show() }
@@ -440,6 +448,7 @@ class PlanModel internal constructor(
     }
 
     private fun turnTo(how: () -> Unit) {
+        finishTyping()
         tapped = null
         _state.update { it.copy(feng = null) }
         how()
@@ -448,10 +457,10 @@ class PlanModel internal constructor(
 
     // ── What's picked ───────────────────────────────────────────────────────
 
-    fun selectAll() { editor.selectAll(); show() }
-    fun letGo() { tapped = null; editor.letGo(); show() }
+    fun selectAll() { finishTyping(); editor.selectAll(); show() }
+    fun letGo() { finishTyping(); tapped = null; editor.letGo(); show() }
     fun deletePicked() = edit { delete() }
-    fun copy() { editor.copy(); show() }
+    fun copy() { finishTyping(); editor.copy(); show() }
     fun paste() = edit { paste() }
     fun duplicate() = edit { duplicate() }
     fun mirror() = edit { mirror() }
@@ -460,6 +469,25 @@ class PlanModel internal constructor(
     fun reverseDoor() = edit { reverseDoor() }
     fun invertDoor() = edit { invertDoor() }
     fun flipStairs() = edit { flipStairs() }
+
+    /** Sizes being typed, for the part with that id. */
+    private class Typing(val id: String?, val width: String?, val depth: String?, val rotation: String?, val tall: String?, val sill: String?)
+    private var typing: Typing? = null
+
+    /** Keeps what's in the boxes as it's typed, until [finishTyping]. */
+    fun typing(id: String?, width: String?, depth: String?, rotation: String?, tall: String?, sill: String?) { typing = Typing(id, width, depth, rotation, tall, sill) }
+
+    /** Uses what was typed, on what it was typed for. It's called before anything else is done, so a tap elsewhere doesn't lose it or give it to the next part. Returns what's picked, to show how it came out. */
+    fun finishTyping(): PickedPart? {
+        val t = typing ?: return _state.value.picked
+        typing = null
+        val now = _state.value.picked
+        if (now != null && now.id == t.id) {
+            if (listOf(t.width to now.width, t.depth to now.depth, t.rotation to now.rotation).any { (typed, was) -> typed != null && typed.trim() != was }) resize(t.width, t.depth, t.rotation)
+            raise(t.tall, t.sill)
+        }
+        return _state.value.picked
+    }
 
     /** As typed; what isn't a number stays as it was. */
     fun resize(width: String?, depth: String?, rotation: String?) {
@@ -472,6 +500,22 @@ class PlanModel internal constructor(
         if (w != null || d != null || r != null) edit { resize(w, d, r) } else show()
         val opening = (editor.only as? Pick.OfOpening)?.opening
         if (w != null && opening != null && opening.width < w * SCALE - 1) say("That’s as wide as fits here.")
+    }
+
+    fun turnInto(kind: DoorKind) = edit { turnInto(kind) }
+
+    /** As typed; nothing is the usual, and what isn't a height stays as it was. */
+    fun raise(tall: String?, sill: String?) {
+        for ((typed, isSill) in listOf(tall to false, sill to true)) {
+            val now = _state.value.picked ?: return
+            val was = (if (isSill) now.sill else now.tall) ?: continue
+            if (typed == null || typed.trim() == was) continue
+            val feet = if (typed.isBlank()) null else Measure.typedHeight(typed, _state.value.unit, max(12.0, editor.plan.ceiling))
+            if (typed.isNotBlank() && (feet == null || feet == 0.0 && !isSill)) { say(if (_state.value.unit == PlanUnit.METRES) "Type a height like 2.1 or 210 cm." else "Type a height like 6' 8\" or 80\"."); continue }
+            if (feet == null && (if (isSill) "sill" else "height") !in editor.hole?.rest.orEmpty()) continue
+            edit { raise(feet, isSill) }
+            editor.toSay()?.let(::say)
+        }
     }
 
     fun renameLabel() {
@@ -546,6 +590,7 @@ class PlanModel internal constructor(
     }
 
     private fun export(name: String, done: String? = null, whole: Boolean = false, make: suspend (JsonObject) -> ByteArray?) {
+        finishTyping()
         if (!unlocked("Exporting")) return
         if (if (whole) editor.plan.blank else editor.plan.empty) return say("There’s nothing to export yet. Draw something first.")
         work("Preparing the file…", {
@@ -720,7 +765,7 @@ class PlanModel internal constructor(
 
     // ── What's on the screen ────────────────────────────────────────────────
 
-    private fun edit(how: PlanEditor.() -> Unit) { editor.how(); changed() }
+    private fun edit(how: PlanEditor.() -> Unit) { finishTyping(); editor.how(); changed() }
 
     private fun changed() { show(); store() }
 
@@ -759,7 +804,7 @@ class PlanModel internal constructor(
         fun size(units: Double) = Measure.size(units, e.plan.unit)
         if (e.picked.isEmpty()) return null
         val copies = e.canCopy
-        return when (val p = e.only) {
+        val part = when (val p = e.only) {
             null -> PickedPart("${e.picked.size} selected", turns = true, copies = copies, detaches = e.canDetach)
             is Pick.OfWall -> PickedPart("Wall · ${Measure.length(distance(p.wall.start, p.wall.end) / SCALE, _state.value.unit)}", turns = true, detaches = e.canDetach)
             is Pick.OfItem -> PickedPart(p.item.name.ifEmpty { "Furniture" }, size(p.item.width), size(p.item.height), Measure.fixed(p.item.rotation, 0), turns = true, stairsDown = if (p.item.typeId == Plan.STAIRS) p.item.direction == "down" else null, copies = copies)
@@ -771,6 +816,7 @@ class PlanModel internal constructor(
                 snapLabel = if (lines[p.picture.id] != null) null else p.picture.snaps?.let { if (it.on) "Snap: on · ${it.corners.size} pts" else "Snap: off" } ?: "Snap to image",
             )
         }
+        return part.copy(id = e.only?.id)
     }
 
     /** 4.5″, or 11 cm. */
@@ -784,7 +830,7 @@ class PlanModel internal constructor(
         return PickedPart(
             when (type) { "door" -> kind.label; "garage" -> "Garage door"; else -> "Window" }, Measure.size(width, plan.unit),
             reverse = if (shape?.sides != true) null else if (kind == DoorKind.POCKET) "Slide the other way" else "Reverse swing", inverts = (shape?.out ?: 0.0) > 0,
-            heights = long(at.tall) + " tall" + if (type == "window") ", ${long(at.sill)} off the floor" else "",
+            door = kind.takeIf { type == "door" }, tall = long(at.tall), sill = if (type == "window") long(at.sill) else null,
         )
     }
 

@@ -328,8 +328,8 @@ private fun CutPlans(state: WoodState, plan: CutPlan, wood: WoodModel) {
     val send = { wood.cut(kerf, stock) }
     Text("Cut optimization", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
     Row(horizontalArrangement = Arrangement.spacedBy(T.space2.dp)) {
-        Number("Saw kerf (in)", kerf, { kerf = it }, send)
-        Number("Other stock (in)", stock, { stock = it }, send)
+        Number("Saw kerf (in)", kerf, { kerf = it }, onDone = send)
+        Number("Other stock (in)", stock, { stock = it }, onDone = send)
     }
     Row {
         for ((number, what) in listOf("${plan.pieces}" to "stock pieces", "${plan.groups.size}" to if (plan.groups.size == 1) "profile" else "profiles", plan.waste to "offcut waste")) Column(Modifier.weight(1f).semantics(mergeDescendants = true) {}, horizontalAlignment = Alignment.CenterHorizontally) {

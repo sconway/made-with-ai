@@ -2172,14 +2172,51 @@ class CoreTest {
             plan.ask?.let { app.plans.answer() }
             wait(); app.plans.selectAll(); app.plans.letGo()
             touch((500 * plan.zoom + plan.panX).toInt(), plan.panY.toInt())
-            return plan.picked!!.run { listOf(title, heights, reverse, inverts) }
+            return plan.picked!!.run { listOf(title, tall, sill, reverse, inverts) }
         }
-        assertEquals(listOf("Door", "6' 8\" tall", "Reverse swing", true), shown(""""type":"door""""))
-        assertEquals(listOf("Double door", "7' tall", null, true), shown(""""type":"door","double":true,"height":350"""))
-        assertEquals(listOf("Pocket door", "6' 8\" tall", "Slide the other way", false), shown(""""type":"door","kind":"pocket""""))
+        assertEquals(listOf("Door", "6' 8\"", null, "Reverse swing", true), shown(""""type":"door""""))
+        assertEquals(listOf("Double door", "7'", null, null, true), shown(""""type":"door","double":true,"height":350"""))
+        assertEquals(listOf("Pocket door", "6' 8\"", null, "Slide the other way", false), shown(""""type":"door","kind":"pocket""""))
         // Under the 8-foot ceiling, whatever's set.
-        assertEquals(listOf("Opening", "8' tall", null, false), shown(""""type":"door","kind":"open","height":900"""))
-        assertEquals(listOf("Window", "5' tall, 2' off the floor", null, false), shown(""""type":"window","height":250,"sill":100"""))
+        assertEquals(listOf("Opening", "8'", null, null, false), shown(""""type":"door","kind":"open","height":900"""))
+        assertEquals(listOf("Window", "5'", "2'", null, false), shown(""""type":"window","height":250,"sill":100"""))
+
+        // Typed: a window has to fit under the ceiling, and clearing one puts back the usual.
+        app.plans.raise("7'", "2'"); assertEquals("6'" to "The ceiling is 8' high and this starts 2' off the floor, so it was set to 6'.", plan.picked?.tall to plan.said)
+        app.plans.raise("", null); assertEquals("4'" to "2'", plan.picked?.run { tall to sill })
+        app.plans.raise(null, "0"); assertEquals("0'", plan.picked?.sill)
+        app.plans.raise("tall", null); assertEquals("4'" to "Type a height like 6' 8\" or 80\".", plan.picked?.tall to plan.said)
+        app.plans.undo(); assertEquals("2'", plan.picked?.sill)
+        app.plans.turnInto(DoorKind.POCKET); assertEquals("Window", plan.picked?.title)
+
+        shown(""""type":"door""""); app.plans.raise("84", null); assertEquals("7'", plan.picked?.tall)
+        app.plans.raise("7'", null); app.plans.raise("7' ", null)
+        app.plans.turnInto(DoorKind.POCKET); assertEquals(listOf("Pocket door", DoorKind.POCKET, "7'", "6"), plan.picked?.run { listOf(title, door, tall, width) })
+        // Too wide for one that swings: a usual width.
+        app.plans.turnInto(DoorKind.SWING); assertEquals("Door" to "3", plan.picked?.run { title to width })
+        app.plans.undo(); app.plans.undo(); assertEquals("Door" to "6", plan.picked?.run { title to width })
+        app.plans.undo(); assertEquals("6' 8\"" to false, plan.picked?.tall to plan.canUndo)
+    }
+
+    @Test fun whatsTypedGoesToThePartItWasTypedFor() = planning {
+        app.plans.openFile("plan.json", """{"format":"decorait-layout","version":1,"state":{"corners":[{"id":"a","x":0,"y":0},{"id":"b","x":1000,"y":0}],"walls":[{"id":"w","startId":"a","endId":"b","openings":[{"id":"d1","type":"door","position":0.25,"width":150},{"id":"d2","type":"door","position":0.75,"width":150}]}]}}""".encodeToByteArray())
+        wait()
+        fun tap(x: Int) = touch((x * plan.zoom + plan.panX).toInt(), plan.panY.toInt())
+        fun type(width: String, tall: String) = plan.picked!!.let { app.plans.typing(it.id, width, it.depth, it.rotation, tall, it.sill) }
+        tap(250); val first = plan.picked!!.id
+        type("3.5", "7'")
+        // Another door is tapped without finishing.
+        tap(750); assertNotEquals(first, plan.picked?.id); assertEquals("3" to "6' 8\"", plan.picked?.run { width to tall })
+        tap(250); assertEquals("3.5" to "7'", plan.picked?.run { width to tall })
+
+        // Done, and a wrong height leaves things as they were.
+        type("3.5", "tall"); assertEquals("7'", app.plans.finishTyping()?.tall); assertNotNull(plan.said)
+        // Undoing right after typing takes back only that.
+        type("3.5", "5'"); app.plans.undo(); assertEquals("7'", plan.picked?.tall)
+        // Typed, then another kind picked: both.
+        type("3.5", "6'"); app.plans.turnInto(DoorKind.POCKET); assertEquals(listOf("Pocket door", "6'"), plan.picked?.run { listOf(title, tall) })
+        // Only typed text counts, not what the boxes had before the plan changed.
+        type("3.5", "6'"); app.plans.letGo(); tap(750); assertEquals("3" to "6' 8\"", plan.picked?.run { width to tall })
     }
 
     @Test fun aPlanOfSeveralFloors() = planning {

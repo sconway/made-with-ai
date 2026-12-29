@@ -524,7 +524,7 @@ const editor = new Function('geometry', 'feather', 'showToast', 'furnitureEmpty'
   const furnitureAssetUrl = (id) => id;
   return (() => {${editorBody[1]}
   return (code, arg) => eval(code); })();`)(geometry, nowhere, nowhere, nowhere, nowhere, nowhere, fakeDocument, nowhere, nowhere, class { set src([w, h]) { this.naturalWidth = w; this.naturalHeight = h; this.onload(); } }, () => 0, nowhere);
-for (const [, name] of editorBody[1].matchAll(/^    function ((?:redraw|render|addToHistory|update(?!Plan\b)|clearSelection|setTool|showFeng)\w*)\(/gm)) editor(`${name} = () => {}`);
+for (const [, name] of editorBody[1].matchAll(/^    function ((?:redraw|render|addToHistory|update(?!Plan\b)|clearSelection|setTool|showFeng|reapplySelection)\w*)\(/gm)) editor(`${name} = () => {}`);
 const openPlan = (s) => editor(`{
   corners = arg.corners.map((c) => ({ ...c, walls: [] }));
   walls = arg.walls.map((w) => ({ id: w.id, start: corners.find((c) => c.id === w.startId), end: corners.find((c) => c.id === w.endId), openings: w.openings || [], control: w.control || null, ...(w.thickness ? { thickness: w.thickness } : {}) }));
@@ -773,7 +773,18 @@ const doorRows = (() => {
     const { height, sill } = editor('openingHeights(inFeet(arg.o), ceilingHeight(arg.ceiling / scale))', { o: { type, ...set }, ceiling });
     return { type, set, ceiling, out: [height, sill] };
   })));
-  return { shapes, clear, heights };
+  // Made each other kind, from too wide, too narrow and about right.
+  const turned = curved.filter(({ state }) => state.walls.some((w) => w.openings.length)).flatMap(({ state }, i) => ['swing', 'double', 'sliding', 'pocket', 'bifold', 'open'].map((kind) => {
+    openPlan(state);
+    const to = i % 3 ? 'ft' : 'm';
+    return { state, kind, unit: to, out: editor(`{ unit = arg.unit; const out = walls.flatMap((w) => w.openings.map((o) => {
+      const was = structuredClone(o); o.type = 'door'; if (arg.kind === 'swing') o.double = true;
+      selectedElement = { type: 'opening', element: { wall: w, opening: o } }; selectedElements = [selectedElement]; setDoorKind(arg.kind);
+      const r = [o.position, o.width, doorKind(o)]; delete o.double; delete o.kind; Object.assign(o, was); return r; }));
+      selectedElement = null; selectedElements = []; undoStack = []; unit = 'ft'; out; }`, { kind, unit: to }) };
+  }));
+  const typed = ['ft', 'm'].flatMap((unit) => ['7', '80', '203', "6' 8\"", '6’ 8”', "6'8", '6 ft 8 in', '80 in', '80"', '2.1', '2,1', '210cm', '210 CM', '2.1 m', '0', '0"', '0.0', '.5', '-3', 'tall', '', '6 8', "7''", '13', '12', '1e3', '7.'].map((text) => ({ unit, text, out: geometry.parseHeight(text, unit) })));
+  return { shapes, clear, heights, turned, typed };
 })();
 
 // ── Floors ──

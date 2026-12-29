@@ -12,13 +12,20 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 
-/** The kinds of door the web editor has. [code] is what a plan calls it; a double one is marked another way. */
-internal enum class DoorKind(val label: String, val code: String?) {
-    SWING("Door", null), DOUBLE("Double door", null), SLIDING("Sliding door", "sliding"), POCKET("Pocket door", "pocket"), BIFOLD("Bifold door", "bifold"), OPEN("Opening", "open");
+/** The kinds of door the web editor has. [label] is what one is called and [choice] what it is in a list of them. */
+enum class DoorKind(
+    val label: String, val choice: String, /** What a plan calls it; a double one is marked another way. */ internal val code: String?,
+    /** A usual width in feet, and in metres. */ internal val feet: Double, internal val metres: Double, /** The widths in feet it can be. */ internal val from: Double, internal val to: Double,
+) {
+    SWING("Door", "Swinging", null, 3.0, 0.9, 1.0, 4.0), DOUBLE("Double door", "Double", null, 5.0, 1.5, 4.0, 12.0), SLIDING("Sliding door", "Sliding", "sliding", 6.0, 1.8, 4.0, 20.0),
+    POCKET("Pocket door", "Pocket", "pocket", 2.5, 0.8, 1.0, 6.0), BIFOLD("Bifold door", "Bifold", "bifold", 4.0, 1.2, 1.5, 16.0), OPEN("Opening", "Opening, no door", "open", 4.0, 1.2, 1.0, 60.0);
+
+    /** As a plan has it, with whatever else is [saved]. */
+    internal fun into(saved: Map<String, JsonElement>) = saved - "double" - "kind" + listOfNotNull(if (this == DOUBLE) "double" to JsonPrimitive(true) else code?.let { "kind" to JsonPrimitive(it) })
 
     companion object {
         /** One this app doesn't know is an ordinary door. */
-        fun of(saved: Map<String, JsonElement>): DoorKind {
+        internal fun of(saved: Map<String, JsonElement>): DoorKind {
             if (JsonObject(saved).yes("double")) return DOUBLE
             val code = (saved["kind"] as? JsonPrimitive)?.contentOrNull ?: return SWING
             return entries.find { it.code == code } ?: SWING
@@ -26,8 +33,26 @@ internal enum class DoorKind(val label: String, val code: String?) {
     }
 }
 
-internal val Opening.kind get() = DoorKind.of(rest)
-internal val FreeOpening.kind get() = DoorKind.of(rest)
+internal val Hole.kind get() = DoorKind.of(rest)
+
+/** Makes a door on this wall another kind. If it's too wide or narrow for one, it becomes a usual width, as near as there's room; or else it stays as wide as it is. */
+internal fun Plan.turnInto(kind: DoorKind, wall: Wall, door: Opening) {
+    door.rest = kind.into(door.rest)
+    val width = kind.widthFor(door.width, unit)
+    if (width == door.width) return
+    val line = CurvedLine(wall)
+    fun clear(c: Corner) = c.walls.filter { it !== wall }.maxOfOrNull { (it.thickness ?: wallThickness) / 2 } ?: 0.0
+    val taken = wall.openings.filter { it !== door }.map { o -> wall.spot(o, line).let { it.from to it.to } }
+    val (center, fits) = space(clear(wall.start), line.long - clear(wall.end), taken, door.position * line.long, width) ?: return
+    door.position = center / line.long
+    door.width = fits
+}
+
+/** The same, or a usual one if a door of this kind can't be that wide. */
+internal fun DoorKind.widthFor(now: Double, unit: PlanUnit): Double {
+    val near = 0.01 * SCALE
+    return if (now <= to * SCALE + near && now >= from * SCALE - near) now else (if (unit == PlanUnit.METRES) Measure.toFeet(metres, unit) else feet) * SCALE
+}
 
 /**
  * What to draw for a door, along the x axis and centered on 0: its [lines], the [arc] its tips sweep, the [slot] in the
@@ -88,7 +113,7 @@ internal fun Wall.clearOf(o: Opening, usual: Double): Pair<Double, Double> {
 /** How tall a door or window is and how far off the floor it starts, in feet. */
 internal class Heights(val tall: Double, val sill: Double)
 
-private const val LEAST_HEIGHT = 0.5
+internal const val LEAST_HEIGHT = 0.5
 
 /** What's set on the web, or else what's usual, always under the [ceiling], in feet. */
 internal fun heights(type: String, saved: Map<String, JsonElement>, ceiling: Double): Heights {

@@ -33,6 +33,26 @@ class DoorsTest {
         near(row.getValue("out").numbers(), listOf(at.tall, at.sill), row)
     }
 
+    @Test fun aDoorBecomesAnotherKindAlike() = rows("turned").forEachIndexed { i, row ->
+        val state = row.getValue("state").jsonObject
+        val kind = DoorKind.entries.first { it.name.equals(row.getValue("kind").jsonPrimitive.content, true) }
+        fun plan() = Plan().also { it.restore(state); it.unit = PlanUnit.entries.first { u -> u.code == row.getValue("unit").jsonPrimitive.content } }
+        val got = plan().walls.flatMapIndexed { w, wall -> wall.openings.indices.map { o ->
+            // One at a time, the rest as they were.
+            val p = plan()
+            p.walls[w].let { p.turnInto(kind, it, it.openings[o]); it.openings[o] }
+        } }
+        val want = row.getValue("out").jsonArray.map { it.jsonArray }
+        near(want.flatMap { listOf(it[0].jsonPrimitive.double, it[1].jsonPrimitive.double) }, got.flatMap { listOf(it.position, it.width) }, "$i $kind")
+        assertEquals(want.map { it[2].jsonPrimitive.content }, got.map { it.kind.name.lowercase() })
+    }
+
+    @Test fun typedHeightsAreReadAlike() = rows("typed").forEach { row ->
+        val got = Measure.typedHeight(row.getValue("text").jsonPrimitive.content, PlanUnit.entries.first { it.code == row.getValue("unit").jsonPrimitive.content })
+        val want = row.getValue("out").jsonPrimitive.doubleOrNull
+        if (want == null) assertNull(got, "$row") else assertEquals(want, got!!, 1e-9, "$row")
+    }
+
     private fun opening(more: String) = Json.parseToJsonElement("""{"corners":[{"id":"a","x":0,"y":0},{"id":"b","x":1000,"y":0}],"walls":[{"id":"w","startId":"a","endId":"b","openings":[{"id":"d","type":"door","position":0.5,"width":200$more}]}]}""").jsonObject
 
     @Test fun aKindIsKeptWhateverIsDoneToIt() {

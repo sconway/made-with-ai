@@ -831,17 +831,59 @@ internal class PlanEditor {
             }
             is Pick.OfFree -> if (width.ok()) {
                 remember()
-                val o = p.opening
-                val length = distance(o.start, o.end).let { if (it == 0.0) 1.0 else it }
-                val half = max(SCALE, min(width!! * SCALE, LARGEST)) / 2
-                val m = Pt((o.start.x + o.end.x) / 2, (o.start.y + o.end.y) / 2)
-                val ux = (o.end.x - o.start.x) / length
-                val uy = (o.end.y - o.start.y) / length
-                o.start = Pt(m.x - ux * half, m.y - uy * half)
-                o.end = Pt(m.x + ux * half, m.y + uy * half)
+                p.opening.widen(max(SCALE, min(width!! * SCALE, LARGEST)))
             }
             else -> Unit
         }
+    }
+
+    /** About its middle. */
+    private fun FreeOpening.widen(to: Double) {
+        val length = distance(start, end).let { if (it == 0.0) 1.0 else it }
+        val m = Pt((start.x + end.x) / 2, (start.y + end.y) / 2)
+        val dx = (end.x - start.x) / length * to / 2
+        val dy = (end.y - start.y) / length * to / 2
+        start = Pt(m.x - dx, m.y - dy)
+        end = Pt(m.x + dx, m.y + dy)
+    }
+
+    /** The door or window that's picked, if that's all there is. */
+    val hole: Hole? get() = when (val p = only) { is Pick.OfOpening -> p.opening; is Pick.OfFree -> p.opening; else -> null }
+
+    fun turnInto(kind: DoorKind) {
+        if (hole?.type != "door" || hole?.kind == kind) return
+        remember()
+        when (val p = only) {
+            is Pick.OfOpening -> plan.turnInto(kind, p.wall, p.opening)
+            is Pick.OfFree -> p.opening.run {
+                rest = kind.into(rest)
+                val now = distance(start, end)
+                kind.widthFor(now, plan.unit).let { if (it != now) widen(it) }
+            }
+            else -> Unit
+        }
+    }
+
+    /**
+     * How tall the picked door or window is, or how far off the floor it starts if [sill], in feet; null is the usual.
+     * It all has to be under the ceiling.
+     */
+    fun raise(feet: Double?, sill: Boolean) {
+        val hole = hole ?: return
+        val key = if (sill) "sill" else "height"
+        val now = heights(hole.type, hole.rest, plan.ceiling)
+        val usual = heights(hole.type, hole.rest - key, plan.ceiling).let { if (sill) it.sill else it.tall }
+        val other = if (sill) now.tall else now.sill
+        val most = plan.ceiling - other
+        var to = feet
+        if ((feet ?: usual) > most + 0.001) {
+            fun long(v: Double) = Measure.length(v, plan.unit)
+            val why = if (hole.type != "window") "" else if (sill) " and this is ${long(other)} tall" else " and this starts ${long(other)} off the floor"
+            said = "The ceiling is ${long(plan.ceiling)} high$why, so it was set to ${long(most)}."
+            to = most
+        } else if (to != null && !sill) to = max(LEAST_HEIGHT, to)
+        remember()
+        hole.rest = hole.rest - key + listOfNotNull(to?.let { key to Plan.num(it * SCALE) })
     }
 
     /** Which side a door's hinge is on. */
