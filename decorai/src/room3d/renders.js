@@ -13,9 +13,9 @@ export const renderKeyOf = (owner, plan, floor, room) => `${planKeyOf(owner, pla
 
 /**
  * Those of the plans opened since the page was.
- * `renders`: a room's `renderKey` → [{ id, url, viewLabel, styleLabel, finishes, roomName, favorite, kept }], oldest
- *   first, with one `favorite` at most. `finishes` is the floor and walls it was made with, in words. `kept` is false if it's only in this tab.
- * `making`: { key, styleLabel, settled } for each on its way: a room's `renderKey`, and a promise for when it's in, or has failed.
+ * `renders`: a room's `renderKey` → [{ id, url, viewLabel, place, styleLabel, finishes, roomName, favorite, kept }], oldest
+ *   first, with one `favorite` at most. `finishes` is the floor and walls it was made with, in words; `place` tells one marked view from another. `kept` is false if it's only in this tab.
+ * `making`: { key, styleLabel, place, settled } for each on its way: a room's `renderKey`, and a promise for when it's in, or has failed.
  */
 export const memory = { styleId: 'modern', renders: new Map(), making: new Set() };
 
@@ -61,8 +61,8 @@ function keep(key, entry) {
 }
 
 /** Remember a render at once, and keep it on the device. */
-export function addRender(room, { url, viewLabel, styleLabel, finishes = '' }) {
-    const entry = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, url, viewLabel, styleLabel, finishes, roomName: room.name || '', favorite: false };
+export function addRender(room, { url, viewLabel, styleLabel, finishes = '', place = '' }) {
+    const entry = { id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, url, viewLabel, styleLabel, finishes, place, roomName: room.name || '', favorite: false };
     const key = keyNow(room.renderKey);
     memory.renders.set(key, [...rendersFor(room), entry]);
     return keep(key, entry);
@@ -157,16 +157,16 @@ export function removeRenders(planKey) {
 if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('beforeunload', (e) => { if (memory.making.size) e.preventDefault(); });
 
 /** `make()`, remembered as on its way for this room in this style until it settles. */
-export function whileMaking(room, styleLabel, make) {
-    const made = make(), making = { key: keyNow(room.renderKey), styleLabel };
+export function whileMaking(room, styleLabel, make, place = '') {
+    const made = make(), making = { key: keyNow(room.renderKey), styleLabel, place };
     making.settled = made.then(() => {}, () => {}).finally(() => memory.making.delete(making));
     memory.making.add(making);
     return made;
 }
 
-/** A promise for when what's on its way for a room is in, in one style or in any; null if nothing is. */
-export function makingFor(room, styleLabel) {
-    const key = keyNow(room.renderKey), on = [...memory.making].filter((m) => m.key === key && (!styleLabel || m.styleLabel === styleLabel));
+/** A promise for when what's on its way for a room is in, in one style or in any, from one marked view or from anywhere; null if nothing is. */
+export function makingFor(room, styleLabel, place) {
+    const key = keyNow(room.renderKey), on = [...memory.making].filter((m) => m.key === key && (!styleLabel || m.styleLabel === styleLabel) && (!place || m.place === place));
     return on.length ? Promise.all(on.map((m) => m.settled)) : null;
 }
 

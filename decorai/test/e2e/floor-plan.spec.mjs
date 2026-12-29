@@ -2308,6 +2308,192 @@ test('Render this view sends what someone walking sees', async ({ page }) => {
   expect(seen.errors).toEqual([]);
 });
 
+// ── Views marked on a walk ─────────────────────────────────────────────────
+const markIt = (page) => page.locator('#plan-3d-mark'), renderMarked = (page) => page.locator('#plan-3d-marked'), marks = (page) => page.locator('.marked-views text');
+
+test('views marked on a walk are numbered on the plan, can be gone back to and unmarked, and are rendered as a set', async ({ page }) => {
+  const seen = await openEditor(page), { asked } = await renders(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' }); // there at once
+  await load(page, HOUSE);
+  const saved = JSON.stringify(await state(page));
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  await expect(markIt(page)).toBeHidden();
+  await page.locator('#plan-3d-walk-btn').click();
+  await expect(markIt(page)).toHaveText('Mark this view');
+  await expect(renderMarked(page)).toBeHidden();
+
+  // Two in one room, looking different ways, and one in another
+  const box = await live(page).boundingBox(), middle = [box.x + box.width / 2, box.y + box.height / 2];
+  await standAt(page, 20, 19, 200);
+  await pull(page, ...middle, 0, -60);
+  await markIt(page).click();
+  await expect(page.locator('#plan-3d-hint')).toHaveText('View 1 marked. Walk on to mark more, then render them together.');
+  await expect(markIt(page)).toHaveText('Remove mark');
+  await page.locator('#plan-3d-walk').evaluate((el) => { el.style.visibility = 'hidden'; });
+  await live(page).blur();
+  await page.mouse.move(5, 5);
+  const first = await walker(page), firstPicture = await livePicture(page);
+  await page.locator('#plan-3d-walk').evaluate((el) => { el.style.visibility = ''; });
+  await pull(page, ...middle, 120, 0);
+  await expect(markIt(page)).toHaveText('Mark this view');
+  await markIt(page).click();
+  await standAt(page, 34, 21, 270);
+  await markIt(page).click();
+  await expect(marks(page)).toHaveText(['1', '2', '3']);
+  await expect(renderMarked(page)).toHaveText('Render 3 views');
+  await shot(page, 'marked-walking');
+
+  // One is gone back to from the plan, looking just as it did. Dragging it does nothing
+  const press = async (n) => { const b = await marks(page).filter({ hasText: n }).boundingBox(); return [b.x + b.width / 2, b.y + b.height / 2]; };
+  const there = await walker(page);
+  await pull(page, ...(await press('1')), 60, 30);
+  expect(await walker(page)).toEqual(there);
+  await page.mouse.click(...(await press('1')));
+  await expect.poll(async () => apart(await walker(page), first)).toBeLessThan(0.05);
+  await expect(markIt(page)).toHaveText('Remove mark');
+  await page.locator('#plan-3d-walk').evaluate((el) => { el.style.visibility = 'hidden'; });
+  await live(page).blur();
+  await page.mouse.move(5, 5);
+  expect(await livePicture(page) === firstPicture).toBe(true);
+  // And from above
+  await page.locator('#plan-3d-walk').evaluate((el) => { el.style.visibility = ''; });
+  await page.locator('#plan-3d-walk-btn').click();
+  await expect(markIt(page)).toBeHidden();
+  await expect(renderMarked(page)).toBeVisible();
+  await page.mouse.click(...(await press('2')));
+  await expect(markIt(page)).toHaveText('Remove mark');
+  expect(apart(await walker(page), first)).toBeLessThan(0.05);
+  await page.mouse.click(...(await press('1')));
+  await expect.poll(async () => Math.abs((await walker(page)).turn - first.turn) % 360).toBeLessThan(1);
+
+  // The set: one window, what it costs, and each from where it was marked
+  await renderMarked(page).click();
+  await expect(gallery(page).locator('.rg-card')).toHaveCount(3);
+  await expect(galleryNote(page)).toHaveText('This uses 3 premium generations of the 40 you have left and takes about 2 minutes.');
+  await expect(galleryGo(page)).toBeEnabled();
+  await expect(galleryGo(page)).toHaveText('Render 3 views');
+  await expect(galleryCard(page, 'View 1').locator('.rg-room-said')).toContainText('1st floor');
+  const pictures = await gallery(page).locator('.rg-picture img').evaluateAll((all) => all.map((i) => i.src));
+  expect(new Set(pictures).size).toBe(3);
+  await shot(page, 'marked-window');
+  await galleryCard(page, 'View 3').locator('input').uncheck();
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(2);
+  expect(asked[0].prompt).not.toBe(asked[1].prompt);
+  await asked[0].done();
+  // Only that one is done, though the other is of the same room
+  await expect(gallery(page).locator('[data-state="done"]')).toHaveCount(1);
+  await expect(gallery(page).locator('[data-state="making"]')).toHaveCount(1);
+  await asked[1].done();
+  await expect(gallery(page).locator('[data-state="done"]')).toHaveCount(2);
+  expect(asked).toHaveLength(2);
+  await galleryCard(page, 'View 1').locator('.rg-picture').click();
+  const file = page.waitForEvent('download');
+  await gallery(page).locator('[data-action="download"]').click();
+  expect((await file).suggestedFilename()).toMatch(/view-1-/);
+  await page.keyboard.press('Escape');
+
+  // Taken out here, it's off the plan; the rest are as they were, and still there next time
+  await gallery(page).getByRole('button', { name: 'Remove: View 2' }).click();
+  await expect(gallery(page).locator('.rg-card')).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  await expect(marks(page)).toHaveText(['1', '3']);
+  await renderMarked(page).click();
+  await expect(gallery(page).locator('[data-state="done"]')).toHaveCount(1);
+  await expect(galleryGo(page)).toHaveText('Render 1 view');
+  await page.keyboard.press('Escape');
+  await markIt(page).click();
+  await expect(marks(page)).toHaveText(['3']);
+  expect(JSON.stringify(await state(page))).toBe(saved); // none of it is the plan's
+  expect(seen.errors).toEqual([]);
+});
+
+test('marked views are kept on every floor, and another plan has none', async ({ page }) => {
+  const seen = await openEditor(page);
+  await renders(page);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await load(page, FLIGHT);
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  await page.locator('#plan-3d-walk-btn').click();
+  await standAt(page, 4, 10, 0);
+  await markIt(page).click();
+  await goTo(page, '2nd floor');
+  await expect(marks(page)).toHaveCount(0);
+  await expect(renderMarked(page)).toHaveText('Render 1 view');
+  await standAt(page, 4, 14, 0);
+  await markIt(page).click();
+  await expect(marks(page)).toHaveText(['2']);
+  await renderMarked(page).click();
+  await expect(galleryCard(page, 'View 1').locator('.rg-room-said')).toContainText('1st floor');
+  await expect(galleryCard(page, 'View 2').locator('.rg-room-said')).toContainText('2nd floor');
+  await page.keyboard.press('Escape');
+
+  // Not in the drawing that's exported, and gone when the walls are turned over
+  const [file] = await Promise.all([page.waitForEvent('download'), page.locator('#export-svg-btn').evaluate((el) => el.click())]);
+  const drawing = await (await import('node:fs/promises')).readFile(await file.path(), 'utf8');
+  expect(drawing).toContain('<svg');
+  expect(drawing).not.toContain('marked-views');
+  await flipBtn(page).click();
+  await expect(page.locator('.toast', { hasText: 'The views you marked were cleared.' })).toBeVisible();
+  await expect(marks(page)).toHaveCount(0);
+  await expect(renderMarked(page)).toBeHidden();
+  await markIt(page).click();
+  await expect(marks(page)).toHaveText(['1']);
+  await load(page, HOME);
+  await expect(marks(page)).toHaveCount(0);
+  await expect(renderMarked(page)).toBeHidden();
+  expect(seen.errors).toEqual([]);
+});
+
+test('a marked view whose room is gone is left out of the set, and the window says so', async ({ page }) => {
+  const seen = await openEditor(page);
+  const said = await page.evaluate(async () => {
+    const { openMarkedViews } = await import('/src/room3d/gallery.js');
+    const points = [[0, 0], [20, 0], [20, 20], [0, 20]].map(([x, y]) => ({ x, y }));
+    const floors = [{ id: 'a', name: '1st floor', upstairs: false, plan: { unit: 'ft', walls: [], furniture: [], solids: [], rooms: [{ id: 'r', key: 'now', renderKey: 'o p a now', name: 'Den', points }] } }];
+    const mark = (n, floor, x) => ({ n, floor, roomKey: 'before', view: { id: 'own', own: true, label: 'Your view', place: `${floor} ${x}`, pos: { x, y: 10 }, look: { x: x + 10, y: 10 }, fov: 70, eye: 5.25, tilt: 0 } });
+    const open = (marked) => openMarkedViews(floors, marked, { generate: async () => '', left: async () => 9, onDrop: () => {} });
+    const none = open([mark(1, 'a', 50), mark(2, 'gone', 5)]), windows = document.querySelectorAll('.rg-modal').length, some = open([mark(1, 'a', 50), mark(2, 'a', 5)]); // the room has another key by now
+    return { none, windows, some, sub: document.querySelector('.rg-modal .rr-sub').textContent, cards: [...document.querySelectorAll('.rg-card strong')].map((e) => e.textContent) };
+  });
+  expect(said).toEqual({ none: false, windows: 0, some: true, sub: 'The views you marked, all in one style. One isn’t in a room now, so it’s left out.', cards: ['View 2'] });
+  await gallery(page).getByRole('button', { name: 'Remove: View 2' }).click(); // the last one
+  await expect(gallery(page)).toHaveCount(0);
+  expect(seen.errors).toEqual([]);
+});
+
+test('on a phone, views are marked and rendered with buttons big enough to press', async ({ browser }) => {
+  const { context, page, seen } = await phone(browser);
+  await renders(page);
+  await load(page, HOME);
+  await page.locator('#plan-3d-btn').tap();
+  await expect(live(page)).toBeVisible();
+  await page.locator('#plan-3d-walk-btn').tap();
+  await markIt(page).tap();
+  await expect(marks(page)).toHaveText(['1']);
+  await shot(page, 'marked-phone');
+  const box = await live(page).boundingBox();
+  for (const button of [markIt(page), renderMarked(page)]) {
+    const b = await button.boundingBox();
+    expect(b.height).toBeGreaterThanOrEqual(44);
+    expect(b.x >= 0 && b.x + b.width <= 375 && b.y + b.height <= box.y + box.height).toBe(true);
+  }
+  await renderMarked(page).tap();
+  await expect(galleryGo(page)).toHaveText('Render 1 view');
+  await shot(page, 'marked-phone-window');
+  expect((await gallery(page).getByRole('button', { name: 'Remove: View 1' }).boundingBox()).height).toBeGreaterThanOrEqual(44);
+  await page.keyboard.press('Escape');
+  // Back to it by finger, from above
+  await page.locator('#plan-3d-walk-btn').tap();
+  const b = await marks(page).boundingBox();
+  await page.touchscreen.tap(b.x + b.width / 2, b.y + b.height / 2);
+  await expect(markIt(page)).toHaveText('Remove mark');
+  expect(seen.errors).toEqual([]);
+  await context.close();
+});
+
 test('on a phone, walking is by finger: drag to look, tap the floor to go', async ({ browser }) => {
   const { context, page, seen } = await phone(browser);
   await load(page, HOME);
@@ -2416,6 +2602,10 @@ test('without a subscription the 3D view is free, and Render a room in it asks t
   await page.evaluate(() => { window.asked = 0; window.__decoraitShowSubscribeModal = () => { window.asked++; }; });
   await page.locator('#plan-3d-render').click();
   expect(await page.evaluate(() => window.asked)).toBe(1);
+  await page.locator('#plan-3d-walk-btn').click();
+  await markIt(page).click(); // free, like the walk
+  await renderMarked(page).click();
+  expect(await page.evaluate(() => window.asked)).toBe(2);
   await expect(page.locator('.rr-btn')).toHaveCount(0);
 });
 

@@ -138,6 +138,7 @@ export function openLiveView(host, getPlans, { onContent, onWalk, onStairs } = {
 
     /** Stand in a room, by its key, or else in the biggest one; at a place in it if there is one, or else in its doorway. */
     function walkIn(key, at = null) {
+        stop();
         person ||= {};
         controls.enabled = false;
         canvas.setAttribute('aria-label', FROM_INSIDE);
@@ -185,7 +186,7 @@ export function openLiveView(host, getPlans, { onContent, onWalk, onStairs } = {
         if (person.took) person.wanted = null;
         Object.assign(person, stay ? { x: stay.x, y: stay.y } : wayIn(plan, boxes, plan.rooms.find((r) => r.key === person.wanted) || biggest()));
         if (stay && fresh) person.turn = from.turn;
-        if (!stay || fresh) person.tilt = -0.12;
+        if (!stay || fresh) person.tilt = (stay && from.tilt) ?? -0.12;
         Object.assign(person, { plan, boxes, rooms: namedRooms(plan), starting: false, took: null });
         indoors.visible = true;
         ground.visible = !(plan.up < 0); // a basement has none to see

@@ -25,6 +25,7 @@ const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
  * @param {(item, render) => string} spec.caption  under a render shown big
  * @param {(item) => string} [spec.fact]     something to say on its card
  * @param {{ text: string, act: (item) => void }} [spec.use]  a button to choose a rendered one, which closes the window
+ * @param {{ text: string, act: (item) => void }} [spec.drop]  a button to take a card out of the window
  * @param {(state) => void} [spec.onDraw]
  * @param spec.generate, spec.onMade, spec.onQuota, spec.onRedesign  as for openRoomRenderDialog
  * @param spec.left       async () => how many premium generations there are to use, or null if it can't be told
@@ -75,6 +76,11 @@ export function openRenderWindow(spec) {
             item.use.addEventListener('click', () => useIt(item));
             item.card.append(item.use);
         }
+        if (spec.drop) {
+            item.drop = el('button', { type: 'button', className: 'rr-btn rr-btn--quiet rg-use', textContent: spec.drop.text, ariaLabel: `${spec.drop.text}: ${item.name}` });
+            item.drop.addEventListener('click', () => dropIt(item));
+            item.card.append(item.drop);
+        }
         if (!spec.board) grid.append(item.card);
     }
 
@@ -98,6 +104,7 @@ export function openRenderWindow(spec) {
             item.box.disabled = state.running || making || !!item.broken || !!item.gone;
             const said = item.gone ? 'Not in the plan now' : item.broken ? 'Couldn’t be drawn in 3D' : making ? 'Rendering…' : item.state === 'failed' ? item.why : state.running && item.ticked ? 'Waiting' : render?.favorite ? '★ Favorite' : render ? 'Rendered' : '';
             item.said.textContent = [spec.fact?.(item), said].filter(Boolean).join(' · ');
+            if (item.drop) item.drop.disabled = state.running || making;
             if (item.use) { item.use.hidden = !render; item.use.disabled = state.running || items.some((i) => i.state === 'making'); }
         }
         spec.arrange?.(items, state);
@@ -164,10 +171,10 @@ export function openRenderWindow(spec) {
             await whileMaking(room, style.label, async () => {
                 const url = await generate(guide, { stylePrompt: style.prompt, roomBrief: roomBrief(plan, room, view), finishes, roomName: room.name || '' });
                 if (!url) throw new Error('The render came back empty.');
-                const entry = addRender(room, { url, viewLabel: view.label, styleLabel: style.label, finishes }); // even if the window has closed
+                const entry = addRender(room, { url, viewLabel: view.label, styleLabel: style.label, finishes, place: view.place }); // even if the window has closed
                 entry.keeping.then(() => { if (!state.closed) draw(); });
                 onMade?.();
-            });
+            }, view.place);
             item.state = '';
             item.ticked = false;
             state.failures = 0;
@@ -236,6 +243,16 @@ export function openRenderWindow(spec) {
     function useIt(item) {
         close();
         spec.use.act(item);
+    }
+    /** Take a card out. With the last one, the window has nothing to show. */
+    function dropIt(item) {
+        const at = items.indexOf(item);
+        items = items.filter((i) => i !== item);
+        item.card.remove();
+        spec.drop.act(item);
+        if (!items.length) { close(); return; }
+        draw();
+        items[Math.min(at, items.length - 1)].drop.focus();
     }
     const onKey = windowKeys(modal, () => { if (state.big) showBig(null); else if (!state.running) close(); });
     document.addEventListener('keydown', onKey, true);
