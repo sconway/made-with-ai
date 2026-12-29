@@ -42,12 +42,12 @@ internal class Ray(val from: V3, val way: V3) {
 }
 
 /** Looks at [target] from a distance, like the web's OrbitControls. Screen sizes are in points. */
-internal data class Camera(val target: V3 = V3.ZERO, val away: Double = USUAL, /** Round the room. */ val round: Double = atan2(60.0, 80.0), /** Down from straight above. */ val down: Double = kotlin.math.acos(60 / USUAL), val width: Double = 1.0, val height: Double = 1.0) {
+internal data class Camera(val target: V3 = V3.ZERO, val away: Double = USUAL, /** Round the room. */ val round: Double = atan2(60.0, 80.0), /** Down from straight above. */ val down: Double = kotlin.math.acos(60 / USUAL), val width: Double = 1.0, val height: Double = 1.0, /** Of half its angle from top to bottom. */ val lensTan: Double = TAN) {
     val eye by lazy { target + V3(sin(down) * sin(round), cos(down), sin(down) * cos(round)) * away }
     val ahead by lazy { (target - eye).unit() }
     val right by lazy { ahead.cross(WoodAxis.Y.way).unit() }
     val up by lazy { right.cross(ahead) }
-    private val lens get() = height / 2 / TAN
+    private val lens get() = height / 2 / lensTan
 
     fun ray(x: Double, y: Double) = Ray(eye, (ahead * lens + right * (x - width / 2) + up * (height / 2 - y)).unit())
 
@@ -77,11 +77,13 @@ internal data class Camera(val target: V3 = V3.ZERO, val away: Double = USUAL, /
         return if (fits) first else first.copy(target = all.middle, away = need.coerceIn(30.0, 3000.0))
     }
 
+    /** What's closer than this isn't drawn. */
+    val near get() = max(0.5, away / 400)
+
     /** For the graphics chip, column by column: x and y from -1 to 1, and depth from -1 to 1. */
     fun matrix(): FloatArray {
-        val f = 1 / TAN
+        val f = 1 / lensTan
         val a = f / (width / height)
-        val near = max(0.5, away / 400)
         val far = 20000.0
         val c = (far + near) / (near - far)
         val d = 2 * far * near / (near - far)
@@ -96,6 +98,10 @@ internal data class Camera(val target: V3 = V3.ZERO, val away: Double = USUAL, /
     }
 
     companion object {
+        /** From [eye], looking [turn] clockwise from right and [tilt] up. */
+        fun from(eye: V3, turn: Double, tilt: Double, width: Double, height: Double, lensTan: Double) =
+            Camera(eye + V3(cos(turn) * cos(tilt), sin(tilt), sin(turn) * cos(tilt)), 1.0, atan2(-cos(turn), -sin(turn)), PI / 2 + tilt, width, height, lensTan)
+
         const val FARTHEST = 3000.0
         /** From (60, 60, 80) to the middle. */
         val USUAL = sqrt(60.0 * 60 + 60 * 60 + 80 * 80)

@@ -139,7 +139,6 @@ internal class RoomGuide(floor: Floor, private val room: Floor.Space, private va
         private fun shown(light: Double) = SCREEN[(light.coerceIn(0.0, 1.0) * 4096).toInt()]
 
         private val FLOOR = Paint(0xB89576)
-        private val CEILINGS = Paint(0xF5F3EF)
         private val GROUND_LIGHT = linear(0xB7B2A8)
         private val SUN = V(40.0, -30.0, 60.0).unit()
         private val SUN_COLOR = linear(0xFFF4E2)

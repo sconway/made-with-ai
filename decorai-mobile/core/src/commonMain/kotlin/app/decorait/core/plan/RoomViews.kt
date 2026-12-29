@@ -12,7 +12,7 @@ import kotlin.math.sign
 import kotlin.math.sin
 
 /** A plan in feet, for making a picture of a room: the web app's src/room3d/scene.js. */
-internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furniture: List<Piece>, /** The small spaces behind curves, as solid as the walls around them. */ val solids: List<List<Pt>> = emptyList(), /** How high it is. */ val ceiling: Double = USUAL_CEILING) {
+internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furniture: List<Piece>, /** The small spaces behind curves, as solid as the walls around them. */ val solids: List<List<Pt>> = emptyList(), /** How high it is. */ val ceiling: Double = USUAL_CEILING, /** The rooms as they were found, which is how the web lists them. */ val found: List<Space> = rooms) {
     class Space(val key: String, var name: String, val points: List<Pt>, val finish: Finish = Finish())
     class Hole(val type: String, val position: Double, val width: Double, val look: Look = Look()) {
         val door get() = if (type == "door") look.kind else null
@@ -43,7 +43,7 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
                 spaces.filter { it.solid }.map { it.points.map(::feet) }, plan.ceiling,
             )
             for (r in floor.rooms) if (r.name.isEmpty()) r.name = plan.labels.find { inside(feet(Pt(it.x, it.y)), r.points) }?.text ?: RoomViews.guessName(floor, r)
-            return Floor(floor.rooms.sortedByDescending { abs(area(it.points)) }, floor.walls, floor.furniture, floor.solids, floor.ceiling)
+            return Floor(floor.rooms.sortedByDescending { abs(area(it.points)) }, floor.walls, floor.furniture, floor.solids, floor.ceiling, floor.rooms)
         }
 
         /** Shorter than this, in feet, isn't a door or a wall. */

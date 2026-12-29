@@ -2161,6 +2161,49 @@ class CoreTest {
         app.plans.close(); assertNull(plan.scene)
     }
 
+    @Test fun walkingThrough() = planning {
+        app.plans.open3d(); app.plans.walk(still = true)
+        assertEquals(false to false, plan.canWalk to plan.walking)
+        app.plans.close3d()
+        app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260); wait()
+        app.plans.open3d()
+        val above = plan.scene!!
+        app.plans.walk(still = true)
+        assertTrue(plan.walking && plan.canWalk && plan.hint.startsWith("Drag to look around"))
+        assertEquals(listOf("Room") to "Room", plan.walkRooms.map { it.name } to plan.walkLabel)
+        assertEquals("Walking through the floor plan: Room", plan.described)
+        fun seen() = plan.scene!!.camera.toList()
+        // A finger looks around; one that hardly moves is a tap, which walks to the floor there.
+        val start = seen()
+        drag(100, 100, 160, 100); val looked = seen(); assertNotEquals(start, looked)
+        app.plans.press(100.0, 100.0); app.plans.moveTo(180.0, 150.0); app.plans.takeBack(); assertEquals(looked, seen())
+        app.plans.fit(); assertEquals(start, seen())
+        app.plans.press(plan.scene!!.width / 2, plan.scene!!.height * 0.8); app.plans.lift(plan.scene!!.width / 2, plan.scene!!.height * 0.8)
+        assertNotEquals(start, seen()); assertEquals("", plan.hint)
+        // One step and back is where it was, and walls stop it.
+        val here = seen(); app.plans.zoomIn(); assertNotEquals(here, seen())
+        repeat(50) { app.plans.zoomIn() }; val wall = seen(); app.plans.zoomIn(); assertEquals(wall, seen()); assertEquals("Room", plan.walkLabel)
+        app.plans.pinch(0.8, 100.0, 100.0, 0.0, 0.0); assertNotEquals(wall, seen())
+        app.plans.walkTo(plan.walkRooms.single().key); assertEquals(start, seen())
+        // It stays put as the view changes shape, and picks up on another floor.
+        app.plans.size(400.0, 500.0); assertEquals(400.0, plan.scene!!.width); app.plans.size(500.0, 500.0); assertEquals(start, seen())
+        app.plans.leaveWalk(); assertFalse(plan.walking); assertTrue(plan.walkRooms.isEmpty()); assertEquals(above.mesh.count, plan.scene!!.mesh.count)
+        app.plans.addFloor(true); assertTrue(plan.allFloors)
+        app.plans.walk(still = true); assertEquals(false to "2nd floor", plan.allFloors to plan.shownLabel)
+        assertEquals("Walking through 2nd floor: Room", plan.described)
+        app.plans.showFloor(plan.floors.last().id); assertTrue(plan.walking); assertEquals("Walking through 1st floor: Room", plan.described)
+        // Without a room left there's nothing to walk through.
+        app.plans.undo(); app.plans.undo(); app.plans.undo()
+        assertFalse(plan.walking)
+        app.plans.redo(); app.plans.redo(); app.plans.redo(); app.plans.leaveWalk()
+        // Gliding there takes a moment, and leaving stops it.
+        app.plans.walk(still = false); val from = seen()
+        app.plans.zoomIn(); assertEquals(from, seen()); wait(); assertNotEquals(from, seen())
+        app.plans.zoomOut(); app.plans.leaveWalk(); wait(); assertTrue(plan.scene != null && !plan.walking)
+        app.plans.walk(still = true); app.plans.close3d(); assertTrue(!plan.walking && plan.scene == null)
+        app.plans.walk(still = true); assertTrue(plan.walking); app.plans.selectAll(); assertTrue(!plan.walking && plan.picked != null)
+    }
+
     @Test fun drawingAPlan() = planning {
         assertEquals(listOf(true, true, PlanTool.WALL), listOf(plan.editing, plan.empty, plan.tool))
         app.plans.use(PlanTool.ROOM)

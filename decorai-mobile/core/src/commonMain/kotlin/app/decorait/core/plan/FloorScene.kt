@@ -12,15 +12,17 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sqrt
+import kotlin.math.tan
 
 /**
  * A floor in 3D, or a whole house of them stacked, seen from above and turned with a finger: the web app's live view
  * (src/room3d/live.js). Walls between the eye and the rooms are cut down, so the inside always shows.
  * It's all in quarters of a foot around [origin], which suits the [Camera].
  * @param floors the lowest first
+ * @param inside for walking through one: whole walls, ceilings, and the ground this far below; under zero it's a basement, with none to see
  */
-internal class FloorScene(floors: List<Floor>, origin: Pt? = null) {
-    constructor(floor: Floor, origin: Pt? = null) : this(listOf(floor), origin)
+internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val inside: Double? = null) {
+    constructor(floor: Floor, origin: Pt? = null, inside: Double? = null) : this(listOf(floor), origin, inside)
 
     /** An outside wall: whole, what's left when it's cut, and which way is out. */
     private class Cut(val whole: Triangles, val low: Triangles, val at: V3, val out: V3)
@@ -33,6 +35,9 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null) {
     private val high: V3
     private val steady = Triangles()
     private val clear = Triangles()
+    /** Around the house. */
+    private val outdoors = Triangles()
+    private val eye = min(EYE, floors[0].ceiling - 0.75) * FOOT
     private val cuts = mutableListOf<Cut>()
     private var made: Pair<List<Boolean>, BoardMesh>? = null
 
@@ -51,6 +56,11 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null) {
         }
         low = place(V(from.x - 0.25, from.y - 0.25, 0.0))
         high = place(V(to.x + 0.25, to.y + 0.25, top))
+        if (inside != null && inside >= 0) {
+            val color = DoubleArray(3) { shown(GRASS[it] * (1.7 + 2 * SUN.z * SUN_COLOR[it]) / PI) }
+            val (a, b, c, d) = listOf(-1 to -1, 1 to -1, 1 to 1, -1 to 1).map { (x, z) -> V3(x * 1000 * FOOT, (-0.3 - inside) * FOOT, z * 1000 * FOOT) }
+            for (p in listOf(a, b, c, a, c, d)) outdoors.add(p, color)
+        }
     }
 
     private fun place(p: V) = V3((p.x - origin.x) * FOOT, p.z * FOOT, (p.y - origin.y) * FOOT)
@@ -64,7 +74,7 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null) {
         private var into = steady
 
         fun build() {
-            val inside = floor.rooms.map { it.points } + floor.solids
+            val indoors = floor.rooms.map { it.points } + floor.solids
             for (w in floor.walls) {
                 val whole = Triangles()
                 val rest = Triangles()
@@ -77,8 +87,8 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null) {
                 val out = Pt(-(w.b.y - w.a.y) / length, (w.b.x - w.a.x) / length)
                 val middle = Pt((w.a.x + w.b.x) / 2, (w.a.y + w.b.y) / 2)
                 val step = w.thickness / 2 + 0.2
-                val (here, there) = listOf(1, -1).map { s -> Pt(middle.x + out.x * step * s, middle.y + out.y * step * s).let { p -> inside.any { inside(p, it) } } }
-                if (here == there) steady += whole
+                val (here, there) = listOf(1, -1).map { s -> Pt(middle.x + out.x * step * s, middle.y + out.y * step * s).let { p -> indoors.any { inside(p, it) } } }
+                if (here == there || inside != null) steady += whole
                 else cuts += Cut(whole, rest, place(V(middle.x, middle.y, 0.0)), (if (here) -1.0 else 1.0).let { V3(out.x * it, 0.0, out.y * it) })
             }
             val base = if (wells == null) 0.0 else -BETWEEN
@@ -96,6 +106,7 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null) {
                     ground(r.points, -0.05, WALL, holes)
                 }
                 ground(r.points, 0.0, r.finish.floor?.let { Paint(FloorPattern.hex(it.color)) } ?: OTHER_FLOOR, holes)
+                if (inside != null) ground(r.points, ceiling, CEILINGS, down = true)
             }
             for (f in floor.furniture) {
                 // The floor is open there already.
@@ -117,7 +128,9 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null) {
         override fun face(shape: List<V>, facing: V, paint: Paint) {
             val up = 0.5 * facing.z + 0.5
             val sun = max(0.0, facing.dot(SUN)) * 2
-            val color = DoubleArray(3) { shown(paint.color[it] * ((GROUND[it] + (1 - GROUND[it]) * up) * 1.7 + sun * SUN_COLOR[it]) / PI + (paint.glow?.get(it) ?: 0.0)) }
+            // Under a ceiling the sun does little: light from all around, and a little from one side so walls differ.
+            val lamp = 1.3 + 0.7 * max(0.0, facing.dot(SIDE))
+            val color = DoubleArray(3) { shown(paint.color[it] * ((GROUND[it] + (1 - GROUND[it]) * up) * 1.7 + if (inside != null) lamp else sun * SUN_COLOR[it]) / PI + (paint.glow?.get(it) ?: 0.0)) }
             val at = shape.map { place(V(it.x, it.y, it.z + lift)) }
             for (i in 1 until at.size - 1) for (p in listOf(at[0], at[i], at[i + 1])) into.add(p, color)
         }
@@ -127,7 +140,7 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null) {
     private fun mesh(camera: Camera): BoardMesh {
         val hidden = cuts.map { (camera.eye - it.at).dot(it.out) > 0 }
         made?.let { if (it.first == hidden) return it.second }
-        val parts = listOf(steady) + cuts.mapIndexed { i, c -> if (hidden[i]) c.low else c.whole } + clear
+        val parts = listOf(outdoors, steady) + cuts.mapIndexed { i, c -> if (hidden[i]) c.low else c.whole } + clear
         val all = FloatArray(parts.sumOf { it.size })
         var at = 0
         for (p in parts) { p.numbers.copyInto(all, at, 0, p.size); at += p.size }
@@ -135,6 +148,39 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null) {
     }
 
     fun seen(camera: Camera) = WoodView(mesh(camera), camera.matrix(), camera.width, camera.height, ground = false)
+
+    /** As someone in it sees it: a natural lens at eye level, and wide enough in a narrow view. */
+    fun from(p: Person, width: Double, height: Double): Camera {
+        val w = max(1.0, width)
+        val h = max(1.0, height)
+        val lens = (tan(35 * PI / 180) / (w / h)).coerceIn(tan(55 * PI / 360), tan(80 * PI / 360))
+        return Camera.from(place(V(p.at.x, p.at.y, 0.0)).copy(y = eye), p.turn, p.tilt, w, h, lens)
+    }
+
+    /** What's at a point of the picture, on the plan and up from the floor. The ground outside is nothing. */
+    fun hit(camera: Camera, x: Double, y: Double): V? {
+        val ray = camera.ray(x, y)
+        val mesh = mesh(camera)
+        // Someone in a doorway can be standing in the door.
+        val from = camera.near / ray.way.dot(camera.ahead)
+        fun corner(i: Int) = (i * BoardMesh.STRIDE).let { V3(mesh.corners[it].toDouble(), mesh.corners[it + 1].toDouble(), mesh.corners[it + 2].toDouble()) }
+        var near = Double.POSITIVE_INFINITY
+        for (i in outdoors.size / BoardMesh.STRIDE until mesh.count step 3) {
+            val a = corner(i)
+            val u = corner(i + 1) - a
+            val v = corner(i + 2) - a
+            val n = ray.way.cross(v)
+            val d = u.dot(n)
+            if (abs(d) < 1e-12) continue
+            val to = ray.from - a
+            val s = to.dot(n) / d
+            val m = to.cross(u)
+            val t = ray.way.dot(m) / d
+            val far = v.dot(m) / d
+            if (s >= 0 && t >= 0 && s + t <= 1 && far > from && far < near) near = far
+        }
+        return if (near.isInfinite()) null else ray.at(near).let { V(it.x / FOOT + origin.x, it.z / FOOT + origin.y, it.y / FOOT) }
+    }
 
     /** Far enough back that every corner of it is inside the picture. From the front, a little to the right, or [from] where it's seen now. */
     fun fit(width: Double, height: Double, from: Camera? = null): Camera {
@@ -175,6 +221,9 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null) {
         private val SUN = V(-0.55, 0.5, 1.5).unit()
         private val SUN_COLOR = FloorBlocks.linear(0xFFF1DC)
         private val GROUND = FloorBlocks.linear(0xCFC6B8)
+        private val GRASS = FloorBlocks.linear(0xC9CFC0)
+        private val SIDE = V(-0.5, 1.0, 0.6).unit()
+        private const val EYE = 5.25
         /** From the front too, but lower, to see in under each floor. */
         private val STACKED_ROUND = atan2(0.5, 0.9)
         private val STACKED_DOWN = acos(0.5 / sqrt(0.5 * 0.5 + 0.5 * 0.5 + 0.9 * 0.9))
@@ -182,7 +231,7 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null) {
         /** What's between one floor's ceiling and the next floor. */
         const val BETWEEN = 1.0
         /** From a floor to the one on it. */
-        private val Floor.storey get() = ceiling + BETWEEN
+        val Floor.storey get() = ceiling + BETWEEN
 
         /** Where stairs come up from the floor [below]: a hair inside their outline, so they clear the walls. */
         fun Floor.wells(below: Floor): List<List<Pt>> = below.furniture.filter { it.type == Plan.STAIRS && !it.down }.map { f ->

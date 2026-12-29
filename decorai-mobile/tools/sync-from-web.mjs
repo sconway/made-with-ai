@@ -45,6 +45,7 @@ const prompts = await web('prompts.js');
 const { SAMPLE_ROOMS } = await web('uploadStates.js');
 const reference = await web('referenceStyle.js');
 const room3d = await web('room3d/scene.js');
+const walker = await web('room3d/walk.js');
 const { ROOM_STYLES } = await web('room3d/dialog.js');
 const finishes = await web('room3d/finishes.js');
 
@@ -907,6 +908,28 @@ const floorRows = (() => {
     });
     return { states, points: [...points].join() };
   });
+  // Walking through a floor: where each room is entered, and where steps end up.
+  const walkTypes = ['sofa', 'area-rug', 'sectional', 'dining-table', 'queen-bed', 'floor-mat', 'chandelier', 'bookshelf', 'corner-desk'];
+  const walks = [
+    ...Array.from({ length: 14 }, (_, i) => {
+      const w = 900 + upTo(400), h = 700 + upTo(300), m = w * (0.4 + upTo(20) / 100);
+      const s = plan([[0, 0], [m, 0], [w, 0], [w, h], [m, h], [0, h]], [[0, 1, [['window', 0.5, 150]]], [1, 2], [2, 3], [3, 4, [['door', 0.5, 150]]], [4, 5], [5, 0], [1, 4, i % 4 ? [[['door', 'garage'][i % 2], 0.3 + upTo(40) / 100, 120 + upTo(80)]] : []]]);
+      s.furniture = Array.from({ length: i % 6 }, (_, j) => piece(walkTypes[(i + j * 3) % walkTypes.length], upTo(w - 200), upTo(h - 200), [0, 90, 30, 180, 215][upTo(5)]));
+      if (i % 3 === 0) s.furniture.push(flight(upTo(300), upTo(300), 150, 400, [0, 20, 90][upTo(3)]));
+      return s;
+    }),
+    ...curved.map((r) => r.state).filter((s) => s.furniture?.length),
+  ].map((state) => {
+    openPlan(state);
+    const built = editor('buildRenderPlan(arg)', (p, r) => room3d.inferRoomName(p, r) || ''), boxes = walker.solids(built);
+    const places = built.rooms.map((r) => { const p = walker.wayIn(built, boxes, r); return { key: r.key, in: [p.x, p.y, p.turn] }; });
+    const steps = Array.from({ length: 60 }, () => {
+      const from = places[upTo(places.length)].in, dx = (upTo(4000) - 2000) / 100, dy = (upTo(4000) - 2000) / 100, to = walker.walk(built, boxes, { x: from[0], y: from[1] }, dx, dy);
+      const p = { x: upTo(2600) / 100, y: upTo(2000) / 100 }, stands = walker.placeToStand(built, boxes, p);
+      return [from[0], from[1], dx, dy, to.x, to.y, walker.roomAt(built, to)?.key ?? '', p.x, p.y, ...(stands ? [stands.x, stands.y] : [])];
+    });
+    return { state, places, steps, boxes: boxes.length, names: walker.namedRooms(built).map((r) => [r.key, r.name]) };
+  });
   const outer = [...Object.values(planShapes), ...curved.map((r) => r.state)].map((state) => { openPlan(state); return { state, out: editor('outerWalls(walls, indoors()).map((w) => w.id)') }; });
   const sizes = [[150, 400], [400, 150], [200, 200], [100, 300]];
   const stairs = Array.from({ length: 200 }, (_, i) => {
@@ -918,7 +941,7 @@ const floorRows = (() => {
   });
   const names = [['1st floor'], ['1st floor', '2nd floor'], ['Basement', '1st floor'], ['Basement 2', 'Basement', 'Ground'], ['Ground', 'Loft'], ['1st floor', '3rd floor', 'Attic'], ['10th floor'], ['20th floor'], ['110th floor'], ['3rd floor', '1st floor', '2nd floor']]
     .map((list) => ({ list, out: editor('{ floors = arg.map((name, i) => ({ id: String(i), name, plan: null })); const r = [floorName(true), floorName(false)]; floors = [{ ...ONE_FLOOR }]; r; }', list) }));
-  return { saved, stacks, outer, stairs, names };
+  return { saved, stacks, walks, outer, stairs, names };
 })();
 
 // ── Furniture ──

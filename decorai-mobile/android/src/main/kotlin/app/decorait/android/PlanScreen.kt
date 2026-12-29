@@ -4,6 +4,7 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -394,17 +395,38 @@ private fun Paper(state: PlanState, plans: PlanModel, modifier: Modifier) {
         if (state.empty && !state.drawing && state.scene == null) Column(Modifier.align(Alignment.Center).padding(T.space6.dp), Arrangement.spacedBy(T.space1.dp), Alignment.CenterHorizontally) {
             Text("Start drawing, or trace a picture of a plan", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             Text(state.hint, color = Color(T.textSecondary), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
-        } else Text(state.hint, Modifier.align(Alignment.TopStart).padding(T.space2.dp).widthIn(max = 260.dp).background(Color.White.copy(alpha = 0.8f)), color = Color(T.textSecondary), style = MaterialTheme.typography.bodySmall)
-        Row(Modifier.align(Alignment.BottomStart).padding(T.space2.dp), Arrangement.spacedBy(T.space2.dp)) {
-            Floors(state, plans, Modifier)
-            val shown = state.scene != null
-            TextButton({ if (shown) plans.close3d() else plans.open3d() }, Modifier.height(48.dp).clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium).semantics { contentDescription = if (shown) "Back to the plan" else "3D view" }) { Text(if (shown) "Plan" else "3D") }
+        } else if (state.hint.isNotEmpty()) Text(state.hint, Modifier.align(Alignment.TopStart).padding(T.space2.dp).widthIn(max = 260.dp).background(Color.White.copy(alpha = 0.8f)), color = Color(T.textSecondary), style = MaterialTheme.typography.bodySmall)
+        Column(Modifier.align(Alignment.BottomStart).padding(T.space2.dp), Arrangement.spacedBy(T.space2.dp)) {
+            if (state.scene != null && state.canWalk) Walking(state, plans)
+            Row(horizontalArrangement = Arrangement.spacedBy(T.space2.dp)) {
+                Floors(state, plans, Modifier)
+                val shown = state.scene != null
+                TextButton({ if (shown) plans.close3d() else plans.open3d() }, Modifier.height(48.dp).clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium).semantics { contentDescription = if (shown) "Back to the plan" else "3D view" }) { Text(if (shown) "Plan" else "3D") }
+            }
         }
         Row(Modifier.align(Alignment.BottomEnd).padding(T.space2.dp).clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium), verticalAlignment = Alignment.CenterVertically) {
             if (state.drawing) TextButton(plans::stopDrawing) { Text("Done") }
-            IconButton(plans::zoomOut, Modifier.size(48.dp).semantics { contentDescription = "Zoom out" }) { Text("−", style = MaterialTheme.typography.titleLarge) }
-            IconButton(plans::zoomIn, Modifier.size(48.dp).semantics { contentDescription = "Zoom in" }) { Text("+", style = MaterialTheme.typography.titleLarge) }
-            TextButton(plans::fit) { Text("Fit") }
+            IconButton(plans::zoomOut, Modifier.size(48.dp).semantics { contentDescription = if (state.walking) "Step back" else "Zoom out" }) { Text(if (state.walking) "↓" else "−", style = MaterialTheme.typography.titleLarge) }
+            IconButton(plans::zoomIn, Modifier.size(48.dp).semantics { contentDescription = if (state.walking) "Step forward" else "Zoom in" }) { Text(if (state.walking) "↑" else "+", style = MaterialTheme.typography.titleLarge) }
+            if (!state.walking) TextButton(plans::fit) { Text("Fit") }
+        }
+    }
+}
+
+/** Into the floor at eye level and back out, and which room to stand in. */
+@Composable
+private fun Walking(state: PlanState, plans: PlanModel) = Row(horizontalArrangement = Arrangement.spacedBy(T.space2.dp)) {
+    val context = LocalContext.current
+    val box = Modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium)
+    TextButton({ if (state.walking) plans.leaveWalk() else plans.walk(still = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) }, box) { Text(if (state.walking) "View from above" else "Walk through") }
+    if (state.walking) Box {
+        var menu by remember { mutableStateOf(false) }
+        TextButton({ menu = true }, box.widthIn(max = 160.dp).semantics { contentDescription = "Room: ${state.walkLabel}" }) { Text(state.walkLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+        DropdownMenu(menu, { menu = false }) {
+            state.walkRooms.forEach { r ->
+                val here = r.key == state.walkRoom
+                DropdownMenuItem({ Text(r.name, fontWeight = if (here) FontWeight.SemiBold else null) }, { menu = false; plans.walkTo(r.key) }, Modifier.semantics { selected = here }, trailingIcon = if (here) ({ Text("✓", Modifier.clearAndSetSemantics {}) }) else null)
+            }
         }
     }
 }
@@ -422,7 +444,7 @@ private fun Floors(state: PlanState, plans: PlanModel, modifier: Modifier) = Box
         if (state.severalFloors) {
             @Composable fun floor(name: String, shown: Boolean, show: () -> Unit) =
                 DropdownMenuItem({ Text(name, fontWeight = if (shown) FontWeight.SemiBold else null) }, { menu = false; show() }, Modifier.semantics { selected = shown }, trailingIcon = if (shown) ({ Text("✓", Modifier.clearAndSetSemantics {}) }) else null)
-            if (state.scene != null) floor("All floors", state.allFloors, plans::showAllFloors)
+            if (state.scene != null && !state.walking) floor("All floors", state.allFloors, plans::showAllFloors)
             state.floors.forEach { f -> floor(f.name, f.shown && !state.allFloors) { plans.showFloor(f.id) } }
             HorizontalDivider()
         }

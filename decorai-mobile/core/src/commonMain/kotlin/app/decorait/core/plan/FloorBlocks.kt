@@ -165,6 +165,7 @@ internal abstract class FloorBlocks(protected val floor: Floor, private val stan
         val FRAME = Paint(0xFFFFFF)
         val LEAF = Paint(0xC8B08A)
         val CAP = Paint(0x5D564C)
+        val CEILINGS = Paint(0xF5F3EF)
         val OTHER_FLOOR = Paint(0xC4A888)
     }
 }

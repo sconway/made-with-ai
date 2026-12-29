@@ -78,7 +78,8 @@ internal class Plan {
     /** The one on screen. */
     var shown = ONLY.id; private set
     /** Saved where a plan with one floor has it, so an app that shows one floor shows this one. */
-    private var main = ONLY.id
+    /** The floor on the ground. */
+    var main = ONLY.id; private set
     val several get() = levels.size > 1
     val level get() = levels.first { it.id == shown }
     /** How high this floor's ceiling is, in feet. */

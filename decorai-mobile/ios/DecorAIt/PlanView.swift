@@ -331,7 +331,7 @@ private struct Paper: View {
         .clipped()
         .onGeometryChange(for: CGSize.self) { $0.size } action: { plans.model.size(width: $0.width, height: $0.height) }
         .overlay(alignment: .topLeading) {
-            if !blank { Text(state.hint).font(.footnote).secondary().padding(4).background(.white.opacity(0.8)).frame(maxWidth: 280, alignment: .leading).padding(4).allowsHitTesting(false).dynamicTypeSize(...DynamicTypeSize.xxxLarge) } // or it hides the plan
+            if !blank, !state.hint.isEmpty { Text(state.hint).font(.footnote).secondary().padding(4).background(.white.opacity(0.8)).frame(maxWidth: 280, alignment: .leading).padding(4).allowsHitTesting(false).dynamicTypeSize(...DynamicTypeSize.xxxLarge) } // or it hides the plan
         }
         .overlay {
             if blank {
@@ -342,13 +342,18 @@ private struct Paper: View {
                 .multilineTextAlignment(.center).padding(T.shared.space6.pt).allowsHitTesting(false)
             }
         }
-        .overlay(alignment: .bottomLeading) { HStack(spacing: 0) { FloorsMenu(plans: plans); solid } }
+        .overlay(alignment: .bottomLeading) {
+            VStack(alignment: .leading, spacing: 0) {
+                if state.scene != nil, state.canWalk { walking }
+                HStack(spacing: 0) { FloorsMenu(plans: plans); solid }
+            }
+        }
         .overlay(alignment: .bottomTrailing) {
             HStack(spacing: 0) {
                 if state.drawing { Button("Done") { plans.model.stopDrawing() }.buttonStyle(Pill(look: .plain)) }
-                Button { plans.model.zoomOut() } label: { Image(systemName: "minus").frame(width: 44, height: 44).contentShape(.rect) }.accessibilityLabel("Zoom out")
-                Button { plans.model.zoomIn() } label: { Image(systemName: "plus").frame(width: 44, height: 44).contentShape(.rect) }.accessibilityLabel("Zoom in")
-                Button("Fit") { plans.model.fit() }.buttonStyle(Pill(look: .plain))
+                Button { plans.model.zoomOut() } label: { Image(systemName: state.walking ? "arrow.down" : "minus").frame(width: 44, height: 44).contentShape(.rect) }.accessibilityLabel(state.walking ? "Step back" : "Zoom out")
+                Button { plans.model.zoomIn() } label: { Image(systemName: state.walking ? "arrow.up" : "plus").frame(width: 44, height: 44).contentShape(.rect) }.accessibilityLabel(state.walking ? "Step forward" : "Zoom in")
+                if !state.walking { Button("Fit") { plans.model.fit() }.buttonStyle(Pill(look: .plain)) }
             }
             .foregroundStyle(Color(token: T.shared.textPrimary))
             .background(.white.opacity(0.92), in: .rect(cornerRadius: T.shared.radiusMd.pt))
@@ -360,6 +365,28 @@ private struct Paper: View {
     }
 
     private var blank: Bool { state.empty && !state.drawing && state.scene == nil }
+
+    /// Into the floor at eye level and back out, and which room to stand in.
+    private var walking: some View {
+        HStack(spacing: T.shared.space2.pt) {
+            Button { if state.walking { plans.model.leaveWalk() } else { plans.model.walk(still: UIAccessibility.isReduceMotionEnabled) } } label: {
+                Text(state.walking ? "View from above" : "Walk through").font(.body.weight(.medium)).padding(.horizontal, T.shared.space3.pt).frame(minHeight: 44).contentShape(.rect)
+            }
+            .modifier(OnPaper())
+            if state.walking {
+                Menu {
+                    Picker("Room", selection: Binding { state.walkRoom ?? "" } set: { plans.model.walkTo(key: $0) }) { ForEach(state.walkRooms, id: \.key) { Text($0.name).tag($0.key) } }
+                        .pickerStyle(.inline).labelsHidden()
+                } label: {
+                    Label(state.walkLabel, systemImage: "door.left.hand.open").font(.body).lineLimit(1)
+                        .padding(.horizontal, T.shared.space2.pt).frame(minHeight: 44).frame(maxWidth: 180).fixedSize(horizontal: true, vertical: false).contentShape(.rect)
+                }
+                .menuOrder(.fixed).accessibilityLabel("Room: \(state.walkLabel)")
+                .modifier(OnPaper())
+            }
+        }
+        .padding(.leading, T.shared.space2.pt)
+    }
 
     /// To the floor in 3D, and back.
     private var solid: some View {
@@ -375,6 +402,16 @@ private struct Paper: View {
     }
 }
 
+/// A control lying on the plan.
+private struct OnPaper: ViewModifier {
+    func body(content: Content) -> some View {
+        content.foregroundStyle(Color(token: T.shared.textPrimary))
+            .background(.white.opacity(0.92), in: .rect(cornerRadius: T.shared.radiusMd.pt))
+            .overlay { RoundedRectangle(cornerRadius: T.shared.radiusMd.pt).strokeBorder(Color(token: T.shared.borderSubtle)) }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+    }
+}
+
 /// Which floor is on screen, and the others.
 private struct FloorsMenu: View {
     let plans: PlanStore
@@ -384,7 +421,7 @@ private struct FloorsMenu: View {
         Menu {
             if state.severalFloors {
                 Picker("Floor", selection: Binding { state.allFloors ? "" : state.floors.first { $0.shown }?.id ?? "" } set: { if $0.isEmpty { plans.model.showAllFloors() } else { plans.model.showFloor(id: $0) } }) {
-                    if state.scene != nil { Text("All floors").tag("") }
+                    if state.scene != nil, !state.walking { Text("All floors").tag("") }
                     ForEach(state.floors, id: \.id) { Text($0.name).tag($0.id) }
                 }
                 .pickerStyle(.inline).labelsHidden()

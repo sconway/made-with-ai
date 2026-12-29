@@ -104,6 +104,75 @@ class SceneTest {
         assertTrue(open > 6, "$open")
     }
 
+    @Test fun walkingIsAsOnTheWeb() {
+        val rows = Json.parseToJsonElement(CURVE_VECTORS).jsonObject.getValue("floors").jsonObject.getValue("walks").jsonArray.map { it.jsonObject }
+        assertTrue(rows.size > 14)
+        var all = 0
+        var same = 0
+        for ((i, row) in rows.withIndex()) {
+            val floor = Plan().also { assertTrue(it.restore(row.getValue("state").jsonObject)) }.let { Floor.of(it, it.wallThickness) }
+            val walker = Walker(floor)
+            assertEquals(row.getValue("boxes").jsonPrimitive.int, walker.blocks.size, "$i")
+            assertEquals(row.getValue("names").jsonArray.map { n -> n.jsonArray.map { it.jsonPrimitive.content }.let { it[0] to it[1] } }.toSet(), walker.rooms.toSet(), "$i")
+            for (p in row.getValue("places").jsonArray.map { it.jsonObject }) {
+                val key = p.getValue("key").jsonPrimitive.content
+                val (x, y, turn) = p.getValue("in").jsonArray.map { it.jsonPrimitive.double }
+                val got = walker.wayIn(walker.room(key)!!)
+                all++
+                if (abs(got.at.x - x) < 0.001 && abs(got.at.y - y) < 0.001 && kotlin.math.cos(got.turn - turn) > 0.999999) { same++; continue }
+                // The corners of a square room are as far from its middle as each other, so either will do.
+                val points = walker.room(key)!!.points
+                val middle = Walker.middleOf(points)
+                fun corner(p: Pt) = points.minBy { distance(it, p) }
+                assertTrue(corner(got.at) != corner(Pt(x, y)), "$i $key: $got, not $x $y $turn")
+                assertEquals(distance(corner(Pt(x, y)), middle), distance(corner(got.at), middle), 1e-6, "$i $key: $got, not $x $y $turn")
+            }
+            for (s in row.getValue("steps").jsonArray.map { it.jsonArray }) {
+                fun n(k: Int) = s[k].jsonPrimitive.double
+                val to = walker.walk(Pt(n(0), n(1)), n(2), n(3))
+                assertTrue(distance(to, Pt(n(4), n(5))) < 0.001, "$i: $to, not ${s[4]} ${s[5]}")
+                assertEquals(s[6].jsonPrimitive.content, walker.roomAt(to)?.key ?: "", "$i")
+                val stands = walker.stand(Pt(n(7), n(8)))
+                assertEquals(s.size > 9, stands != null, "$i: $s")
+                if (stands != null) assertTrue(distance(stands, Pt(n(9), n(10))) < 0.001, "$i: $stands")
+            }
+        }
+        assertTrue(same >= all * 0.7, "$same of $all")
+    }
+
+    @Test fun fromInside() {
+        val floor = floor(item("sofa"))
+        val scene = FloorScene(floor, inside = 0.0)
+        val eye = scene.from(Person(Pt(6.0, 15.0), -PI / 2, 0.0), 400.0, 600.0)
+        assertEquals(5.25, eye.eye.y / FloorScene.FOOT, 1e-6)
+        // Straight ahead is up the plan, with right to the right.
+        val ahead = eye.see(V3((6 - scene.origin.x) * 4, eye.eye.y, (2 - scene.origin.y) * 4))!!
+        assertTrue(abs(ahead.first - 200) < 1e-6 && abs(ahead.second - 300) < 1e-6)
+        assertTrue(eye.see(V3((9 - scene.origin.x) * 4, eye.eye.y, (2 - scene.origin.y) * 4))!!.first > 200)
+        // The wall opposite, the floor in front, the ceiling, and a sofa in the way.
+        val wall = scene.hit(eye, 200.0, 300.0)!!
+        assertTrue(wall.y in 0.0..0.5 && abs(wall.x - 6) < 0.01 && abs(wall.z - 5.25) < 0.01, "$wall")
+        val down = scene.from(Person(Pt(6.0, 15.0), -PI / 2, -0.8), 400.0, 600.0)
+        assertEquals(0.0, scene.hit(down, 200.0, 300.0)!!.z, 0.01)
+        assertEquals(floor.ceiling, scene.hit(scene.from(Person(Pt(6.0, 15.0), -PI / 2, 1.2), 400.0, 600.0), 200.0, 300.0)!!.z, 0.01)
+        assertTrue(scene.hit(scene.from(Person(Pt(3.5, 9.0), -PI / 2, -0.7), 400.0, 600.0), 200.0, 300.0)!!.z > 0.2)
+        // Nothing is cut down, whichever way they look, and the ground outside isn't somewhere to go.
+        assertEquals(scene.seen(eye).mesh.count, scene.seen(scene.from(Person(Pt(6.0, 15.0), 1.0), 400.0, 600.0)).mesh.count)
+        assertNull(scene.hit(scene.from(Person(Pt(6.0, 30.0), PI / 2, -0.5), 400.0, 600.0), 200.0, 300.0))
+        // A door they're standing in isn't drawn, so it isn't what they tap.
+        val doorway = Plan().also { assertTrue(it.restore(Json.parseToJsonElement("""{"corners":[{"id":"a","x":0,"y":0},{"id":"b","x":600,"y":0},{"id":"c","x":600,"y":500},{"id":"d","x":0,"y":500}],
+            "walls":[{"id":"1","startId":"a","endId":"b","openings":[]},{"id":"2","startId":"b","endId":"c","openings":[]},{"id":"3","startId":"c","endId":"d","openings":[{"id":"o","type":"door","position":0.5,"width":300,"kind":"sliding"}]},{"id":"4","startId":"d","endId":"a","openings":[]}],"furniture":[]}""").jsonObject)) }.let { Floor.of(it, it.wallThickness) }
+        val inDoor = FloorScene(doorway, inside = 0.0)
+        val seen = inDoor.hit(inDoor.from(Person(Pt(6.0, 9.9), -PI / 2, -0.7), 400.0, 600.0), 200.0, 300.0)!!
+        assertTrue(seen.z < 0.01 && seen.y < 5, "${seen.x} ${seen.y} ${seen.z}")
+        // From further in the glass is there, and stops a tap.
+        assertTrue(inDoor.hit(inDoor.from(Person(Pt(6.0, 8.0), PI / 2, 0.0), 400.0, 600.0), 200.0, 300.0)!!.z > 5)
+        // The ground is as far down as the floor is up, and a basement has none to see.
+        fun lowest(inside: Double) = FloorScene(floor, inside = inside).let { s -> s.seen(s.from(Person(Pt(6.0, 15.0), 0.0), 400.0, 600.0)).mesh.points().minOf { it[1] } / 4.0 }
+        assertEquals(listOf(-0.3, -9.3), listOf(0.0, 9.0).map { (lowest(it) * 10).let { n -> kotlin.math.round(n) / 10 } })
+        assertTrue(lowest(-9.0) > -0.2)
+    }
+
     @Test fun holesAreCutOutOfAnyShape() {
         val random = kotlin.random.Random(7)
         fun area(t: List<Triple<Pt, Pt, Pt>>) = t.sumOf { (a, b, c) -> abs(Floor.area(listOf(a, b, c))) }

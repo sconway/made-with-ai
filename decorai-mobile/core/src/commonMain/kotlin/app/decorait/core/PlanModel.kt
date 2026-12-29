@@ -24,6 +24,7 @@ import app.decorait.core.plan.PlanEditor
 import app.decorait.core.plan.PlanFengShui
 import app.decorait.core.plan.PlanFurniture
 import app.decorait.core.plan.PlanShape
+import app.decorait.core.plan.Person
 import app.decorait.core.plan.PlanTool
 import app.decorait.core.plan.PlanUnit
 import app.decorait.core.plan.Pt
@@ -32,6 +33,7 @@ import app.decorait.core.plan.RefImage
 import app.decorait.core.plan.SCALE
 import app.decorait.core.plan.Snaps
 import app.decorait.core.plan.USUAL_WALL
+import app.decorait.core.plan.Walker
 import app.decorait.core.plan.around
 import app.decorait.core.plan.bounds
 import app.decorait.core.plan.distance
@@ -76,9 +78,14 @@ import okio.FileSystem
 import okio.IOException
 import okio.Path
 import kotlin.io.encoding.Base64
+import kotlin.math.PI
+import kotlin.math.atan
+import kotlin.math.cos
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** The plan on this phone, so closing the app loses nothing. */
@@ -115,6 +122,9 @@ data class PickedPart(
     /** How tall a door or window is, and how far off the floor a window starts, as they'd be typed. */
     val tall: String? = null, val sill: String? = null,
 )
+
+/** A room to stand in, in 3D. */
+data class WalkRoom(val key: String, val name: String)
 
 /** A floor of the plan. */
 data class PlanFloor(val id: String, val name: String, val shown: Boolean)
@@ -196,6 +206,13 @@ data class PlanState(
     val scene: WoodView? = null,
     /** In 3D: all the floors are there, stacked. Picking one shows it by itself. */
     val allFloors: Boolean = false,
+    /** There's a room on this floor to walk through. */
+    val canWalk: Boolean = false,
+    /** In 3D: at eye level, inside. Dragging looks around, and a tap on the floor walks there. */
+    val walking: Boolean = false,
+    /** While walking: this floor's rooms, and which one it is; null in a doorway or outside. */
+    val walkRooms: List<WalkRoom> = emptyList(),
+    val walkRoom: String? = null,
     /** For a screen reader. */
     val described: String = "",
 
@@ -215,6 +232,7 @@ data class PlanState(
     val floorLabel get() = if (severalFloors) floors.first { it.shown }.name else "Floors"
     /** The same in 3D, where they can all be on screen. */
     val shownLabel get() = if (allFloors) "All floors" else floorLabel
+    val walkLabel get() = walkRooms.find { it.key == walkRoom }?.name ?: "Rooms"
     val ceilingLabel get() = if (severalFloors) "Ceiling height, $floorLabel" else "Ceiling height"
     val zoomLabel get() = "${(zoom * 100).roundToInt()}%"
     val listTitle get() = if (!signedIn) "Sign in to draw floor plans" else if (failed) "Your floor plans didn’t load" else "No saved layouts yet"
@@ -415,7 +433,7 @@ class PlanModel internal constructor(
 
     private var view = 0.0 to 0.0
     /** Picking something makes the panel below grow. The plan mustn't jump under the finger, so it waits. */
-    fun size(width: Double, height: Double) { view = width to height; if (began3d == null) camera = camera?.let { c -> if (turned) c.copy(width = max(1.0, width), height = max(1.0, height)) else scene?.fit(width, height, c) }; if (!began) { editor.setView(width, height); show() } }
+    fun size(width: Double, height: Double) { view = width to height; if (began3d == null) camera = camera?.let { c -> person?.let { p -> scene?.from(p, width, height) } ?: if (turned) c.copy(width = max(1.0, width), height = max(1.0, height)) else scene?.fit(width, height, c) }; if (!began) { editor.setView(width, height); show() } }
     private fun settle() { began = false; editor.setView(view.first, view.second) }
     /** A room's panel is tall, and opening it moves the plan: not until it's clear there's no second tap, to name the room, on its way. */
     private var waits = false
@@ -428,11 +446,11 @@ class PlanModel internal constructor(
         opening = scope.launch { delay(SECOND_TAP); waits = false; show() }
     }
 
-    fun press(x: Double, y: Double) { camera?.let { began3d = Triple(it, x, y); return }; finishTyping(); opening?.cancel(); began = true; editor.press(x, y); show() }
-    fun moveTo(x: Double, y: Double) { if (camera != null) began3d?.let { (c, a, b) -> return look(c.orbit(x - a, y - b)) }; if (began) { editor.moveTo(x, y); show() } }
+    fun press(x: Double, y: Double) { camera?.let { began3d = Triple(it, x, y); lookedFrom = person; tap = true; return }; finishTyping(); opening?.cancel(); began = true; editor.press(x, y); show() }
+    fun moveTo(x: Double, y: Double) { if (camera != null) began3d?.let { (c, a, b) -> return if (person != null) lookAround(x - a, y - b) else look(c.orbit(x - a, y - b)) }; if (began) { editor.moveTo(x, y); show() } }
 
     fun lift(x: Double, y: Double) {
-        if (camera != null) { moveTo(x, y); began3d = null; return }
+        if (camera != null) { moveTo(x, y); if (person != null && began3d != null && tap) goTo(x, y); began3d = null; return }
         if (!began) return
         val again = tapped
         tapped = null
@@ -448,11 +466,11 @@ class PlanModel internal constructor(
     }
 
     /** A second finger came down, or the touch was taken away. */
-    fun takeBack() { if (camera != null) { began3d?.let { look(it.first) }; began3d = null; return }; waits = false; editor.takeBack(); settle(); show() }
-    fun pinch(by: Double, x: Double, y: Double, dx: Double, dy: Double) { camera?.let { return look(it.pan(dx, dy).zoom(by)) }; editor.pan(dx, dy); editor.zoom(by, x, y); show() }
-    fun zoomIn() { camera?.let { return look(it.zoom(1.25)) }; editor.zoom(1.25); show() }
-    fun zoomOut() { camera?.let { return look(it.zoom(0.8)) }; editor.zoom(0.8); show() }
-    fun fit() { if (camera != null) { turned = false; scene?.let { camera = it.fit(view.first, view.second) }; show(); return }; editor.fit(); show() }
+    fun takeBack() { if (camera != null) { if (person != null) lookedFrom?.let { p -> went(person!!.copy(turn = p.turn, tilt = p.tilt)) } else began3d?.let { look(it.first) }; began3d = null; return }; waits = false; editor.takeBack(); settle(); show() }
+    fun pinch(by: Double, x: Double, y: Double, dx: Double, dy: Double) { if (person != null) { lookedFrom = person; tap = false; lookAround(dx, dy); return step(ln(by) * 6, glides = false) }; camera?.let { return look(it.pan(dx, dy).zoom(by)) }; editor.pan(dx, dy); editor.zoom(by, x, y); show() }
+    fun zoomIn() { if (person != null) return step(STEP); camera?.let { return look(it.zoom(1.25)) }; editor.zoom(1.25); show() }
+    fun zoomOut() { if (person != null) return step(-STEP); camera?.let { return look(it.zoom(0.8)) }; editor.zoom(0.8); show() }
+    fun fit() { if (person != null) return walkTo(_state.value.walkRoom); if (camera != null) { turned = false; scene?.let { camera = it.fit(view.first, view.second) }; show(); return }; editor.fit(); show() }
 
     // ── In 3D ───────────────────────────────────────────────────────────────
 
@@ -480,12 +498,127 @@ class PlanModel internal constructor(
         show()
     }
 
+    // At eye level. The rules are Walker's; the web's are in src/room3d/live.js.
+    /** Someone's walking through the floor on screen, or about to. */
+    private var walking = false
+    private var person: Person? = null
+    private var walker: Walker? = null
+    /** Where they came in, to say how to get about until they have. */
+    private var cameIn: Pt? = null
+    private var lookedFrom: Person? = null
+    /** The finger hasn't gone anywhere yet. */
+    private var tap = false
+    private var glide: Job? = null
+    /** Things that move are unwelcome: go there at once. */
+    private var still = false
+
+    /** Into the biggest room of the floor on screen. @param still the phone is set to show less motion */
+    fun walk(still: Boolean) {
+        if (camera == null) open3d()
+        if (!_state.value.canWalk) return
+        this.still = still
+        walking = true
+        built = null
+        person = null
+        show()
+    }
+
+    /** Stand in a room, by its key, or else in the biggest one. */
+    fun walkTo(key: String?) {
+        val w = walker ?: return
+        glide?.cancel()
+        val to = w.wayIn(w.room(key) ?: w.biggest ?: return)
+        cameIn = to.at
+        went(to)
+    }
+
+    /** Back to seeing it from above. */
+    fun leaveWalk() { endWalk(); show() }
+    private fun endWalk() { glide?.cancel(); walking = false; person = null; walker = null; scene = null; built = null; turned = false }
+
+    /** They've moved or turned. */
+    private fun went(to: Person) {
+        person = to
+        val c = scene?.from(to, view.first, view.second) ?: return
+        camera = c
+        _state.update { it.copy(scene = scene?.seen(c)).walked() }
+    }
+    private fun PlanState.walked(): PlanState {
+        val at = person?.at ?: return copy(walking = false, walkRooms = emptyList(), walkRoom = null)
+        val new = copy(walking = true, walkRooms = walker!!.rooms.map { (key, name) -> WalkRoom(key, name) }, walkRoom = walker!!.roomAt(at)?.key, hint = if (at == cameIn) "Drag to look around · tap the floor to walk there" else "")
+        return new.copy(described = "Walking through ${if (severalFloors) floorLabel else "the floor plan"}" + if (new.walkRoom != null) ": ${new.walkLabel}" else "")
+    }
+
+    private fun lookAround(dx: Double, dy: Double) {
+        val from = lookedFrom ?: return
+        if (tap && dx * dx + dy * dy < 36) return
+        tap = false
+        // As far as the finger goes across the picture.
+        val each = 2 * atan(camera!!.lensTan) / max(1.0, view.second)
+        went(person!!.copy(turn = (from.turn - dx * each) % (2 * PI), tilt = (from.tilt + dy * each).coerceIn(-1.2, 1.2)))
+    }
+
+    /** Ahead, or back, as far as there's room to. */
+    private fun step(feet: Double, glides: Boolean = true) {
+        val p = person ?: return
+        val to = walker!!.walk(p.at, cos(p.turn) * feet, sin(p.turn) * feet)
+        if (glides) glideTo(to, 0.3) else { glide?.cancel(); went(p.copy(at = to)) }
+    }
+
+    /** To the floor at this point of the picture, if that's what is there. */
+    private fun goTo(x: Double, y: Double) {
+        val hit = scene?.hit(camera!!, x, y)?.takeIf { it.z < 0.15 } ?: return
+        val to = walker!!.stand(Pt(hit.x, hit.y)) ?: return
+        if (distance(to, Pt(hit.x, hit.y)) <= 2) glideTo(to, min(1.6, 0.35 + distance(to, person!!.at) / 12))
+    }
+
+    private fun glideTo(to: Pt, seconds: Double) {
+        glide?.cancel()
+        val from = person!!.at
+        if (still) return went(person!!.copy(at = to))
+        glide = scope.launch {
+            val frames = max(1, (seconds * 1000 / FRAME).roundToInt())
+            for (i in 1..frames) {
+                delay(FRAME)
+                val t = (i.toDouble() / frames).let { it * it * (3 - 2 * it) }
+                went((person ?: return@launch).copy(at = if (i == frames) to else Pt(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)))
+            }
+        }
+    }
+
+    /** The floor someone's walking on, as the plan is now. False: there's no room left to stand in. */
+    private fun buildInside(): Boolean {
+        val plan = editor.plan
+        val now = editor.revision to "in ${plan.shown}"
+        if (now == built) return true
+        val floor = Floor.of(plan, editor.usualWall)
+        if (floor.rooms.isEmpty()) return false
+        val same = now.second == built?.second
+        built = now
+        glide?.cancel()
+        val w = Walker(floor)
+        walker = w
+        // How far off the ground it is: up from the main floor, or down.
+        val all = plan.levels.map { it.id }
+        val here = all.indexOf(plan.shown)
+        val main = all.indexOf(plan.main)
+        val up = if (here == main) 0.0 else editor.allFloors().subList(min(here, main), max(here, main)).sumOf { it.ceiling + FloorScene.BETWEEN }
+        val made = FloorScene(floor, inside = if (here < main) -up else up)
+        scene = made
+        val stays = person?.takeIf { same }?.let { p -> w.stand(p.at)?.let { p.copy(at = it) } }
+        val to = stays ?: w.wayIn(w.biggest!!)
+        if (stays == null) cameIn = to.at
+        person = to
+        camera = made.from(to, view.first, view.second)
+        return true
+    }
+
     /** The whole house, in 3D. */
     fun showAllFloors() { stacks = true; show() }
 
     /** Back to the plan. */
     fun close3d() { leave3d(); show() }
-    private fun leave3d() { camera = null; scene = null; built = null; began3d = null }
+    private fun leave3d() { endWalk(); camera = null; scene = null; built = null; began3d = null }
 
     private fun look(from: Camera) { if (from != camera) { camera = from; turned = true; _state.update { it.copy(scene = scene?.seen(from)) } } }
 
@@ -494,6 +627,7 @@ class PlanModel internal constructor(
         if (camera == null) return
         // What's picked is worked on in the plan.
         if (editor.picked.isNotEmpty() || editor.drawing) return leave3d()
+        if (walking) { if (buildInside()) return; endWalk() }
         val all = stacks && editor.plan.several
         val now = editor.revision to if (all) "" else editor.plan.shown
         val was = built?.second
@@ -929,13 +1063,13 @@ class PlanModel internal constructor(
                 name = e.kept.name, unit = plan.unit,
                 working = if (plan.blank && id == null) null else it.copy(name = e.kept.name).title,
                 blank = plan.blank, floors = plan.levels.asReversed().map { l -> PlanFloor(l.id, l.name, l.id == plan.shown) }, showsUnder = e.showsUnder, underLabel = if (plan.below != null) "Show the floor below faintly" else "Show the floor above faintly",
-                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = if (seen == null) e.hint else if (nothing) "Draw a room and it appears here." else "Drag to turn it · use two fingers to move and zoom", scene = seen, allFloors = seen != null && stacks && plan.several, doorToPlace = e.doorToPlace.takeIf { _ -> e.tool == PlanTool.DOOR }, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
+                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = if (seen == null) e.hint else if (nothing) "Draw a room and it appears here." else "Drag to turn it · use two fingers to move and zoom", scene = seen, allFloors = seen != null && stacks && plan.several && !walking, canWalk = rooms > 0, doorToPlace = e.doorToPlace.takeIf { _ -> e.tool == PlanTool.DOOR }, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
                 picked = picked(), room = shown?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" }, finish = shown?.let { r -> Finish.of(plan.roomFinishes[r.key]).let { RoomFinish(it.floor, it.wall) } },
                 snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = (e.usualWall * 24 / SCALE).roundToInt(), wallLabel = wallLabel(e.usualWall / SCALE, plan.unit),
                 ceiling = if (plan.hasCeiling) Measure.length(plan.ceiling, plan.unit) else "", usualCeiling = Measure.length(USUAL_CEILING, plan.unit),
                 back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions, tapped), zoom = e.zoom, panX = e.panX, panY = e.panY,
                 described = if (seen != null && stacks && plan.several) "3D view of all ${plan.levels.size} floors" else (if (seen != null) "3D view. " else "") + (if (plan.several) "${plan.level.name}: floor plan with" else "Floor plan with") + " ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture",
-            )
+            ).walked()
         }
     }
 
@@ -1032,6 +1166,9 @@ class PlanModel internal constructor(
         const val TRACED = 2000
         /** How long a second tap can take. */
         private const val SECOND_TAP = 350L
+        /** Feet at a time while walking, and how often it's drawn on the way there, in ms. */
+        private const val STEP = 2.0
+        private const val FRAME = 16L
         const val SETTLE = 600L
         /** 4000 × 4000, about 64 MB while it's drawn. */
         const val MOST_PIXELS = 16_000_000.0
