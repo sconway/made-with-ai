@@ -82,6 +82,7 @@ import okio.Path
 import kotlin.io.encoding.Base64
 import kotlin.math.PI
 import kotlin.math.atan
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
@@ -450,12 +451,19 @@ class PlanModel internal constructor(
         opening = scope.launch { delay(SECOND_TAP); waits = false; show() }
     }
 
-    fun press(x: Double, y: Double) { camera?.let { began3d = Triple(it, x, y); lookedFrom = person; tap = true; return }; finishTyping(); opening?.cancel(); began = true; editor.press(x, y); show() }
-    fun moveTo(x: Double, y: Double) { if (camera != null) began3d?.let { (c, a, b) -> return if (person != null) lookAround(x - a, y - b) else look(c.orbit(x - a, y - b)) }; if (began) { editor.moveTo(x, y); show() } }
+    fun press(x: Double, y: Double) { camera?.let { began3d = Triple(it, x, y); lookedFrom = person; tap = true; return }; finishTyping(); opening?.cancel(); began = true; if (hold(x, y)) return; editor.press(x, y); show() }
+    fun moveTo(x: Double, y: Double) { if (camera != null) began3d?.let { (c, a, b) -> return if (person != null) lookAround(x - a, y - b) else look(c.orbit(x - a, y - b)) }; held?.let { return drag(it, x, y) }; if (began) { editor.moveTo(x, y); show() } }
 
     fun lift(x: Double, y: Double) {
         if (camera != null) { moveTo(x, y); if (person != null && began3d != null && tap) goTo(x, y); began3d = null; return }
         if (!began) return
+        held?.let { h ->
+            drag(h, x, y)
+            held = null
+            if (h.moved) { settle(); return show() }
+            // Only a tap: that's for what's under it.
+            editor.press(h.x, h.y)
+        }
         val again = tapped
         tapped = null
         waits = false
@@ -470,7 +478,7 @@ class PlanModel internal constructor(
     }
 
     /** A second finger came down, or the touch was taken away. */
-    fun takeBack() { if (camera != null) { if (person != null) lookedFrom?.let { p -> went(person!!.copy(turn = p.turn, tilt = p.tilt)) } else began3d?.let { look(it.first) }; began3d = null; return }; waits = false; editor.takeBack(); settle(); show() }
+    fun takeBack() { if (camera != null) { if (person != null) lookedFrom?.let { p -> went(person!!.copy(turn = p.turn, tilt = p.tilt)) } else began3d?.let { look(it.first) }; began3d = null; return }; waits = false; held?.let { left = editor.plan.shown to it.from; held = null } ?: editor.takeBack(); settle(); show() }
     fun pinch(by: Double, x: Double, y: Double, dx: Double, dy: Double) { if (person != null) { lookedFrom = person; tap = false; lookAround(dx, dy); return step(ln(by) * 6, glides = false) }; camera?.let { return look(it.pan(dx, dy).zoom(by)) }; editor.pan(dx, dy); editor.zoom(by, x, y); show() }
     fun zoomIn() { if (person != null) return step(STEP); camera?.let { return look(it.zoom(1.25)) }; editor.zoom(1.25); show() }
     fun zoomOut() { if (person != null) return step(-STEP); camera?.let { return look(it.zoom(0.8)) }; editor.zoom(0.8); show() }
@@ -517,6 +525,7 @@ class PlanModel internal constructor(
     /** Where they were when they stopped walking, and on which floor: it's marked on the plan, and walking goes on from there. */
     private var left: Pair<String, Person>? = null
     private var marked: Pair<Any, Pair<Person, String?>?>? = null
+    private var stands: Pair<Any, Walker?>? = null
     /** The finger hasn't gone anywhere yet. */
     private var tap = false
     private var glide: Job? = null
@@ -558,7 +567,7 @@ class PlanModel internal constructor(
 
     /** Back to seeing it from above. */
     fun leaveWalk() { endWalk(); show() }
-    private fun endWalk() { glide?.cancel(); person?.let { left = walksOn to it }; walking = false; person = null; walker = null; scene = null; built = null; turned = false }
+    private fun endWalk() { glide?.cancel(); person?.let { left = walksOn to it; tells = true }; walking = false; person = null; walker = null; scene = null; built = null; turned = false }
 
     /** Where someone who was walking on this floor is, as the plan is now, and the room's name, or null if that's no longer a place to stand. */
     private fun standing(): Pair<Person, String?>? {
@@ -566,12 +575,60 @@ class PlanModel internal constructor(
         val (_, p) = left?.takeIf { it.first == plan.shown } ?: return null
         val now = Triple(editor.revision, plan.shown, p)
         marked?.let { if (it.first == now) return it.second }
-        val floor = Floor.of(plan, editor.usualWall)
-        val w = if (floor.rooms.isEmpty()) null else Walker(floor)
+        val w = standsOn()
         val at = w?.stand(p.at)?.takeIf { distance(it, p.at) <= 2 }
         return at?.let { p.copy(at = it) to w.roomAt(it)?.let { r -> w.rooms.find { (key, _) -> key == r.key }?.second } }.also { marked = now to it }
     }
-    private fun unmark() { left = null; marked = null }
+    private fun unmark() { left = null; marked = null; stands = null; held = null; tells = false }
+
+    /** Where there's room to stand on the floor on screen, or null without a room. */
+    private fun standsOn(): Walker? {
+        val now = editor.revision to editor.plan.shown
+        stands?.let { if (it.first == now) return it.second }
+        return Floor.of(editor.plan, editor.usualWall).let { if (it.rooms.isEmpty()) null else Walker(it) }.also { stands = now to it }
+    }
+
+    // On the plan, a finger on the dot moves it, and one on the cone turns it.
+    /** @param turns the cone, not the dot */
+    private class Held(val from: Person, val x: Double, val y: Double, val turns: Boolean, var moved: Boolean = false)
+    private var held: Held? = null
+    /** They've just come back to the plan, and may not know. */
+    private var tells = false
+    /** What's picked is what a finger is for. */
+    private val movable get() = editor.tool == PlanTool.SELECT && editor.picked.isEmpty()
+
+    private fun onView(p: Pt) = Pt(p.x * SCALE * editor.zoom + editor.panX, p.y * SCALE * editor.zoom + editor.panY)
+
+    private fun hold(x: Double, y: Double): Boolean {
+        tells = false
+        val p = (if (movable) standing()?.first else null) ?: return false
+        val at = onView(p.at)
+        val far = distance(x, y, at.x, at.y)
+        val knob = distance(x, y, at.x + PlanDrawer.LOOK * cos(p.turn), at.y + PlanDrawer.LOOK * sin(p.turn))
+        if (min(far, knob) > FINGER) return false
+        held = Held(p, x, y, turns = knob < far)
+        show()
+        return true
+    }
+
+    private fun drag(h: Held, x: Double, y: Double) {
+        if (!h.moved && distance(x, y, h.x, h.y) < 6) return
+        h.moved = true
+        val at = onView(h.from.at)
+        val to = if (h.turns) {
+            fun way(x: Double, y: Double) = atan2(y - at.y, x - at.x)
+            // Right on the dot there's no way to look.
+            if (distance(x, y, at.x, at.y) < 6) return
+            h.from.copy(turn = (h.from.turn + way(x, y) - way(h.x, h.y)) % (2 * PI))
+        } else {
+            val by = SCALE * editor.zoom
+            val wants = Pt(h.from.at.x + (x - h.x) / by, h.from.at.y + (y - h.y) / by)
+            // Beside what's in the way. Off the plan it waits where it last could be.
+            h.from.copy(at = standsOn()?.stand(wants)?.takeIf { distance(it, wants) <= 2 } ?: return)
+        }
+        left = editor.plan.shown to to
+        show()
+    }
 
     /** They've moved or turned. */
     private fun went(to: Person) {
@@ -1119,11 +1176,11 @@ class PlanModel internal constructor(
                 name = e.kept.name, unit = plan.unit,
                 working = if (plan.blank && id == null) null else it.copy(name = e.kept.name).title,
                 blank = plan.blank, floors = plan.levels.asReversed().map { l -> PlanFloor(l.id, l.name, l.id == plan.shown) }, showsUnder = e.showsUnder, underLabel = if (plan.below != null) "Show the floor below faintly" else "Show the floor above faintly",
-                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = if (seen == null) e.hint else if (nothing) "Draw a room and it appears here." else "Drag to turn it · use two fingers to move and zoom", scene = seen, allFloors = seen != null && stacks && plan.several && !walking, canWalk = rooms > 0, doorToPlace = e.doorToPlace.takeIf { _ -> e.tool == PlanTool.DOOR }, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
+                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = if (seen == null) (if (tells && here != null && movable) "Drag the dot to move where you stand · drag the cone to look another way" else e.hint) else if (nothing) "Draw a room and it appears here." else "Drag to turn it · use two fingers to move and zoom", scene = seen, allFloors = seen != null && stacks && plan.several && !walking, canWalk = rooms > 0, doorToPlace = e.doorToPlace.takeIf { _ -> e.tool == PlanTool.DOOR }, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
                 picked = picked(), room = shown?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" }, finish = shown?.let { r -> Finish.of(plan.roomFinishes[r.key]).let { RoomFinish(it.floor, it.wall) } },
                 snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = (e.usualWall * 24 / SCALE).roundToInt(), wallLabel = wallLabel(e.usualWall / SCALE, plan.unit),
                 ceiling = if (plan.hasCeiling) Measure.length(plan.ceiling, plan.unit) else "", usualCeiling = Measure.length(USUAL_CEILING, plan.unit),
-                back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions, tapped, here?.first), zoom = e.zoom, panX = e.panX, panY = e.panY,
+                back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions, tapped, here?.first, movable), zoom = e.zoom, panX = e.panX, panY = e.panY,
                 described = if (seen != null && stacks && plan.several) "3D view of all ${plan.levels.size} floors" else (if (seen != null) "3D view. " else "") + (if (plan.several) "${plan.level.name}: floor plan with" else "Floor plan with") + " ${count(plan.walls.size, "wall")}, ${count(rooms, "room")} and ${count(plan.furniture.size, "piece")} of furniture" + if (here == null) "" else ". Where you were walking is marked" + (here.second?.let { name -> ": $name" } ?: ""),
             ).walked()
         }
@@ -1226,6 +1283,8 @@ class PlanModel internal constructor(
         /** Feet at a time while walking, and how often it's drawn on the way there, in ms. */
         private const val STEP = 2.0
         private const val FRAME = 16L
+        /** How near a finger has to be to where someone stands, in the view's points. */
+        private const val FINGER = 22.0
         const val SETTLE = 600L
         /** 4000 × 4000, about 64 MB while it's drawn. */
         const val MOST_PIXELS = 16_000_000.0

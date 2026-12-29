@@ -179,7 +179,7 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
     }
 
     /** What's over the plan on the screen: words and measures big enough to read, the frame, and what's being drawn. */
-    fun over(e: PlanEditor, dimensions: Boolean, /** The room last tapped. */ room: Room? = null, /** Whoever's walking through it, in feet. */ person: Person? = null): List<PlanShape> = Sketch().apply {
+    fun over(e: PlanEditor, dimensions: Boolean, /** The room last tapped. */ room: Room? = null, /** Whoever's walking through it, in feet. */ person: Person? = null, /** A finger can move and turn them. */ moves: Boolean = false): List<PlanShape> = Sketch().apply {
         val px = 1 / e.zoom
         if (room != null && e.picked.isEmpty()) shape(room.points, stroke = PICKED, width = 2 * px)
         for (r in rooms) {
@@ -193,8 +193,9 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         person?.let { p ->
             val x = p.at.x * SCALE
             val y = p.at.y * SCALE
-            path(Sketch.arc(x, y, 36 * px, p.turn - SIGHT, 2 * SIGHT) + listOf(1.0, x, y, 4.0), PICKED and 0x4DFFFFFF)
+            path(Sketch.arc(x, y, LOOK * px, p.turn - SIGHT, 2 * SIGHT) + listOf(1.0, x, y, 4.0), PICKED and 0x4DFFFFFF)
             circle(x, y, 8 * px, PICKED, WHITE, 2.5 * px)
+            if (moves) circle(x + LOOK * px * cos(p.turn), y + LOOK * px * sin(p.turn), 4.5 * px, WHITE, PICKED, 1.5 * px)
         }
 
         val show = e.preview()
@@ -269,6 +270,8 @@ internal class PlanDrawer(private val plan: Plan, private val usualWall: Double,
         /** hsl(hue 55% 94%): a pale floor, another for each room. */
         /** Either side of where they look. */
         private const val SIGHT = 0.5
+        /** How far the cone reaches, in the view's points. */
+        const val LOOK = 36.0
         private fun tint(hue: Int): Long {
             val a = 0.55 * 0.06
             fun part(n: Int): Long { val k = (n + hue / 30.0) % 12; return jsRound(255 * (0.94 - a * max(-1.0, min(k - 3, min(9 - k, 1.0))))).toLong() }

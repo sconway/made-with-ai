@@ -23,6 +23,8 @@ import okio.ByteString.Companion.toByteString
 import okio.Path.Companion.toPath
 import okio.fakefilesystem.FakeFileSystem
 import kotlin.math.atan2
+import kotlin.math.sin
+import kotlin.math.cos
 import kotlin.io.encoding.Base64
 import kotlin.test.*
 
@@ -2205,23 +2207,25 @@ class CoreTest {
         app.plans.walk(still = true); assertTrue(plan.walking); app.plans.selectAll(); assertTrue(!plan.walking && plan.picked != null)
     }
 
+    /** Where the dot for someone walking is and the way it looks, in the view's points. */
+    private fun mark(plan: PlanState): Triple<Double, Double, Double>? {
+        val i = plan.over.indexOfFirst { it is PlanPath && it.fill == 0x4D4F46E5L }
+        if (i < 0) return null
+        val dot = plan.over[i + 1] as PlanPath
+        val cone = plan.over[i] as PlanPath
+        assertEquals(0xFF4F46E5 to 0xFFFFFFFF, dot.fill to dot.stroke)
+        fun on(x: Double, y: Double) = x * plan.zoom + plan.panX to y * plan.zoom + plan.panY
+        // The dot starts at its right, and the cone ends where they stand.
+        val end = cone.steps.size - 3
+        val (x, y) = on(cone.steps[end], cone.steps[end + 1])
+        val (right, level) = on(dot.steps[1], dot.steps[2])
+        assertEquals(8.0, right - x, 1e-6); assertEquals(y, level, 1e-6)
+        val (ax, ay) = on(cone.steps[1], cone.steps[2]); val (bx, by) = on(cone.steps[end - 3], cone.steps[end - 2])
+        return Triple(x, y, atan2((ay + by) / 2 - y, (ax + bx) / 2 - x))
+    }
+
     @Test fun whereSomeoneWalksIsMarkedOnThePlan() = planning {
-        /** The dot and the way it looks, in the view's points. */
-        fun mark(): Triple<Double, Double, Double>? {
-            val i = plan.over.indexOfFirst { it is PlanPath && it.fill == 0x4D4F46E5L }
-            if (i < 0) return null
-            val dot = plan.over[i + 1] as PlanPath
-            val cone = plan.over[i] as PlanPath
-            assertEquals(0xFF4F46E5 to 0xFFFFFFFF, dot.fill to dot.stroke)
-            fun on(x: Double, y: Double) = x * plan.zoom + plan.panX to y * plan.zoom + plan.panY
-            // The dot starts at its right, and the cone ends where they stand.
-            val end = cone.steps.size - 3
-            val (x, y) = on(cone.steps[end], cone.steps[end + 1])
-            val (right, level) = on(dot.steps[1], dot.steps[2])
-            assertEquals(8.0, right - x, 1e-6); assertEquals(y, level, 1e-6)
-            val (ax, ay) = on(cone.steps[1], cone.steps[2]); val (bx, by) = on(cone.steps[end - 3], cone.steps[end - 2])
-            return Triple(x, y, atan2((ay + by) / 2 - y, (ax + bx) / 2 - x))
-        }
+        fun mark() = mark(plan)
         fun seen() = plan.scene!!.camera.toList()
         app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260); wait()
         assertNull(mark())
@@ -2261,6 +2265,46 @@ class CoreTest {
         app.plans.showFloor(plan.floors.first().id); assertNull(mark())
         // Out of the plan and back in, they've left.
         app.plans.showFloor(plan.floors.last().id); app.plans.close(); assertNull(mark())
+    }
+
+    @Test fun theMarkIsMovedAndTurnedByAFinger() = planning {
+        fun mark() = mark(plan)!!
+        fun knobs() = plan.over.count { it is PlanPath && it.fill == 0xFFFFFFFF && it.stroke == 0xFF4F46E5 }
+        fun near(a: Triple<Double, Double, Double>, x: Double, y: Double, way: Double) { assertEquals(x, a.first, 1e-6); assertEquals(y, a.second, 1e-6); assertEquals(0.0, sin((way - a.third) / 2), 1e-6) }
+        app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260); wait(); app.plans.use(PlanTool.SELECT); app.plans.letGo()
+        val hint = plan.hint; val corners = knobs(); val before = plan.canUndo to plan.unsaved
+        app.plans.walk(still = true); app.plans.walkTo(null); app.plans.close3d()
+        assertTrue(plan.hint.startsWith("Drag the dot"), plan.hint); assertEquals(corners + 1, knobs())
+        fun pull(x: Double, y: Double, dx: Double, dy: Double) { app.plans.press(x, y); app.plans.moveTo(x + dx / 2, y + dy / 2); app.plans.lift(x + dx, y + dy) }
+        // To the middle, wherever on the dot the finger is.
+        var (x, y, way) = mark()
+        pull(x + 5, y - 5, 200 - x, 180 - y)
+        near(mark(), 200.0, 180.0, way); assertEquals(hint, plan.hint)
+        assertEquals(before, plan.canUndo to plan.unsaved); assertNull(plan.picked)
+        // By the cone it turns on the spot, as far as the finger goes round.
+        fun turn(by: Double) { val (a, b, w) = mark(); app.plans.press(a + 40 * cos(w), b + 40 * sin(w)); app.plans.moveTo(a + 60 * cos(w + by / 2), b + 60 * sin(w + by / 2)); app.plans.lift(a + 70 * cos(w + by), b + 70 * sin(w + by)) }
+        turn(1.0); near(mark(), 200.0, 180.0, way + 1); way += 1
+        repeat(4) { turn(-2.0) }; way -= 8; near(mark(), 200.0, 180.0, way)
+        // That's where walking goes on, looking that way.
+        app.plans.walk(still = true); app.plans.zoomIn(); app.plans.close3d()
+        mark().let { (a, b, w) -> assertEquals(0.0, sin((way - w) / 2), 1e-6); assertEquals(0.0, sin((atan2(b - 180, a - 200) - way) / 2), 1e-6) }
+        // A wall is never stood in, and off the plan it stays where it last could be.
+        mark().let { (a, b, _) -> pull(a, b, 200 - a, 180 - b) }
+        app.plans.press(200.0, 180.0); app.plans.moveTo(200.0, 258.0)
+        val wall = mark(); assertTrue(wall.second in 230.0..257.0, "$wall")
+        app.plans.moveTo(200.0, 480.0); assertEquals(wall, mark())
+        // A second finger puts it back, and then it's the view that moves.
+        app.plans.takeBack(); near(mark(), 200.0, 180.0, way)
+        app.plans.pinch(1.0, 200.0, 180.0, 10.0, 0.0); near(mark(), 210.0, 180.0, way); app.plans.pinch(1.0, 200.0, 180.0, -10.0, 0.0)
+        // A tap is for what's under it. The rest of the plan is as it was, and so is dragging what's picked.
+        app.plans.press(200.0, 180.0); app.plans.lift(202.0, 181.0); wait(); assertEquals("Unnamed room", plan.room); near(mark(), 200.0, 180.0, way)
+        app.plans.selectAll(); assertNotNull(plan.picked)
+        val walls = plan.base
+        pull(200.0, 180.0, 40.0, 0.0); assertNotEquals(walls, plan.base)
+        app.plans.undo(); app.plans.letGo()
+        // Not while drawing.
+        app.plans.use(PlanTool.WALL); assertEquals(corners, knobs()); val still = mark()
+        app.plans.press(200.0, 180.0); app.plans.moveTo(240.0, 200.0); assertTrue(plan.drawing); assertEquals(still, mark()); app.plans.takeBack()
     }
 
     @Test fun takingTheStairs() = planning {
