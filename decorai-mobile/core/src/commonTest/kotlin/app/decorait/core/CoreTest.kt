@@ -2267,6 +2267,48 @@ class CoreTest {
         app.plans.showFloor(plan.floors.last().id); app.plans.close(); assertNull(mark())
     }
 
+    @Test fun aTappedRoomCanBeStoodIn() = planning {
+        fun tap(x: Double, y: Double) { app.plans.press(x, y); app.plans.lift(x, y); wait() }
+        app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260); wait(); drag(300, 100, 420, 260); wait()
+        app.plans.use(PlanTool.SELECT); app.plans.letGo()
+        assertEquals(2 to false, plan.described.substringAfter("walls, ").substringBefore(" room").toInt() to plan.canStand)
+        app.plans.standHere(); assertNull(mark(plan))
+        // Never having walked, a tap on a room and one on the button is all it takes.
+        val before = plan.canUndo to plan.unsaved
+        tap(200.0, 140.0); assertTrue(plan.canStand); app.plans.standHere()
+        val (x, y, _) = mark(plan)!!
+        assertTrue(x in 100.0..300.0 && y in 100.0..260.0, "$x $y")
+        assertTrue(plan.marked && plan.hint.startsWith("Drag the dot")); assertEquals("Unnamed room", plan.room)
+        assertEquals(before, plan.canUndo to plan.unsaved)
+        // Already in there, it isn't offered: that would undo where they've dragged it.
+        assertFalse(plan.canStand)
+        tap(360.0, 140.0); assertTrue(plan.canStand); app.plans.standHere(); assertTrue(mark(plan)!!.first in 300.0..420.0)
+        tap(200.0, 140.0); assertTrue(plan.canStand)
+        // It's where walking into that room starts.
+        app.plans.standHere(); app.plans.walk(still = true); val seen = plan.scene!!.camera.toList()
+        app.plans.walkTo(plan.walkRoom); assertEquals(seen, plan.scene!!.camera.toList()); app.plans.close3d()
+        // Zoomed in on one end of the room, what's marked is brought onto the screen.
+        for (way in listOf(-600.0, 600.0)) {
+            app.plans.fit(); app.plans.letGo(); tap(mark(plan)!!.first + if (mark(plan)!!.first > 250) 0.0 else 1.0, mark(plan)!!.second)
+            if (!plan.canStand) { val other = listOf(130.0 to 180.0, 400.0 to 180.0).first { (a, _) -> tap(a, 180.0); plan.canStand }; assertNotNull(other) }
+            app.plans.pinch(3.0, 250.0, 180.0, 0.0, 0.0); app.plans.pinch(1.0, 250.0, 180.0, way, way); app.plans.standHere()
+            mark(plan)!!.let { (a, b, _) -> assertTrue(a in 55.0..445.0 && b in 55.0..357.0, "$way $a $b") }
+        }
+    }
+
+    @Test fun nowhereToStandIsSaidSo() = planning {
+        // Two wardrobes over the whole of the room, but for a gap too narrow to stand in.
+        app.plans.openFile("full.json", """{"format":"decorait-layout","version":1,"state":{"corners":[{"id":"a","x":0,"y":0},{"id":"b","x":600,"y":0},{"id":"c","x":600,"y":600},{"id":"d","x":0,"y":600}],
+            "walls":[{"id":"1","startId":"a","endId":"b","openings":[]},{"id":"2","startId":"b","endId":"c","openings":[]},{"id":"3","startId":"c","endId":"d","openings":[]},{"id":"4","startId":"d","endId":"a","openings":[]}],
+            "furniture":[{"id":"q","typeId":"wardrobe","name":"Wardrobe","x":-20,"y":-20,"width":640,"height":302,"rotation":0},{"id":"r","typeId":"wardrobe","name":"Wardrobe","x":-20,"y":318,"width":640,"height":302,"rotation":0}]}}""".encodeToByteArray()); wait()
+        app.plans.heard()
+        app.plans.pinch(5.0, 250.0, 250.0, 0.0, 0.0)
+        val at = 300 * plan.zoom + plan.panX to 300 * plan.zoom + plan.panY
+        app.plans.press(at.first, at.second); app.plans.lift(at.first, at.second); wait()
+        assertNotNull(plan.room); app.plans.standHere()
+        assertEquals("There's no space to stand in that room." to null, plan.said to mark(plan)); assertFalse(plan.marked)
+    }
+
     @Test fun theMarkedViewIsOneTapAway() = planning {
         fun seen() = plan.scene!!.camera.toList()
         app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260); wait(); app.plans.use(PlanTool.SELECT); app.plans.letGo()

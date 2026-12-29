@@ -483,7 +483,11 @@ private struct PartPanel: View {
             } else {
                 if let door = state.doorToPlace { DoorType(name: "New door", kind: door) { plans.model.placeDoors(kind: $0) } }
                 if let room = state.room {
-                    HStack { Text(room).font(.headline); Spacer(); Button("Name room") { plans.model.nameRoom() }.buttonStyle(Pill(look: .plain)) }
+                    // The buttons go under a long name, or one in large text.
+                    ViewThatFits(in: .horizontal) {
+                        HStack { Text(room).font(.headline).lineLimit(1); Spacer(); roomActions }
+                        VStack(alignment: .leading) { Text(room).font(.headline); Flow { roomActions } }
+                    }
                 }
                 if let finish = state.finish { Finishes(finish: finish, pictures: state.floorPictures, plans: plans) }
                 if let onFurniture { Button("Add furniture", action: onFurniture).buttonStyle(WideButton(primary: false)) }
@@ -492,6 +496,11 @@ private struct PartPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, T.shared.space4.pt).padding(.vertical, T.shared.space2.pt)
+    }
+
+    @ViewBuilder private var roomActions: some View {
+        if state.canStand { Button("Stand here") { plans.model.standHere() }.buttonStyle(Pill(look: .plain)) }
+        Button("Name room") { plans.model.nameRoom() }.buttonStyle(Pill(look: .plain))
     }
 
     @ViewBuilder private func actions(_ part: PickedPart) -> some View {

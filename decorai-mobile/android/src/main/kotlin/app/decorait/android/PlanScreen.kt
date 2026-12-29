@@ -478,9 +478,13 @@ private fun Part(state: PlanState, plans: PlanModel, onFurniture: (() -> Unit)?)
     if (part == null) {
         state.doorToPlace?.let { DoorType("New door", it, plans::placeDoors) }
         state.room?.let { room ->
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(room, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                TextButton(plans::nameRoom) { Text("Name room") }
+            // The buttons go under a long name, or one in large text.
+            FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                Text(room, Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.titleMedium)
+                Row {
+                    if (state.canStand) TextButton(plans::standHere, Modifier.heightIn(min = 48.dp)) { Text("Stand here") }
+                    TextButton(plans::nameRoom, Modifier.heightIn(min = 48.dp)) { Text("Name room") }
+                }
             }
         }
         state.finish?.let { Finishes(it, state.floorPictures, plans) }

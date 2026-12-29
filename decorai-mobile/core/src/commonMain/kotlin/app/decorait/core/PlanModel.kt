@@ -181,6 +181,8 @@ data class PlanState(
     val picked: PickedPart? = null,
     /** The room last tapped: its name, or "Unnamed room". */
     val room: String? = null,
+    /** Whoever walks through isn't in that room yet: [PlanModel.standHere]. */
+    val canStand: Boolean = false,
     /** Of that room. */
     val finish: RoomFinish? = null,
     /** How each floor looks, by its id: a file, once it's drawn. */
@@ -596,6 +598,21 @@ class PlanModel internal constructor(
         val now = editor.revision to editor.plan.shown
         stands?.let { if (it.first == now) return it.second }
         return Floor.of(editor.plan, editor.usualWall).let { if (it.rooms.isEmpty()) null else Walker(it) }.also { stands = now to it }
+    }
+
+    /** In the room last tapped, where walking into it starts. */
+    fun standHere() {
+        val w = standsOn()
+        val p = w?.room(tapped?.key)?.let(w::wayIn) ?: return
+        val was = left
+        left = editor.plan.shown to p
+        val at = standing()?.first?.let { onView(it.at) }
+        if (at == null) { left = was; return say("There's no space to stand in that room.") }
+        tells = true
+        // Its doorway may be off the screen, or under the buttons at the bottom.
+        fun into(v: Double, size: Double, end: Double) = if (size < EDGE + end) 0.0 else v.coerceIn(EDGE, size - end) - v
+        editor.pan(into(at.x, view.first, EDGE), into(at.y, view.second, BUTTONS))
+        show()
     }
 
     // On the plan, a finger on the dot moves it, and one on the cone turns it.
@@ -1187,7 +1204,7 @@ class PlanModel internal constructor(
                 working = if (plan.blank && id == null) null else it.copy(name = e.kept.name).title,
                 blank = plan.blank, floors = plan.levels.asReversed().map { l -> PlanFloor(l.id, l.name, l.id == plan.shown) }, showsUnder = e.showsUnder, underLabel = if (plan.below != null) "Show the floor below faintly" else "Show the floor above faintly",
                 empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = if (seen == null) (if (tells && here != null && movable) "Drag the dot to move where you stand · drag the cone to look another way" else e.hint) else if (nothing) "Draw a room and it appears here." else "Drag to turn it · use two fingers to move and zoom", scene = seen, allFloors = seen != null && stacks && plan.several && !walking, canWalk = rooms > 0, marked = here != null, doorToPlace = e.doorToPlace.takeIf { _ -> e.tool == PlanTool.DOOR }, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
-                picked = picked(), room = shown?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" }, finish = shown?.let { r -> Finish.of(plan.roomFinishes[r.key]).let { RoomFinish(it.floor, it.wall) } },
+                picked = picked(), room = shown?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" }, canStand = shown != null && standsOn()?.let { w -> w.room(shown.key) != null && here?.let { p -> w.roomAt(p.first.at)?.key } != shown.key } == true, finish = shown?.let { r -> Finish.of(plan.roomFinishes[r.key]).let { RoomFinish(it.floor, it.wall) } },
                 snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = (e.usualWall * 24 / SCALE).roundToInt(), wallLabel = wallLabel(e.usualWall / SCALE, plan.unit),
                 ceiling = if (plan.hasCeiling) Measure.length(plan.ceiling, plan.unit) else "", usualCeiling = Measure.length(USUAL_CEILING, plan.unit),
                 back = if (it.grid) PlanDrawer.grid(e) else emptyList(), base = base, over = drawer.over(e, it.dimensions, tapped, here?.first, movable), zoom = e.zoom, panX = e.panX, panY = e.panY,
@@ -1295,6 +1312,10 @@ class PlanModel internal constructor(
         private const val FRAME = 16L
         /** How near a finger has to be to where someone stands, in the view's points. */
         private const val FINGER = 22.0
+        /** How far inside the view where someone stands is brought. */
+        private const val EDGE = 56.0
+        /** As high as they reach, and a finger more. */
+        private const val BUTTONS = 144.0
         const val SETTLE = 600L
         /** 4000 × 4000, about 64 MB while it's drawn. */
         const val MOST_PIXELS = 16_000_000.0
