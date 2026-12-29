@@ -127,9 +127,6 @@ internal class RoomGuide(floor: Floor, private val room: Floor.Space, private va
         }
     }
 
-    /** Longer down the plan than across it: planks run the long way. */
-    private val Floor.Space.long get() = points.maxOf { it.y } - points.minOf { it.y } > points.maxOf { it.x } - points.minOf { it.x }
-
     companion object {
         const val WIDTH = 1152
         const val HEIGHT = 768

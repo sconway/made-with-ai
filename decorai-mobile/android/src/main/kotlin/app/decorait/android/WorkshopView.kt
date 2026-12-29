@@ -2,10 +2,13 @@ package app.decorait.android
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.opengl.GLES11Ext.GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT
+import android.opengl.GLES11Ext.GL_TEXTURE_MAX_ANISOTROPY_EXT
 import android.opengl.GLES30.*
 import android.opengl.GLSurfaceView
 import android.view.MotionEvent
 import app.decorait.core.WoodView
+import app.decorait.core.image.Pixels
 import app.decorait.core.wood.BoardMesh
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -48,12 +51,18 @@ class WorkshopView(context: Context) : GLSurfaceView(context) {
         @Volatile var view: WoodView? = null
         private var floor = 0
         private var boards = 0
+        private var covers = 0
+        /** The floors' pictures the chip has, by whose they are. */
+        private val pictures = mutableMapOf<String, Int>()
         private val buffers = IntArray(2)
         private var sent: BoardMesh? = null
 
         override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
             floor = program(FLOOR_AT, FLOOR)
             boards = program(BOARD_AT, BOARD)
+            covers = program(BOARD_AT, COVER)
+            // Those went with the last surface.
+            pictures.clear()
             glGenBuffers(2, buffers, 0)
             val g = 5000f
             fill(0, floatArrayOf(-g, -g, -g, g, g, -g, g, g))
@@ -81,17 +90,42 @@ class WorkshopView(context: Context) : GLSurfaceView(context) {
             numbers(1, 1, 3, BoardMesh.STRIDE, 3)
             numbers(1, 2, 4, BoardMesh.STRIDE, 6)
             glDrawArrays(GL_TRIANGLES, 0, now.mesh.solid)
-            if (now.mesh.count > now.mesh.solid) {
+            if (now.mesh.covers.isNotEmpty()) {
+                use(covers, now)
+                for (c in now.mesh.covers) {
+                    glBindTexture(GL_TEXTURE_2D, pictures.getOrPut(c.id) { send(c.picture()) })
+                    glDrawArrays(GL_TRIANGLES, c.from, c.count)
+                }
+                use(boards, now)
+            }
+            if (now.mesh.count > now.mesh.glass) {
                 glEnable(GL_BLEND)
                 glBlendColor(0f, 0f, 0f, BoardMesh.CLEAR)
                 glBlendFuncSeparate(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA, GL_ZERO, GL_ONE)
                 glDepthMask(false)
-                glDrawArrays(GL_TRIANGLES, now.mesh.solid, now.mesh.count - now.mesh.solid)
+                glDrawArrays(GL_TRIANGLES, now.mesh.glass, now.mesh.count - now.mesh.glass)
                 glDepthMask(true)
                 glDisable(GL_BLEND)
             }
             glDisableVertexAttribArray(1)
             glDisableVertexAttribArray(2)
+        }
+
+        /** With smaller and smaller copies for what's far away, and sharp where it's seen nearly edge on. */
+        private fun send(picture: Pixels): Int {
+            val made = IntArray(1)
+            glGenTextures(1, made, 0)
+            glBindTexture(GL_TEXTURE_2D, made[0])
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, picture.width, picture.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, ByteBuffer.allocateDirect(picture.rgba.size).put(picture.rgba).apply { position(0) })
+            glGenerateMipmap(GL_TEXTURE_2D)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR)
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+            if ("GL_EXT_texture_filter_anisotropic" in glGetString(GL_EXTENSIONS).orEmpty()) {
+                val most = FloatArray(1)
+                glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, most, 0)
+                glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, minOf(8f, most[0]))
+            }
+            return made[0]
         }
 
         private fun use(program: Int, now: WoodView) {
@@ -173,6 +207,17 @@ class WorkshopView(context: Context) : GLSurfaceView(context) {
             void main() {
                 vec2 d = min(along, size - along) / max(fwidth(along), 1e-6);
                 color = vec4(mix(vec3(0.165, 0.129, 0.094), shade, clamp(min(d.x, d.y) - (wide - 1.0) * 0.6, 0.0, 1.0)), 1.0);
+            }"""
+
+        /** A floor's picture in the light on it, summed as light and then turned into screen color. */
+        const val COVER = """
+            in vec3 shade;
+            in vec2 along;
+            uniform highp sampler2D picture;
+            out vec4 color;
+            void main() {
+                vec3 light = clamp(texture(picture, along).rgb * shade, 0.0, 1.0);
+                color = vec4(mix(light * 12.92, 1.055 * pow(light, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, light)), 1.0);
             }"""
     }
 }

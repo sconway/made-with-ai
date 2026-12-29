@@ -302,6 +302,8 @@ fun PlanModel.openFile(name: String, data: NSData) = openFile(name, data.toBytes
 /** For the graphics chip: all the numbers at once. */
 fun WoodView.corners(): NSData = mesh.corners.toData()
 fun WoodView.cameraData(): NSData = camera.toData()
+/** Its dots: red, green, blue and one more, row by row. */
+fun Pixels.dots(): NSData = rgba.usePinned { NSData.create(bytes = it.addressOf(0), length = rgba.size.toULong()) }
 private fun FloatArray.toData(): NSData = if (isEmpty()) NSData() else usePinned { NSData.create(bytes = it.addressOf(0), length = (size * 4).toULong()) }
 
 private fun NSData.toBytes() = ByteArray(length.toInt()).also { all -> if (all.isNotEmpty()) all.usePinned { memcpy(it.addressOf(0), bytes, length) } }

@@ -1,6 +1,8 @@
 package app.decorait.core.wood
 
 import app.decorait.core.image.Pixels
+import app.decorait.core.plan.FloorFinish
+import app.decorait.core.plan.FloorPicture
 import app.decorait.core.plan.PlanShape
 import app.decorait.core.plan.Pt
 import app.decorait.core.plan.Sketch
@@ -16,11 +18,26 @@ import kotlin.math.roundToInt
  * The boards for the graphics chip: triangles, each corner with [STRIDE] numbers:
  * x y z, red green blue as shown, then where it is on its side of the board and
  * how large that side is, in inches, to draw the dark edges.
+ *
+ * First come the [solid] ones, to draw as they are. Then those that wear a picture, in [covers]. Those from [glass] on
+ * are to draw last and see through.
  */
-class BoardMesh internal constructor(val corners: FloatArray, solid: Int? = null) {
+class BoardMesh internal constructor(val corners: FloatArray, solid: Int? = null, val covers: List<Cover> = emptyList()) {
     val count get() = corners.size / STRIDE
-    /** The first ones, to draw as they are. Those after them are glass, to draw last and see through. */
     val solid = solid ?: count
+    val glass get() = covers.lastOrNull()?.let { it.from + it.count } ?: solid
+
+    /**
+     * [count] corners from [from] on that wear a floor's picture. In place of a color they have the light on them, which
+     * multiplies the picture's own light, and in place of the side of a board how many pictures across and down they are.
+     */
+    class Cover internal constructor(private val finish: FloorFinish, val from: Int, val count: Int) {
+        /** Whose picture it is: the same one always has the same picture. */
+        val id get() = finish.id
+        /** One picture, which repeats without a seam. Drawn anew each time. Its sides are powers of two. */
+        fun picture(): Pixels = FloorPicture.whole(finish)
+    }
+
     companion object {
         const val STRIDE = 10
         /** How much of glass is seen. */

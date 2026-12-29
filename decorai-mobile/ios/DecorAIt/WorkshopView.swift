@@ -35,15 +35,18 @@ struct WorkshopView: UIViewRepresentable {
         private let queue: MTLCommandQueue
         private let floor: MTLRenderPipelineState
         private let boards: MTLRenderPipelineState
+        private let covers: MTLRenderPipelineState
         private let glass: MTLRenderPipelineState
         private let nearer: MTLDepthStencilState
         /// Behind what's nearer, but in front of nothing.
         private let through: MTLDepthStencilState
         private var sent: BoardMesh?
         private var corners: MTLBuffer?
+        /// The floors' pictures the chip has, by whose they are.
+        private var pictures: [String: MTLTexture] = [:]
 
-        private init(device: MTLDevice, queue: MTLCommandQueue, floor: MTLRenderPipelineState, boards: MTLRenderPipelineState, glass: MTLRenderPipelineState, nearer: MTLDepthStencilState, through: MTLDepthStencilState) {
-            self.device = device; self.queue = queue; self.floor = floor; self.boards = boards; self.glass = glass; self.nearer = nearer; self.through = through
+        private init(device: MTLDevice, queue: MTLCommandQueue, floor: MTLRenderPipelineState, boards: MTLRenderPipelineState, covers: MTLRenderPipelineState, glass: MTLRenderPipelineState, nearer: MTLDepthStencilState, through: MTLDepthStencilState) {
+            self.device = device; self.queue = queue; self.floor = floor; self.boards = boards; self.covers = covers; self.glass = glass; self.nearer = nearer; self.through = through
             super.init()
         }
 
@@ -73,7 +76,7 @@ struct WorkshopView: UIViewRepresentable {
                 guard let nearer = device.makeDepthStencilState(descriptor: nearest) else { return nil }
                 nearest.isDepthWriteEnabled = false
                 guard let through = device.makeDepthStencilState(descriptor: nearest) else { return nil }
-                return try Drawer(device: device, queue: queue, floor: pipeline("floorAt", "floorColor"), boards: pipeline("boardAt", "boardColor"), glass: pipeline("boardAt", "boardColor", clear: true), nearer: nearer, through: through)
+                return try Drawer(device: device, queue: queue, floor: pipeline("floorAt", "floorColor"), boards: pipeline("boardAt", "boardColor"), covers: pipeline("boardAt", "coverColor"), glass: pipeline("boardAt", "boardColor", clear: true), nearer: nearer, through: through)
             } catch {
                 assertionFailure("\(error)")
                 return nil
@@ -83,7 +86,9 @@ struct WorkshopView: UIViewRepresentable {
         func mtkView(_: MTKView, drawableSizeWillChange _: CGSize) {}
 
         func draw(in page: MTKView) {
-            guard let view, page.bounds.width > 0, let pass = page.currentRenderPassDescriptor, let drawable = page.currentDrawable,
+            guard let view, page.bounds.width > 0 else { return }
+            for cover in view.mesh.covers where pictures[cover.id] == nil { pictures[cover.id] = send(cover.picture()) }
+            guard let pass = page.currentRenderPassDescriptor, let drawable = page.currentDrawable,
                   let commands = queue.makeCommandBuffer(), let draw = commands.makeRenderCommandEncoder(descriptor: pass) else { return }
             if sent !== view.mesh {
                 sent = view.mesh
@@ -104,16 +109,36 @@ struct WorkshopView: UIViewRepresentable {
                 draw.setRenderPipelineState(boards)
                 draw.setVertexBuffer(corners, offset: 0, index: 0)
                 draw.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: Int(view.mesh.solid))
-                if view.mesh.count > view.mesh.solid {
+                if !view.mesh.covers.isEmpty {
+                    draw.setRenderPipelineState(covers)
+                    for cover in view.mesh.covers {
+                        guard let picture = pictures[cover.id] else { continue }
+                        draw.setFragmentTexture(picture, index: 0)
+                        draw.drawPrimitives(type: .triangle, vertexStart: Int(cover.from), vertexCount: Int(cover.count))
+                    }
+                }
+                if view.mesh.count > view.mesh.glass {
                     draw.setRenderPipelineState(glass)
                     draw.setDepthStencilState(through)
                     draw.setBlendColor(red: 0, green: 0, blue: 0, alpha: BoardMesh.companion.CLEAR)
-                    draw.drawPrimitives(type: .triangle, vertexStart: Int(view.mesh.solid), vertexCount: Int(view.mesh.count - view.mesh.solid))
+                    draw.drawPrimitives(type: .triangle, vertexStart: Int(view.mesh.glass), vertexCount: Int(view.mesh.count - view.mesh.glass))
                 }
             }
             draw.endEncoding()
             commands.present(drawable)
             commands.commit()
+        }
+
+        /// With smaller and smaller copies for what's far away. It's there by the time anything sent later is drawn.
+        private func send(_ picture: Pixels) -> MTLTexture? {
+            let wide = Int(picture.width), high = Int(picture.height)
+            let wants = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm_srgb, width: wide, height: high, mipmapped: true)
+            guard let made = device.makeTexture(descriptor: wants), let commands = queue.makeCommandBuffer(), let copy = commands.makeBlitCommandEncoder() else { return nil }
+            picture.dots().withUnsafeBytes { made.replace(region: MTLRegionMake2D(0, 0, wide, high), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: wide * 4) }
+            copy.generateMipmaps(for: made)
+            copy.endEncoding()
+            commands.commit()
+            return made
         }
 
         /// The same sums as WoodScene in the shared code, which makes the picture that's exported. Depth goes from 0 here, not -1.
@@ -147,6 +172,12 @@ struct WorkshopView: UIViewRepresentable {
         fragment float4 boardColor(Side in [[stage_in]], constant float &wide [[buffer(0)]]) {
             float2 d = min(in.along, in.size - in.along) / max(fwidth(in.along), 1e-6);
             return float4(mix(float3(0.165, 0.129, 0.094), in.paint, saturate(min(d.x, d.y) - (wide - 1) * 0.6)), 1);
+        }
+        // A floor's picture in the light on it, summed as light and then turned into screen color.
+        fragment float4 coverColor(Side in [[stage_in]], texture2d<float> picture [[texture(0)]]) {
+            constexpr sampler near(address::repeat, filter::linear, mip_filter::linear, max_anisotropy(8));
+            float3 light = saturate(picture.sample(near, in.along).rgb * in.paint);
+            return float4(mix(light * 12.92, 1.055 * pow(light, 1 / 2.4) - 0.055, step(0.0031308, light)), 1);
         }
         """
     }

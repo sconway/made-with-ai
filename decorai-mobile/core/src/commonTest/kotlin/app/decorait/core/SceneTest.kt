@@ -75,6 +75,46 @@ class SceneTest {
         assertTrue((dressed - plain).size >= 3, "${dressed - plain}")
     }
 
+    @Test fun floorsShowTheirPattern() {
+        val bare = floor()
+        val (a, b) = bare.rooms.map { it.key }
+        // Both rooms are 12 by 20 feet, so their planks run down the plan.
+        assertTrue(bare.rooms.all { it.long })
+        fun seen(finishes: String, inside: Double? = null) = FloorScene(floor(item("shower"), finishes), inside = inside).let { it to it.seen(it.fit(400.0, 400.0)).mesh }
+        assertEquals(emptyList(), seen("{}").second.covers.map { it.id })
+
+        val (scene, mesh) = seen("""{"$a":{"floor":"walnut"},"$b":{"floor":"slate"}}""")
+        assertEquals(setOf("walnut", "slate"), mesh.covers.map { it.id }.toSet())
+        // One after the other between what's solid and the glass, which is still last.
+        assertEquals(mesh.solid, mesh.covers[0].from)
+        assertEquals(mesh.covers[1].from, mesh.covers[0].from + mesh.covers[0].count)
+        assertEquals(2 * 36, mesh.count - mesh.glass)
+        for (c in mesh.covers) {
+            val (wide, deep) = if (c.id == "walnut") 8.0 to 4.0 else 8.0 to 8.0
+            val at = mesh.points(c.from, c.from + c.count)
+            for (p in at) {
+                assertEquals(0f, p[1])
+                assertEquals((p[2] / 4 + scene.origin.y) / wide, p[6].toDouble(), 1e-4)
+                assertEquals((p[0] / 4 + scene.origin.x) / deep, p[7].toDouble(), 1e-4)
+            }
+            // All of the room, once.
+            val area = at.chunked(3).sumOf { (p, q, r) -> abs((q[0] - p[0]) * (r[2] - p[2]) - (q[2] - p[2]) * (r[0] - p[0])) / 32.0 }
+            assertEquals(Floor.area(bare.rooms[if (c.id == "walnut") 0 else 1].points).let(::abs), area, 0.01)
+        }
+        // Two rooms with the same floor share its picture.
+        assertEquals(listOf("oak"), seen("""{"$a":{"floor":"oak"},"$b":{"floor":"oak"}}""", inside = 0.0).second.covers.map { it.id })
+    }
+
+    @Test fun floorPicturesSuitTheChip() {
+        for (f in PlanCatalog.floors) {
+            val p = BoardMesh.Cover(f, 0, 3).picture()
+            for (side in listOf(p.width, p.height)) assertTrue(side in 64..1024 && side and (side - 1) == 0, "${f.id} $side")
+            assertEquals(p.width * p.height * 4, p.rgba.size)
+            // Not one flat color.
+            assertTrue((0 until p.width * p.height).map { p.rgba[it * 4] }.toSet().size > 2, f.id)
+        }
+    }
+
     @Test fun floorsAreStackedAsOnTheWeb() {
         val rows = Json.parseToJsonElement(CURVE_VECTORS).jsonObject.getValue("floors").jsonObject.getValue("stacks").jsonArray.map { it.jsonObject }
         var open = 0

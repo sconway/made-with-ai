@@ -219,10 +219,15 @@ internal class FloorPicture(finish: FloorFinish, /** The planks run down the pla
 
     companion object {
         /** The corner of a floor's picture, [side] dots across, with [px] of them to a foot. */
-        fun corner(finish: FloorFinish, side: Int, px: Double): Pixels {
-            val dots = FloatArray(side * side * 3)
-            FloorPattern.of(finish).paint(Dots(side, side, dots), px)
-            return Pixels(side, side, ByteArray(side * side * 4) { i -> if (i % 4 == 3) -1 else (dots[i / 4 * 3 + i % 4] + 0.5f).toInt().coerceIn(0, 255).toByte() })
+        fun corner(finish: FloorFinish, side: Int, px: Double) = drawn(FloorPattern.of(finish), side, side, px)
+
+        /** One repeat of it. */
+        fun whole(finish: FloorFinish) = FloorPattern.of(finish).let { drawn(it, (it.wide * PX).toInt(), (it.deep * PX).toInt(), PX) }
+
+        private fun drawn(pattern: FloorPattern, w: Int, h: Int, px: Double): Pixels {
+            val dots = FloatArray(w * h * 3)
+            pattern.paint(Dots(w, h, dots), px)
+            return Pixels(w, h, ByteArray(w * h * 4) { i -> if (i % 4 == 3) -1 else (dots[i / 4 * 3 + i % 4] + 0.5f).toInt().coerceIn(0, 255).toByte() })
         }
 
         /** Dots to a foot, as on the web. */

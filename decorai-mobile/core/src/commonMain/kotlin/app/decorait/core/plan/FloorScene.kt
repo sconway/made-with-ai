@@ -35,6 +35,8 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
     private val high: V3
     private val steady = Triangles()
     private val clear = Triangles()
+    /** Floors with a picture, by which one. */
+    private val covers = linkedMapOf<FloorFinish, Triangles>()
     /** Around the house. */
     private val outdoors = Triangles()
     /** Someone walking looks from this far up. */
@@ -106,7 +108,7 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
                     ground(r.points, -BETWEEN, WALL, holes, down = true)
                     ground(r.points, -0.05, WALL, holes)
                 }
-                ground(r.points, 0.0, r.finish.floor?.let { Paint(FloorPattern.hex(it.color)) } ?: OTHER_FLOOR, holes)
+                r.finish.floor?.let { cover(r, it, holes) } ?: ground(r.points, 0.0, OTHER_FLOOR, holes)
                 if (inside != null) ground(r.points, ceiling, CEILINGS, down = true)
             }
             for (f in floor.furniture) {
@@ -126,12 +128,27 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
         private fun ground(points: List<Pt>, up: Double, paint: Paint, holes: List<List<Pt>> = emptyList(), down: Boolean = false) =
             RoomGuide.triangles(opened(points, holes)).forEach { (a, b, c) -> face(listOf(a, b, c).map { V(it.x, it.y, up) }, V(0.0, 0.0, if (down) -1.0 else 1.0), paint) }
 
-        override fun face(shape: List<V>, facing: V, paint: Paint) {
+        /** A floor in its own planks or tiles, which start from the plan's corner, as on the web. */
+        private fun cover(r: Floor.Space, finish: FloorFinish, holes: List<List<Pt>>) {
+            val into = covers.getOrPut(finish) { Triangles() }
+            val pattern = FloorPattern.of(finish)
+            val light = light(V(0.0, 0.0, 1.0))
+            for (t in RoomGuide.triangles(opened(r.points, holes))) for (p in t.toList())
+                into.add(place(V(p.x, p.y, lift)), light, (if (r.long) p.y else p.x) / pattern.wide, (if (r.long) p.x else -p.y) / pattern.deep)
+        }
+
+        /** What falls on something [facing] that way, by color. */
+        private fun light(facing: V): DoubleArray {
             val up = 0.5 * facing.z + 0.5
             val sun = max(0.0, facing.dot(SUN)) * 2
             // Under a ceiling the sun does little: light from all around, and a little from one side so walls differ.
             val lamp = 1.3 + 0.7 * max(0.0, facing.dot(SIDE))
-            val color = DoubleArray(3) { shown(paint.color[it] * ((GROUND[it] + (1 - GROUND[it]) * up) * 1.7 + if (inside != null) lamp else sun * SUN_COLOR[it]) / PI + (paint.glow?.get(it) ?: 0.0)) }
+            return DoubleArray(3) { ((GROUND[it] + (1 - GROUND[it]) * up) * 1.7 + if (inside != null) lamp else sun * SUN_COLOR[it]) / PI }
+        }
+
+        override fun face(shape: List<V>, facing: V, paint: Paint) {
+            val light = light(facing)
+            val color = DoubleArray(3) { shown(paint.color[it] * light[it] + (paint.glow?.get(it) ?: 0.0)) }
             val at = shape.map { place(V(it.x, it.y, it.z + lift)) }
             for (i in 1 until at.size - 1) for (p in listOf(at[0], at[i], at[i + 1])) into.add(p, color)
         }
@@ -141,11 +158,14 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
     private fun mesh(camera: Camera): BoardMesh {
         val hidden = cuts.map { (camera.eye - it.at).dot(it.out) > 0 }
         made?.let { if (it.first == hidden) return it.second }
-        val parts = listOf(outdoors, steady) + cuts.mapIndexed { i, c -> if (hidden[i]) c.low else c.whole } + clear
+        val parts = listOf(outdoors, steady) + cuts.mapIndexed { i, c -> if (hidden[i]) c.low else c.whole } + covers.values + clear
         val all = FloatArray(parts.sumOf { it.size })
         var at = 0
         for (p in parts) { p.numbers.copyInto(all, at, 0, p.size); at += p.size }
-        return BoardMesh(all, (all.size - clear.size) / BoardMesh.STRIDE).also { made = hidden to it }
+        val solid = (all.size - clear.size - covers.values.sumOf { it.size }) / BoardMesh.STRIDE
+        var from = solid
+        val worn = covers.map { (finish, t) -> BoardMesh.Cover(finish, from, t.size / BoardMesh.STRIDE).also { from += it.count } }
+        return BoardMesh(all, solid, worn).also { made = hidden to it }
     }
 
     fun seen(camera: Camera) = WoodView(mesh(camera), camera.matrix(), camera.width, camera.height, ground = false)
@@ -203,11 +223,11 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
         var size = 0
         private fun room(more: Int) { if (size + more > numbers.size) numbers = numbers.copyOf(max(size + more, numbers.size * 2)) }
 
-        fun add(p: V3, color: DoubleArray) {
+        /** Without a picture it's always as far from its edges, so none are drawn. */
+        fun add(p: V3, color: DoubleArray, across: Double = 1.0, down: Double = 1.0) {
             room(BoardMesh.STRIDE)
             for (n in doubleArrayOf(p.x, p.y, p.z, color[0], color[1], color[2])) numbers[size++] = n.toFloat()
-            // Always as far from its edges, so none are drawn.
-            numbers[size++] = 1f; numbers[size++] = 1f; numbers[size++] = 2f; numbers[size++] = 2f
+            numbers[size++] = across.toFloat(); numbers[size++] = down.toFloat(); numbers[size++] = 2f; numbers[size++] = 2f
         }
 
         operator fun plusAssign(o: Triangles) { room(o.size); o.numbers.copyInto(numbers, size, 0, o.size); size += o.size }

@@ -14,7 +14,10 @@ import kotlin.math.sin
 
 /** A plan in feet, for making a picture of a room: the web app's src/room3d/scene.js. */
 internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furniture: List<Piece>, /** The small spaces behind curves, as solid as the walls around them. */ val solids: List<List<Pt>> = emptyList(), /** How high it is. */ val ceiling: Double = USUAL_CEILING, /** The rooms as they were found, which is how the web lists them. */ val found: List<Space> = rooms) {
-    class Space(val key: String, var name: String, val points: List<Pt>, val finish: Finish = Finish())
+    class Space(val key: String, var name: String, val points: List<Pt>, val finish: Finish = Finish()) {
+        /** Longer down the plan than across it, which is the way its planks run. */
+        val long get() = points.maxOf { it.y } - points.minOf { it.y } > points.maxOf { it.x } - points.minOf { it.x }
+    }
     class Hole(val type: String, val position: Double, val width: Double, val look: Look = Look()) {
         val door get() = if (type == "door") look.kind else null
         fun heights(ceiling: Double) = heights(type, look.saved, ceiling)
