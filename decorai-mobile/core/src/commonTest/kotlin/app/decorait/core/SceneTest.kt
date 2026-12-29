@@ -254,17 +254,29 @@ class SceneTest {
             val camera = scene.fit(400.0, 600.0).copy(down = down, round = round)
             val mesh = scene.seen(camera).mesh
             val at = mesh.points()
+            // Each triangle as a corner and the two sides from it, in plain numbers: there are millions of looks at them.
+            val sides = DoubleArray(mesh.count / 3 * 9)
+            for (i in 0 until mesh.count) for (k in 0..2) sides[i * 3 + k] = at[i][k].toDouble() - if (i % 3 == 0) 0.0 else at[i - i % 3][k].toDouble()
             var under = 0
             for (x in 5 until 400 step 12) for (y in 5 until 600 step 12) {
                 val ray = camera.ray(x.toDouble(), y.toDouble())
+                val (fx, fy, fz) = ray.from.let { Triple(it.x, it.y, it.z) }
+                val (wx, wy, wz) = ray.way.let { Triple(it.x, it.y, it.z) }
                 var near = Double.POSITIVE_INFINITY
                 var first = -1
-                for (i in 0 until mesh.count step 3) {
-                    val (a, b, c) = List(3) { k -> at[i + k].let { V3(it[0].toDouble(), it[1].toDouble(), it[2].toDouble()) } }
-                    val u = b - a; val v = c - a; val n = ray.way.cross(v); val d = u.dot(n)
+                for (i in sides.indices step 9) {
+                    val ux = sides[i + 3]; val uy = sides[i + 4]; val uz = sides[i + 5]
+                    val vx = sides[i + 6]; val vy = sides[i + 7]; val vz = sides[i + 8]
+                    val nx = wy * vz - wz * vy; val ny = wz * vx - wx * vz; val nz = wx * vy - wy * vx
+                    val d = ux * nx + uy * ny + uz * nz
                     if (abs(d) < 1e-12) continue
-                    val to = ray.from - a; val s = to.dot(n) / d; val m = to.cross(u); val t = ray.way.dot(m) / d; val far = v.dot(m) / d
-                    if (s >= 0 && t >= 0 && s + t <= 1 && far > 0 && far < near) { near = far; first = i }
+                    val tx = fx - sides[i]; val ty = fy - sides[i + 1]; val tz = fz - sides[i + 2]
+                    val s = (tx * nx + ty * ny + tz * nz) / d
+                    if (s < 0 || s > 1) continue
+                    val mx = ty * uz - tz * uy; val my = tz * ux - tx * uz; val mz = tx * uy - ty * ux
+                    val t = (wx * mx + wy * my + wz * mz) / d
+                    val far = (vx * mx + vy * my + vz * mz) / d
+                    if (t >= 0 && s + t <= 1 && far > 0 && far < near) { near = far; first = i / 3 }
                 }
                 if (first < 0 || ray.at(near).y > -0.01) continue
                 // What's seen under the floor is seen through the opening, or is the color of the page.
