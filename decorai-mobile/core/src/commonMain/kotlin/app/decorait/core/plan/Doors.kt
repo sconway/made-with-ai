@@ -20,6 +20,9 @@ enum class DoorKind(
     SWING("Door", "Swinging", null, 3.0, 0.9, 1.0, 4.0), DOUBLE("Double door", "Double", null, 5.0, 1.5, 4.0, 12.0), SLIDING("Sliding door", "Sliding", "sliding", 6.0, 1.8, 4.0, 20.0),
     POCKET("Pocket door", "Pocket", "pocket", 2.5, 0.8, 1.0, 6.0), BIFOLD("Bifold door", "Bifold", "bifold", 4.0, 1.2, 1.5, 16.0), OPEN("Opening", "Opening, no door", "open", 4.0, 1.2, 1.0, 60.0);
 
+    /** "a sliding door". */
+    internal val one get() = if (this == OPEN) "an opening" else "a ${label.lowercase()}"
+
     /** As a plan has it, with whatever else is [saved]. */
     internal fun into(saved: Map<String, JsonElement>) = saved - "double" - "kind" + listOfNotNull(if (this == DOUBLE) "double" to JsonPrimitive(true) else code?.let { "kind" to JsonPrimitive(it) })
 

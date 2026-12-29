@@ -45,6 +45,9 @@ internal class PlanEditor {
     val snap = Snapping(plan)
 
     var tool = PlanTool.SELECT; private set
+    /** The kind of door the Door tool places: whichever was last picked for it. */
+    var doorToPlace = DoorKind.SWING
+    val hint get() = if (tool == PlanTool.DOOR) tool.hint.replace("a door", doorToPlace.one) else tool.hint
     var picked: List<Pick> = emptyList(); private set
     /** Changed since it was last saved. */
     var unsaved = false
@@ -397,7 +400,7 @@ internal class PlanEditor {
                 val began = openingStart == null
                 if (began) openingStart = snap.opening(p).let { on -> End(on?.let { Pt(it.second.x, it.second.y) } ?: snap.freeOpening(p), on) } else aimOpening(p)
                 // On a wall, a tap is enough: one of the usual size.
-                if (began) aimed = openingStart?.on?.let { (wall, at) -> plan.standardOpening(wall, at.t, kind) }
+                if (began) aimed = openingStart?.on?.let { (wall, at) -> plan.standardOpening(wall, at.t, kind, doorToPlace) }
                 Doing.Placing(began)
             }
             PlanTool.CURVE, PlanTool.LABEL -> Doing.Tapping
@@ -695,6 +698,8 @@ internal class PlanEditor {
 
     private val kind get() = tool.name.lowercase()
 
+    private fun asPicked(): Map<String, JsonElement> = if (tool == PlanTool.DOOR) doorToPlace.into(emptyMap()) else emptyMap()
+
     private fun placeOpening(p: Pt, began: Boolean) {
         end = null
         val from = openingStart ?: return
@@ -702,17 +707,17 @@ internal class PlanEditor {
             if (moved) aimOpening(p)
             end = null
             openingStart = null
-            val made = aimed ?: run { said = "No room for a ${tool.label.lowercase()} here."; return }
+            val made = aimed ?: run { said = "No room for ${if (tool == PlanTool.DOOR) doorToPlace.one else "a ${tool.label.lowercase()}"} here."; return }
             aimed = null
             remember()
-            from.on.first.openings += Opening(Plan.newId(kind), kind, made.position, made.width)
+            from.on.first.openings += Opening(Plan.newId(kind), kind, made.position, made.width, rest = asPicked())
             return
         } else {
             if (began && !moved) return
             val to = openingEnd(p)
             if (distance(from.at, to.at) < 1) return
             remember()
-            plan.free += FreeOpening(Plan.newId(kind), kind, from.at, to.at)
+            plan.free += FreeOpening(Plan.newId(kind), kind, from.at, to.at, rest = asPicked())
         }
         openingStart = null
     }

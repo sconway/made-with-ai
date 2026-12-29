@@ -10,16 +10,16 @@ import kotlin.math.min
 internal class NewOpening(val position: Double, val width: Double)
 
 /** How wide one placed with a tap is, in feet. */
-internal fun standardFeet(type: String, unit: PlanUnit): Double {
-    val (feet, metres) = when (type) { "door" -> 3.0 to 0.9; "garage" -> 9.0 to 2.4; else -> 4.0 to 1.2 }
+internal fun standardFeet(type: String, unit: PlanUnit, door: DoorKind = DoorKind.SWING): Double {
+    val (feet, metres) = when (type) { "door" -> door.feet to door.metres; "garage" -> 9.0 to 2.4; else -> 4.0 to 1.2 }
     return if (unit == PlanUnit.METRES) Measure.toFeet(metres, unit) else feet
 }
 
 /** The usual size of door or window around a place on a wall (standardOpening in the web editor), or null if there's no room: it's clear of the others, and of the walls at each end. */
-internal fun Plan.standardOpening(wall: Wall, t: Double, type: String): NewOpening? {
+internal fun Plan.standardOpening(wall: Wall, t: Double, type: String, door: DoorKind = DoorKind.SWING): NewOpening? {
     val line = CurvedLine(wall)
     fun clear(c: Corner) = c.walls.filter { it !== wall }.maxOfOrNull { (it.thickness ?: wallThickness) / 2 } ?: 0.0
-    val width = standardFeet(type, unit) * SCALE
+    val width = standardFeet(type, unit, door) * SCALE
     val across = wall.spot(Opening("", type, t, width), line)
     // A little more than its width, around a curve.
     val (center, fits) = space(clear(wall.start), line.long - clear(wall.end), wall.openings.map { o -> wall.spot(o, line).let { it.from to it.to } }, t * line.long, across.to - across.from) ?: return null

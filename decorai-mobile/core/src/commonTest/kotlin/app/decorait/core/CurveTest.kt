@@ -160,6 +160,31 @@ class CurveTest {
             want.list().map { it.numbers() }.zip(got) { w, g -> near(w, if (g == null) emptyList() else listOf(g.position, g.width), "$i $unit") }
             assertEquals(want.list().size, got.size)
         }
+        for (want in row.getValue("doors").list().map { it.jsonObject }) {
+            val kind = DoorKind.of(want.getValue("saved").jsonObject)
+            assertEquals(want.getValue("saved"), JsonObject(kind.into(emptyMap())))
+            plan.unit = PlanUnit.entries.first { it.code == want.getValue("unit").jsonPrimitive.content }
+            val got = plan.walls.flatMap { w -> listOf(0.2, 0.83).map { plan.standardOpening(w, it, "door", kind) } }
+            want.getValue("at").list().map { it.numbers() }.zip(got) { w, g -> near(w, if (g == null) emptyList() else listOf(g.position, g.width), "$i $kind") }
+        }
+    }
+
+    @Test fun theDoorToolPlacesTheKindPicked() {
+        for (kind in DoorKind.entries) {
+            val e = editor(room("")).apply { snap.on = true }
+            val wall = e.plan.walls.single { it.id == "r" }
+            e.use(PlanTool.DOOR); e.doorToPlace = kind
+            assertTrue("place ${kind.one} ·" in e.hint, e.hint)
+            e.tap(Pt(700.0, 300.0))
+            wall.openings.single().let { assertEquals(kind to kind.feet * SCALE, it.kind to it.width) }
+            e.tap(Pt(700.0, 300.0)); assertEquals("No room for ${kind.one} here.", e.toSay())
+            // Dragged, on no wall, and still the next time the tool's used. A window isn't one.
+            e.drag(Pt(0.0, 100.0), Pt(0.0, 300.0)); assertEquals(kind to 200.0, e.plan.walls.single { it.id == "l" }.openings.single().let { it.kind to it.width })
+            e.use(PlanTool.WINDOW); e.drag(Pt(200.0, 600.0), Pt(400.0, 600.0)); assertTrue(e.plan.walls.flatMap { it.openings }.single { it.type == "window" }.rest.isEmpty())
+            e.use(PlanTool.DOOR); e.tap(Pt(200.0, 300.0)); e.tap(Pt(400.0, 300.0)); assertEquals(kind, e.plan.free.single().kind)
+            val again = Plan().also { it.restore(e.plan.save()) }
+            assertEquals(List(3) { kind }, (again.walls.flatMap { it.openings }.filter { it.type == "door" } + again.free).map { it.kind })
+        }
     }
 
     @Test fun oneTapIsADoorAndTwoNeverShareAPlace() {

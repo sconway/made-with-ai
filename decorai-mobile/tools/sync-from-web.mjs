@@ -736,6 +736,8 @@ const curved = (() => {
       between: editor('walls.flatMap((w) => [[0, 0.3], [0.35, 0.9], [0.8, 0.1], [0.5, 0.505], [1, 0.6]].map(([a, b]) => { const n = openingBetween(w, a, b, scale); return n ? [n.position, n.width] : []; }))'),
       // What a tap would put there, each kind, in feet and in metres.
       standard: ['ft', 'm'].map((u) => editor(`{ unit = arg; const r = walls.flatMap((w) => ['door', 'window', 'garage'].flatMap((type) => [0, 0.2, 0.5, 0.83, 1].map((t) => { const s = standardOpening(w, { t }, type); return s ? [(s.start.t + s.end.t) / 2, s.width] : []; }))); unit = 'ft'; r; }`, u)),
+      // And each other kind of door, with what the plan calls it.
+      doors: ['double', 'sliding', 'pocket', 'bifold', 'open'].map((kind, i) => editor(`{ unit = arg.unit; newDoorKind = arg.kind; const r = { unit, saved: newDoor(), at: walls.flatMap((w) => [0.2, 0.83].map((t) => { const s = standardOpening(w, { t }, 'door'); return s ? [(s.start.t + s.end.t) / 2, s.width] : []; })) }; unit = 'ft'; newDoorKind = 'swing'; r; }`, { kind, unit: i % 2 ? 'm' : 'ft' })),
       rooms: editor('findEnclosedRoomFaces().map((r) => ({ key: r.key, area: r.areaPx }))'), solids: editor('solidSpaces().map((r) => r.points)').map(pairs),
       walls: built.walls.map((w) => ({ from: [w.a.x, w.a.y], to: [w.b.x, w.b.y], holes: w.openings.map((o) => [o.type, o.position, o.width]) })), blocks: built.solids.map(pairs),
       feng: (() => { const r = editor('analyzeFengShui()'); return { score: r.overallScore, advice: r.suggestions.map((a) => [a.furnitureName, a.principle, a.description, a.priority]) }; })(),

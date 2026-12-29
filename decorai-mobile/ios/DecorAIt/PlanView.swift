@@ -414,17 +414,18 @@ private struct PartPanel: View {
                     Spacer()
                     Button("Done") { plans.model.letGo() }.buttonStyle(Pill(look: .plain))
                 }
-                if let door = part.door { DoorType(kind: door, plans: plans) }
+                if let door = part.door { DoorType(name: "Type", kind: door) { plans.model.turnInto(kind: $0) } }
                 if part.width != nil { Sizes(part: part, unit: state.unit, plans: plans).id(part.id) }
                 Flow { actions(part) }
                 if let opacity = part.opacity?.doubleValue { picture(part, opacity) }
             } else {
+                if let door = state.doorToPlace { DoorType(name: "New door", kind: door) { plans.model.placeDoors(kind: $0) } }
                 if let room = state.room {
                     HStack { Text(room).font(.headline); Spacer(); Button("Name room") { plans.model.nameRoom() }.buttonStyle(Pill(look: .plain)) }
                 }
                 if let finish = state.finish { Finishes(finish: finish, pictures: state.floorPictures, plans: plans) }
                 if let onFurniture { Button("Add furniture", action: onFurniture).buttonStyle(WideButton(primary: false)) }
-                else if state.room == nil { Text("Nothing is selected.").secondary().padding(.vertical, T.shared.space2.pt) }
+                else if state.room == nil && state.doorToPlace == nil { Text("Nothing is selected.").secondary().padding(.vertical, T.shared.space2.pt) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -522,21 +523,23 @@ private struct Finishes: View {
 
 /// What kind of door it is, and the others it can be.
 private struct DoorType: View {
+    let name: String
     let kind: DoorKind
-    let plans: PlanStore
+    let pick: (DoorKind) -> Void
+    private var label: String { name == "Type" ? "Door type" : name }
 
     var body: some View {
         Menu {
-            Picker("Door type", selection: Binding { kind } set: { plans.model.turnInto(kind: $0) }) {
+            Picker(label, selection: Binding { kind } set: { pick($0) }) {
                 ForEach(DoorKind.entries, id: \.self) { Text($0.choice).tag($0) }
             }
             .pickerStyle(.inline).labelsHidden()
         } label: {
-            HStack(spacing: 4) { Text("Type: \(kind.choice)"); Image(systemName: "chevron.up.chevron.down").font(.caption) }
+            HStack(spacing: 4) { Text("\(name): \(kind.choice)"); Image(systemName: "chevron.up.chevron.down").font(.caption) }
                 .frame(minHeight: 44).contentShape(.rect)
         }
         .menuOrder(.fixed)
-        .accessibilityLabel("Door type").accessibilityValue(kind.choice)
+        .accessibilityLabel(label).accessibilityValue(kind.choice)
         .foregroundStyle(Color(token: T.shared.accentPrimary))
     }
 }

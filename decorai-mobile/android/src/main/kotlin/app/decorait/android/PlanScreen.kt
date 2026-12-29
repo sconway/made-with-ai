@@ -436,6 +436,7 @@ private fun Part(state: PlanState, plans: PlanModel, onFurniture: (() -> Unit)?)
 ) {
     val part = state.picked
     if (part == null) {
+        state.doorToPlace?.let { DoorType("New door", it, plans::placeDoors) }
         state.room?.let { room ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(room, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
@@ -444,14 +445,14 @@ private fun Part(state: PlanState, plans: PlanModel, onFurniture: (() -> Unit)?)
         }
         state.finish?.let { Finishes(it, state.floorPictures, plans) }
         if (onFurniture != null) Wide("Add furniture", primary = false, onClick = onFurniture)
-        else if (state.room == null) Text("Nothing is selected.", Modifier.padding(vertical = T.space3.dp), color = Color(T.textSecondary))
+        else if (state.room == null && state.doorToPlace == null) Text("Nothing is selected.", Modifier.padding(vertical = T.space3.dp), color = Color(T.textSecondary))
         return@Column
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(part.title, Modifier.weight(1f).semantics { heading(); liveRegion = LiveRegionMode.Polite }, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
         TextButton(plans::letGo) { Text("Done") }
     }
-    part.door?.let { DoorType(it, plans) }
+    part.door?.let { DoorType("Type", it, plans::turnInto) }
     if (part.width != null) key(part.id) { Sizes(part, state.unit, plans) }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(T.space1.dp)) {
         @Composable fun act(text: String, description: String = text, red: Boolean = false, then: () -> Unit) =
@@ -533,12 +534,12 @@ private fun Sizes(part: PickedPart, unit: PlanUnit, plans: PlanModel) = Row(hori
 
 /** What kind of door it is, and the others it can be. */
 @Composable
-private fun DoorType(kind: DoorKind, plans: PlanModel) = Box {
+private fun DoorType(name: String, kind: DoorKind, onPick: (DoorKind) -> Unit) = Box {
     var open by remember { mutableStateOf(false) }
-    TextButton({ open = true }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "Door type, ${kind.choice}" }) { Text("Type: ${kind.choice} ▾") }
+    TextButton({ open = true }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = "${if (name == "Type") "Door type" else name}, ${kind.choice}" }) { Text("$name: ${kind.choice} ▾") }
     DropdownMenu(open, { open = false }) {
         DoorKind.entries.forEach { k ->
-            DropdownMenuItem({ Text(k.choice) }, { open = false; plans.turnInto(k) }, Modifier.heightIn(min = 48.dp).semantics { selected = k == kind }, trailingIcon = if (k == kind) ({ Text("✓") }) else null)
+            DropdownMenuItem({ Text(k.choice) }, { open = false; onPick(k) }, Modifier.heightIn(min = 48.dp).semantics { selected = k == kind }, trailingIcon = if (k == kind) ({ Text("✓") }) else null)
         }
     }
 }

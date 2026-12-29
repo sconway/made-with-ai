@@ -155,6 +155,8 @@ data class PlanState(
     val unsaved: Boolean = false,
     val tool: PlanTool = PlanTool.SELECT,
     val hint: String = "",
+    /** With the Door tool: the kind it places. */
+    val doorToPlace: DoorKind? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val canPaste: Boolean = false,
@@ -543,6 +545,9 @@ class PlanModel internal constructor(
         if (w != null && opening != null && opening.width < w * SCALE - 1) say("That’s as wide as fits here.")
     }
 
+    /** What the Door tool places from now on. */
+    fun placeDoors(kind: DoorKind) { finishTyping(); editor.doorToPlace = kind; show() }
+
     fun turnInto(kind: DoorKind) = edit { turnInto(kind) }
 
     /** As typed; nothing is the usual, and what isn't a height stays as it was. */
@@ -855,7 +860,7 @@ class PlanModel internal constructor(
                 name = e.kept.name, unit = plan.unit,
                 working = if (plan.blank && id == null) null else it.copy(name = e.kept.name).title,
                 blank = plan.blank, floors = plan.levels.asReversed().map { l -> PlanFloor(l.id, l.name, l.id == plan.shown) }, showsUnder = e.showsUnder, underLabel = if (plan.below != null) "Show the floor below faintly" else "Show the floor above faintly",
-                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = e.tool.hint, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
+                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = e.hint, doorToPlace = e.doorToPlace.takeIf { _ -> e.tool == PlanTool.DOOR }, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
                 picked = picked(), room = shown?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" }, finish = shown?.let { r -> Finish.of(plan.roomFinishes[r.key]).let { RoomFinish(it.floor, it.wall) } },
                 snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = (e.usualWall * 24 / SCALE).roundToInt(), wallLabel = wallLabel(e.usualWall / SCALE, plan.unit),
                 ceiling = if (plan.hasCeiling) Measure.length(plan.ceiling, plan.unit) else "", usualCeiling = Measure.length(USUAL_CEILING, plan.unit),
@@ -918,6 +923,7 @@ class PlanModel internal constructor(
         editor.open(null)
         editor.plan.unit = PlanUnit.FEET
         editor.use(PlanTool.WALL)
+        editor.doorToPlace = DoorKind.SWING
         tapped = null
         better = null
         traced.clear()
