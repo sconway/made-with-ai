@@ -278,7 +278,7 @@ private fun Card(plan: SavedPlan, opening: String?, plans: PlanModel) {
 private fun Editor(state: PlanState, plans: PlanModel, rooms: RoomModel, onOpenFile: () -> Unit, onPicture: () -> Unit) {
     var options by rememberSaveable { mutableStateOf(false) }
     var furniture by rememberSaveable { mutableStateOf(false) }
-    BackHandler { if (state.scene != null) plans.close3d() else if (state.picked != null || state.drawing) { plans.stopDrawing(); plans.letGo() } else plans.close() }
+    BackHandler { if (state.walking) plans.leaveWalk() else if (state.scene != null) plans.close3d() else if (state.picked != null || state.drawing) { plans.stopDrawing(); plans.letGo() } else plans.close() }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(T.bgPrimary))) {
         val wide = maxWidth >= WIDE
         Column(Modifier.fillMaxSize()) {
@@ -396,14 +396,14 @@ private fun Paper(state: PlanState, plans: PlanModel, onRender: () -> Unit, modi
         if (state.empty && !state.drawing && state.scene == null) Column(Modifier.align(Alignment.Center).padding(T.space6.dp), Arrangement.spacedBy(T.space1.dp), Alignment.CenterHorizontally) {
             Text("Start drawing, or trace a picture of a plan", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
             Text(state.hint, color = Color(T.textSecondary), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodyMedium)
-        } else if (state.hint.isNotEmpty()) Text(state.hint, Modifier.align(Alignment.TopStart).padding(T.space2.dp).widthIn(max = 260.dp).background(Color.White.copy(alpha = 0.8f)), color = Color(T.textSecondary), style = MaterialTheme.typography.bodySmall)
+        } else if (state.hint.isNotEmpty()) Text(state.hint, Modifier.align(Alignment.TopStart).padding(T.space2.dp).widthIn(max = 272.dp).background(Color.White.copy(alpha = 0.8f)).padding(horizontal = 6.dp, vertical = 4.dp), color = Color(T.textSecondary), style = MaterialTheme.typography.bodySmall)
         Column(Modifier.align(Alignment.BottomStart).padding(T.space2.dp), Arrangement.spacedBy(T.space2.dp)) {
             if (state.walking) Button(onRender, Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.medium) { Text("Render this view") }
             if (state.scene != null && state.canWalk) Walking(state, plans)
             Row(horizontalArrangement = Arrangement.spacedBy(T.space2.dp)) {
                 Floors(state, plans, Modifier)
                 val shown = state.scene != null
-                TextButton({ if (shown) plans.close3d() else plans.open3d() }, Modifier.height(48.dp).clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium).semantics { contentDescription = if (shown) "Back to the plan" else "3D view" }) { Text(if (shown) "Plan" else "3D") }
+                TextButton({ if (shown) plans.close3d() else plans.open3d() }, Modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium).semantics { contentDescription = if (shown) "Back to the plan" else "3D view" }) { Text(if (shown) "Plan" else "3D") }
             }
         }
         Row(Modifier.align(Alignment.BottomEnd).padding(T.space2.dp).clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium), verticalAlignment = Alignment.CenterVertically) {
