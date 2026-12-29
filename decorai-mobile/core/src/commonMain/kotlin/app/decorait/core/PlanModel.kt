@@ -211,6 +211,8 @@ data class PlanState(
     val allFloors: Boolean = false,
     /** There's a room on this floor to walk through. */
     val canWalk: Boolean = false,
+    /** On the plan: where someone was walking is marked, and [PlanModel.walk] goes straight there. */
+    val marked: Boolean = false,
     /** In 3D: at eye level, inside. Dragging looks around, and a tap on the floor walks there. */
     val walking: Boolean = false,
     /** While walking: this floor's rooms, and which one it is; null in a doorway or outside. */
@@ -534,8 +536,10 @@ class PlanModel internal constructor(
 
     /** On from where they were, or else into the biggest room of the floor on screen. @param still the phone is set to show less motion */
     fun walk(still: Boolean) {
-        if (camera == null) open3d()
+        val straight = camera == null
+        if (straight) open3d()
         if (!_state.value.canWalk) return
+        fromPlan = straight
         this.still = still
         walking = true
         built = null
@@ -564,6 +568,12 @@ class PlanModel internal constructor(
         val shape = max(max(1.0, view.first) / max(1.0, view.second), RoomGuide.WIDTH.toDouble() / RoomGuide.HEIGHT)
         return room.key to RoomView.of(p, scene!!.eyeLevel, camera!!.lensTan * shape)
     }
+
+    /** They went in from the plan, not from above. */
+    private var fromPlan = false
+
+    /** Back to where they went in from. */
+    fun backOut() = if (fromPlan) close3d() else leaveWalk()
 
     /** Back to seeing it from above. */
     fun leaveWalk() { endWalk(); show() }
@@ -1176,7 +1186,7 @@ class PlanModel internal constructor(
                 name = e.kept.name, unit = plan.unit,
                 working = if (plan.blank && id == null) null else it.copy(name = e.kept.name).title,
                 blank = plan.blank, floors = plan.levels.asReversed().map { l -> PlanFloor(l.id, l.name, l.id == plan.shown) }, showsUnder = e.showsUnder, underLabel = if (plan.below != null) "Show the floor below faintly" else "Show the floor above faintly",
-                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = if (seen == null) (if (tells && here != null && movable) "Drag the dot to move where you stand · drag the cone to look another way" else e.hint) else if (nothing) "Draw a room and it appears here." else "Drag to turn it · use two fingers to move and zoom", scene = seen, allFloors = seen != null && stacks && plan.several && !walking, canWalk = rooms > 0, doorToPlace = e.doorToPlace.takeIf { _ -> e.tool == PlanTool.DOOR }, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
+                empty = plan.empty, unsaved = e.unsaved, tool = e.tool, hint = if (seen == null) (if (tells && here != null && movable) "Drag the dot to move where you stand · drag the cone to look another way" else e.hint) else if (nothing) "Draw a room and it appears here." else "Drag to turn it · use two fingers to move and zoom", scene = seen, allFloors = seen != null && stacks && plan.several && !walking, canWalk = rooms > 0, marked = here != null, doorToPlace = e.doorToPlace.takeIf { _ -> e.tool == PlanTool.DOOR }, canUndo = e.canUndo, canRedo = e.canRedo, canPaste = e.canPaste, drawing = e.drawing,
                 picked = picked(), room = shown?.let { r -> plan.roomNames[r.key] ?: "Unnamed room" }, finish = shown?.let { r -> Finish.of(plan.roomFinishes[r.key]).let { RoomFinish(it.floor, it.wall) } },
                 snaps = e.snap.on, snapReach = e.snap.threshold.roundToInt(), wall = (e.usualWall * 24 / SCALE).roundToInt(), wallLabel = wallLabel(e.usualWall / SCALE, plan.unit),
                 ceiling = if (plan.hasCeiling) Measure.length(plan.ceiling, plan.unit) else "", usualCeiling = Measure.length(USUAL_CEILING, plan.unit),

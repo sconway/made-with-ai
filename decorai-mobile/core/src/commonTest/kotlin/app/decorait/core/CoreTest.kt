@@ -2267,6 +2267,26 @@ class CoreTest {
         app.plans.showFloor(plan.floors.last().id); app.plans.close(); assertNull(mark())
     }
 
+    @Test fun theMarkedViewIsOneTapAway() = planning {
+        fun seen() = plan.scene!!.camera.toList()
+        app.plans.use(PlanTool.ROOM); drag(100, 100, 300, 260); wait(); app.plans.use(PlanTool.SELECT); app.plans.letGo()
+        assertFalse(plan.marked)
+        // There's only a view to go to once they've been in, and only on the plan.
+        app.plans.open3d(); app.plans.walk(still = true); assertFalse(plan.marked); app.plans.zoomIn(); val there = seen()
+        app.plans.leaveWalk(); assertFalse(plan.marked); app.plans.close3d(); assertTrue(plan.marked)
+        app.plans.walk(still = true); assertTrue(plan.walking && !plan.marked); assertEquals(there, seen())
+        // Back goes to where they came in from.
+        app.plans.backOut(); assertTrue(plan.scene == null && plan.marked)
+        app.plans.open3d(); app.plans.walk(still = true); app.plans.backOut(); assertTrue(plan.scene != null && !plan.walking); app.plans.close3d()
+        // It goes there with something picked, or a wall begun, and not to another floor.
+        app.plans.selectAll(); assertTrue(plan.marked); app.plans.walk(still = true); assertEquals(there, seen()); app.plans.backOut()
+        app.plans.use(PlanTool.WALL); app.plans.press(120.0, 120.0); app.plans.lift(120.0, 120.0); assertTrue(plan.drawing)
+        app.plans.walk(still = true); assertEquals(there, seen()); assertFalse(plan.drawing); app.plans.backOut()
+        app.plans.addFloor(true); assertFalse(plan.marked)
+        app.plans.showFloor(plan.floors.last().id); assertTrue(plan.marked)
+        app.plans.walk(still = true); assertEquals("1st floor" to there, plan.shownLabel to seen())
+    }
+
     @Test fun theMarkIsMovedAndTurnedByAFinger() = planning {
         fun mark() = mark(plan)!!
         fun knobs() = plan.over.count { it is PlanPath && it.fill == 0xFFFFFFFF && it.stroke == 0xFF4F46E5 }

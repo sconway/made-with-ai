@@ -278,7 +278,7 @@ private fun Card(plan: SavedPlan, opening: String?, plans: PlanModel) {
 private fun Editor(state: PlanState, plans: PlanModel, rooms: RoomModel, onOpenFile: () -> Unit, onPicture: () -> Unit) {
     var options by rememberSaveable { mutableStateOf(false) }
     var furniture by rememberSaveable { mutableStateOf(false) }
-    BackHandler { if (state.walking) plans.leaveWalk() else if (state.scene != null) plans.close3d() else if (state.picked != null || state.drawing) { plans.stopDrawing(); plans.letGo() } else plans.close() }
+    BackHandler { if (state.walking) plans.backOut() else if (state.scene != null) plans.close3d() else if (state.picked != null || state.drawing) { plans.stopDrawing(); plans.letGo() } else plans.close() }
     BoxWithConstraints(Modifier.fillMaxSize().background(Color(T.bgPrimary))) {
         val wide = maxWidth >= WIDE
         Column(Modifier.fillMaxSize()) {
@@ -399,6 +399,10 @@ private fun Paper(state: PlanState, plans: PlanModel, onRender: () -> Unit, modi
         } else if (state.hint.isNotEmpty()) Text(state.hint, Modifier.align(Alignment.TopStart).padding(T.space2.dp).widthIn(max = 272.dp).background(Color.White.copy(alpha = 0.8f)).padding(horizontal = 6.dp, vertical = 4.dp), color = Color(T.textSecondary), style = MaterialTheme.typography.bodySmall)
         Column(Modifier.align(Alignment.BottomStart).padding(T.space2.dp), Arrangement.spacedBy(T.space2.dp)) {
             if (state.walking) Button(onRender, Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.medium) { Text("Render this view") }
+            if (state.marked) {
+                val context = LocalContext.current
+                Button({ plans.walk(context.still) }, Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.medium) { Text("See this view") }
+            }
             if (state.scene != null && state.canWalk) Walking(state, plans)
             Row(horizontalArrangement = Arrangement.spacedBy(T.space2.dp)) {
                 Floors(state, plans, Modifier)
@@ -415,12 +419,15 @@ private fun Paper(state: PlanState, plans: PlanModel, onRender: () -> Unit, modi
     }
 }
 
+/** The phone is set to show less motion. */
+private val Context.still get() = Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+
 /** Into the floor at eye level and back out, and which room to stand in. */
 @Composable
 private fun Walking(state: PlanState, plans: PlanModel) = Row(horizontalArrangement = Arrangement.spacedBy(T.space2.dp)) {
     val context = LocalContext.current
     val box = Modifier.heightIn(min = 48.dp).clip(MaterialTheme.shapes.medium).background(Color.White.copy(alpha = 0.92f)).border(1.dp, Color(T.borderSubtle), MaterialTheme.shapes.medium)
-    TextButton({ if (state.walking) plans.leaveWalk() else plans.walk(still = Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f) }, box) { Text(if (state.walking) "View from above" else "Walk through") }
+    TextButton({ if (state.walking) plans.leaveWalk() else plans.walk(context.still) }, box) { Text(if (state.walking) "View from above" else "Walk through") }
     if (state.walking) Box {
         var menu by remember { mutableStateOf(false) }
         TextButton({ menu = true }, box.widthIn(max = 160.dp).semantics { contentDescription = "Room: ${state.walkLabel}" }) { Text(state.walkLabel, maxLines = 1, overflow = TextOverflow.Ellipsis) }

@@ -349,6 +349,10 @@ private struct Paper: View {
                     Button("Render this view", systemImage: "camera", action: onRender).buttonStyle(Pill(look: .filled))
                         .padding([.leading, .bottom], T.shared.space2.pt).dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 }
+                if state.marked {
+                    Button("See this view", systemImage: "eye") { plans.model.walk(still: UIAccessibility.isReduceMotionEnabled) }.buttonStyle(Pill(look: .filled))
+                        .padding(.leading, T.shared.space2.pt).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                }
                 if state.scene != nil, state.canWalk { walking }
                 HStack(spacing: 0) { FloorsMenu(plans: plans); solid }
             }
