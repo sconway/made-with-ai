@@ -21,9 +21,10 @@ import kotlin.math.tan
  * It's all in quarters of a foot around [origin], which suits the [Camera].
  * @param floors the lowest first
  * @param inside for walking through one: whole walls, ceilings, and the ground this far below; under zero it's a basement, with none to see
+ * @param depth how far stairs down from the lowest of them go: to the floor below, which isn't shown
  */
-internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val inside: Double? = null) {
-    constructor(floor: Floor, origin: Pt? = null, inside: Double? = null) : this(listOf(floor), origin, inside)
+internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val inside: Double? = null, private val depth: Double = usualDepth) {
+    constructor(floor: Floor, origin: Pt? = null, inside: Double? = null, depth: Double = usualDepth) : this(listOf(floor), origin, inside, depth)
 
     /** An outside wall: whole, what's left when it's cut, and which way is out. */
     private class Cut(val whole: Triangles, val low: Triangles, val at: V3, val out: V3)
@@ -66,8 +67,10 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
         high = place(V(to.x + 0.25, to.y + 0.25, top))
         if (inside != null && inside >= 0) {
             val color = DoubleArray(3) { shown(GRASS[it] * (1.7 + 2 * SUN.z * SUN_COLOR[it]) / PI) }
-            val (a, b, c, d) = listOf(-1 to -1, 1 to -1, 1 to 1, -1 to 1).map { (x, z) -> V3(x * 1000 * FOOT, (-0.3 - inside) * FOOT, z * 1000 * FOOT) }
-            for (p in listOf(a, b, c, a, c, d)) outdoors.add(p, color, color, p)
+            val corners = listOf(-1 to -1, 1 to -1, 1 to 1, -1 to 1).map { (x, y) -> Pt(this.origin.x + x * 1000, this.origin.y + y * 1000) }
+            // Stairs down go through it too.
+            val holes = if (inside + 0.3 < depth) floors[0].openings().map { outline(it) } else emptyList()
+            for (t in RoomGuide.triangles(opened(corners, holes))) for (p in t.toList()) place(V(p.x, p.y, -0.3 - inside)).let { outdoors.add(it, color, color, it) }
         }
     }
 
@@ -86,8 +89,9 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
                 f.walls.flatMap { w -> listOf(w.a to w.thickness, w.b to w.thickness) } + f.rooms.flatMap { r -> r.points.map { it to 0.0 } } + f.furniture.map { Pt(it.x, it.y) to hypot(it.w, it.h) / 2 }
             }.ifEmpty { listOf(Pt(0.0, 0.0) to 0.0) }
             val top = floors.sumOf { it.storey }
+            val bottom = if (floors.firstOrNull()?.openings().isNullOrEmpty()) -1.5 else -depth - 1
             val corners = listOf(all.minOf { (p, r) -> p.x - r } - 1, all.maxOf { (p, r) -> p.x + r } + 1).flatMap { x ->
-                listOf(all.minOf { (p, r) -> p.y - r } - 1, all.maxOf { (p, r) -> p.y + r } + 1).flatMap { y -> listOf(-1.5, top + 1).map { z -> place(V(x, y, z)) } }
+                listOf(all.minOf { (p, r) -> p.y - r } - 1, all.maxOf { (p, r) -> p.y + r } + 1).flatMap { y -> listOf(bottom, top + 1).map { z -> place(V(x, y, z)) } }
             }
             from = axes.map { a -> corners.minOf { it.dot(a) } }
             size = axes.mapIndexed { i, a -> corners.maxOf { it.dot(a) } - from[i] }
@@ -133,8 +137,9 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
                 ground(points, ceiling + TOP, CAP)
                 if (wells != null) ground(points, base, WALL, down = true)
             }
+            val down = if (wells == null) floor.openings() else emptyList()
             for (r in floor.rooms) {
-                val holes = wells.orEmpty().filter { well -> well.all { inside(it, r.points) } }.fold(listOf<List<Pt>>()) { all, well -> if (all.any { o -> crosses(o, well) }) all else all.plusElement(well) }
+                val holes = if (wells == null) down.map { outline(it) }.filter { o -> o.all { inside(it, r.points) } } else wells.filter { well -> well.all { inside(it, r.points) } }.fold(listOf<List<Pt>>()) { all, well -> if (all.any { o -> crosses(o, well) }) all else all.plusElement(well) }
                 if (wells != null) {
                     around(r.points, -BETWEEN, -0.05, WALL)
                     holes.forEach { around(it, -BETWEEN, -0.05, WALL, inward = true) }
@@ -149,6 +154,7 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
                 }
             }
             for (f in floor.furniture) {
+                if (f in down) { goingDown(f); continue }
                 // The floor is open there already.
                 if (f.down && wells.orEmpty().any { inside(Pt(f.x, f.y), it) }) continue
                 for (s in Solids.of(f, ceiling, open = true, climb = if (under) floor.storey else null)) {
@@ -157,6 +163,19 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
                 }
             }
             into = steady
+        }
+
+        /** Steps down between walls, to the floor below. */
+        private fun goingDown(f: Floor.Piece) {
+            around(outline(f), -depth, 0.0, WALL, inward = true)
+            for (s in Solids.stairsDown(f.w - 2 * HAIR, f.h - 2 * HAIR, depth)) solid(f, s)
+            if (inside != null) return
+            // From above, what's under the floor would show past its edge too: that's hidden in the color of the page.
+            val page = DoubleArray(3) { (PAGE shr (16 - it * 8) and 0xFF) / 255.0 }
+            val shell = outline(f, HAIR)
+            fun hide(vararg shape: V) = shape.map(::place).let { at -> for (i in 1 until at.size - 1) for (p in listOf(at[0], at[i], at[i + 1])) outdoors.add(p, page, page, p) }
+            for ((a, b) in shell.edges()) hide(V(a.x, a.y, 0.0), V(b.x, b.y, 0.0), V(b.x, b.y, -depth - HAIR), V(a.x, a.y, -depth - HAIR))
+            hide(*shell.map { V(it.x, it.y, -depth - HAIR) }.toTypedArray())
         }
 
         private fun around(points: List<Pt>, from: Double, to: Double, paint: Paint, inward: Boolean = false) =
@@ -304,21 +323,33 @@ internal class FloorScene(floors: List<Floor>, origin: Pt? = null, private val i
         private val SIDE = V(-0.5, 1.0, 0.6).unit()
         private const val EYE = 5.25
         private const val ROOF = 0.5
+        private const val HAIR = 0.05
+        /** What's behind it all, in both apps. */
+        private const val PAGE = 0xEEF2F7
         /** From the front too, but lower, to see in under each floor. */
         private val STACKED_ROUND = atan2(0.5, 0.9)
         private val STACKED_DOWN = acos(0.5 / sqrt(0.5 * 0.5 + 0.5 * 0.5 + 0.9 * 0.9))
 
         /** What's between one floor's ceiling and the next floor. */
         const val BETWEEN = 1.0
+        /** Stairs down with no floor there yet go as far as if there were. */
+        val usualDepth = USUAL_CEILING + BETWEEN
         /** From a floor to the one on it. */
         val Floor.storey get() = ceiling + BETWEEN
 
         /** Where stairs come up from the floor [below]: a hair inside their outline, so they clear the walls. */
-        fun Floor.wells(below: Floor): List<List<Pt>> = below.furniture.filter { it.type == Plan.STAIRS && !it.down }.map { f ->
-            val w = max(0.1, f.w / 2 - 0.05)
-            val h = max(0.1, f.h / 2 - 0.05)
-            listOf(-w to -h, w to -h, w to h, -w to h).map { (x, y) -> rotated(Pt(f.x + x, f.y + y), Pt(f.x, f.y), f.rotation) }
+        fun Floor.wells(below: Floor): List<List<Pt>> = below.furniture.filter { it.type == Plan.STAIRS && !it.down }.map { outline(it) }
+
+        /** Around a flight of stairs, that much outside it. */
+        private fun outline(f: Floor.Piece, by: Double = -HAIR): List<Pt> {
+            val w = max(0.1, f.w / 2 + by)
+            val h = max(0.1, f.h / 2 + by)
+            return listOf(-w to -h, w to -h, w to h, -w to h).map { (x, y) -> rotated(Pt(f.x + x, f.y + y), Pt(f.x, f.y), f.rotation) }
         }
+
+        /** The stairs down that the floor can be opened for: each all in one room, and none across another. The rest stay a dark patch. */
+        fun Floor.openings(): List<Floor.Piece> = furniture.filter { f -> f.type == Plan.STAIRS && f.down && rooms.any { r -> outline(f).all { inside(it, r.points) } } }
+            .fold(emptyList()) { all, f -> if (all.any { crosses(outline(it), outline(f)) }) all else all + f }
 
         private fun turn(a: Pt, b: Pt, c: Pt) = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
         private fun meet(a: Pt, b: Pt, c: Pt, d: Pt) = turn(a, b, c) * turn(a, b, d) < 0 && turn(c, d, a) * turn(c, d, b) < 0

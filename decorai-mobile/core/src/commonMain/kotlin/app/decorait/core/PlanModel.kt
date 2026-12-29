@@ -633,7 +633,7 @@ class PlanModel internal constructor(
         val here = all.indexOf(plan.shown)
         val main = all.indexOf(plan.main)
         val up = if (here == main) 0.0 else editor.allFloors().subList(min(here, main), max(here, main)).sumOf { it.ceiling + FloorScene.BETWEEN }
-        val made = FloorScene(floor, inside = if (here < main) -up else up)
+        val made = FloorScene(floor, inside = if (here < main) -up else up, depth = toFloorBelow())
         scene = made
         val stays = person?.takeIf { same }?.let { p -> w.stand(p.at)?.let { p.copy(at = it) } }
         val to = stays ?: taking?.let(w::off) ?: w.wayIn(w.biggest!!)
@@ -642,6 +642,9 @@ class PlanModel internal constructor(
         camera = made.from(to, view.first, view.second)
         return true
     }
+
+    /** How far down the stairs on this floor go. */
+    private fun toFloorBelow() = editor.plan.levels.indexOfFirst { it.id == editor.plan.shown }.let { i -> if (i > 0) editor.allFloors()[i - 1].ceiling + FloorScene.BETWEEN else FloorScene.usualDepth }
 
     /** The whole house, in 3D. */
     fun showAllFloors() { stacks = true; show() }
@@ -666,7 +669,7 @@ class PlanModel internal constructor(
         // One floor and a stack are looked at from different heights.
         if (was != null && was.isEmpty() != all) turned = false
         built = now
-        val made = FloorScene((if (all) editor.allFloors() else listOf(editor.plan)).map { Floor.of(it, editor.usualWall) }, scene?.origin?.takeIf { same })
+        val made = FloorScene((if (all) editor.allFloors() else listOf(editor.plan)).map { Floor.of(it, editor.usualWall) }, scene?.origin?.takeIf { same }, depth = if (all) FloorScene.usualDepth else toFloorBelow())
         scene = made
         if (!same || !turned) camera = made.fit(view.first, view.second, camera?.takeIf { scene != null && (same || turned) }).also { turned = false }
     }

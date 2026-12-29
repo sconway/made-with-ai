@@ -86,6 +86,9 @@ internal object Solids {
         return if (up == 0.0 && by == 1.0) parts else parts.map { Solid(it.x, it.y, it.w, it.d, it.low * by + up, it.high * by + up, it.color, it.round, it.clear, it.ball) }
     }
 
+    /** The same going down through the floor, the first one level with it. */
+    fun stairsDown(w: Double, h: Double, depth: Double) = stairs(w, h, depth).let { up -> up.mapIndexed { i, s -> Solid(s.x, s.y, s.w, s.d, -depth, -depth * i / up.size, s.color) } }
+
     private fun stairs(w: Double, h: Double, climb: Double): List<Solid> {
         val along = w >= h
         val run = max(w, h)

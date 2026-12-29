@@ -217,6 +217,80 @@ class SceneTest {
         assertEquals("0", shut.roomAt(shut.off(g)!!.at)!!.key)
     }
 
+    /** A room 24 by 20 feet, with stairs down 3 by 8 in the middle of it. */
+    private fun cellar(turned: Double = 0.0, finish: String? = null, x: Double = 12.0, more: List<Floor.Piece> = emptyList()): Floor {
+        val room = listOf(Pt(0.0, 0.0), Pt(24.0, 0.0), Pt(24.0, 20.0), Pt(0.0, 20.0))
+        return Floor(listOf(Floor.Space("r", "", room, Finish(PlanCatalog.floors.find { it.id == finish }))), room.indices.map { Floor.Side(room[it], room[(it + 1) % 4], 0.5, emptyList()) }, listOf(Floor.Piece(Plan.STAIRS, x, 10.0, 3.0, 8.0, turned, down = true)) + more)
+    }
+
+    @Test fun stairsDownGoThroughTheFloor() {
+        for (finish in listOf(null, "oak")) for (turned in listOf(0.0, 90.0, 180.0, 30.0)) for (inside in listOf(null, 0.0, 9.0)) {
+            val scene = FloorScene(cellar(turned, finish), inside = inside, depth = 10.0)
+            // Straight down on it from a little under the ceiling.
+            val way = rotated(Pt(0.0, -1.0), Pt(0.0, 0.0), turned)
+            fun seen(along: Double, across: Double = 0.0): V {
+                val at = Pt(12 + way.x * along - way.y * across, 10 + way.y * along + way.x * across)
+                val eye = V3((at.x - scene.origin.x) * 4, 28.0, (at.y - scene.origin.y) * 4)
+                return scene.hit(Camera.from(eye, 0.3, -PI / 2 + 0.001, 100.0, 100.0, 0.5), 50.0, 50.0)!!
+            }
+            // From level with the floor at its start, a step at a time, nearly to the floor below.
+            val steps = List(9) { seen(-3.5 + 7.0 * it / 8) .z }
+            assertEquals(0.0, steps.first(), 1e-3, "$finish $turned $inside")
+            assertTrue(steps.zipWithNext().all { (a, b) -> b < a - 0.5 }, "$steps")
+            assertEquals(-10.0 * 8 / 9, steps.last(), 1e-3)
+            // And the floor is whole all around it.
+            for ((along, across) in listOf(-4.2 to 0.0, 4.2 to 0.0, 0.0 to 1.7, 0.0 to -1.7)) assertEquals(0.0, seen(along, across).z, 1e-3)
+            // A tap on any of them is one on the stairs.
+            val walker = Walker(cellar(turned, finish))
+            for (d in listOf(-3.0, 0.0, 3.5)) assertNotNull(walker.flightAt(seen(d)))
+        }
+    }
+
+    @Test fun nothingUnderTheFloorShowsPastItsEdge() {
+        // The stairs are by the front wall, seen from low down in front, where they'd hang in the air under the house.
+        val floor = cellar(turned = 90.0).let { f -> Floor(f.rooms, f.walls, listOf(Floor.Piece(Plan.STAIRS, 12.0, 18.2, 3.0, 8.0, 90.0, down = true))) }
+        val scene = FloorScene(floor)
+        for (down in listOf(0.4, 0.9, 1.3, 1.5)) for (round in listOf(0.0, 0.6, -0.6, 2.0, PI)) {
+            val camera = scene.fit(400.0, 600.0).copy(down = down, round = round)
+            val mesh = scene.seen(camera).mesh
+            val at = mesh.points()
+            var under = 0
+            for (x in 5 until 400 step 12) for (y in 5 until 600 step 12) {
+                val ray = camera.ray(x.toDouble(), y.toDouble())
+                var near = Double.POSITIVE_INFINITY
+                var first = -1
+                for (i in 0 until mesh.count step 3) {
+                    val (a, b, c) = List(3) { k -> at[i + k].let { V3(it[0].toDouble(), it[1].toDouble(), it[2].toDouble()) } }
+                    val u = b - a; val v = c - a; val n = ray.way.cross(v); val d = u.dot(n)
+                    if (abs(d) < 1e-12) continue
+                    val to = ray.from - a; val s = to.dot(n) / d; val m = to.cross(u); val t = ray.way.dot(m) / d; val far = v.dot(m) / d
+                    if (s >= 0 && t >= 0 && s + t <= 1 && far > 0 && far < near) { near = far; first = i }
+                }
+                if (first < 0 || ray.at(near).y > -0.01) continue
+                // What's seen under the floor is seen through the opening, or is the color of the page.
+                val through = ray.at(-ray.from.y / ray.way.y).let { Pt(it.x / 4 + scene.origin.x, it.z / 4 + scene.origin.y) }
+                val open = abs(through.x - 12) < 4.02 && abs(through.y - 18.2) < 1.52
+                val page = at[first].subList(3, 6).zip(listOf(0xEE, 0xF2, 0xF7)).all { (c, p) -> abs(c - p / 255f) < 1e-6 }
+                assertTrue(open || page, "$down $round $x $y")
+                if (open && !page) under += 1
+            }
+            if (down < 1) assertTrue(under > 0, "$down $round")
+        }
+    }
+
+    @Test fun stairsDownWithNoRoomToOpenStayAPatch() {
+        // Half out of the room, or across another flight, the floor stays shut there.
+        FloorScene.run {
+            assertEquals(1, cellar().openings().size)
+            assertEquals(0, cellar(x = 0.5).openings().size)
+            assertEquals(1, cellar(more = listOf(Floor.Piece(Plan.STAIRS, 13.0, 10.0, 3.0, 8.0, 0.0, down = true))).openings().size)
+            // Those up don't open the floor they start on.
+            assertEquals(0, landing(10.0, 10.0).let { (_, f) -> Floor(cellar().rooms, emptyList(), listOf(f)).openings().size })
+        }
+        val scene = FloorScene(cellar(x = 0.5))
+        assertTrue(scene.seen(scene.fit(400.0, 400.0)).mesh.points().all { it[1] >= 0f })
+    }
+
     @Test fun aTapOnTheStairsIsNotOneBesideThem() {
         val (w, f) = landing(10.0, 10.0)
         assertSame(f, w.flightAt(V(10.0, 13.5, 0.5)))
@@ -252,8 +326,11 @@ class SceneTest {
             val got = meshes.flatMap { it.places() }.map { (x, y, z) -> listOf(x * 100, y * 100, z * 100) }.distinct()
             val want = row.getValue("points").jsonPrimitive.content.split(",").map { p -> p.split(" ").map { it.toDouble() } }
             fun close(a: List<Double>, b: List<Double>) = a.indices.all { abs(a[it] - b[it]) < 1.1 }
-            want.forEach { p -> assertTrue(got.any { close(p, it) }, "$i: the web has a corner at $p") }
-            got.forEach { p -> assertTrue(want.any { close(p, it) }, "$i: the web has no corner at $p") }
+            // Stairs down from the lowest floor are a dark patch there, and steps through the floor here.
+            val down = FloorScene.run { floors[0].openings() }
+            fun steps(p: List<Double>) = p[2] < 3.1 && down.any { f -> rotated(Pt(p[0] / 100, p[1] / 100), Pt(f.x, f.y), -f.rotation).let { abs(it.x - f.x) < f.w / 2 + 0.06 && abs(it.y - f.y) < f.h / 2 + 0.06 } }
+            want.filterNot(::steps).forEach { p -> assertTrue(got.any { close(p, it) }, "$i: the web has a corner at $p") }
+            got.filterNot(::steps).forEach { p -> assertTrue(want.any { close(p, it) }, "$i: the web has no corner at $p") }
             // The upper floor is all there but for where stairs come up.
             val up = floors[0].ceiling + 1
             val rooms = floors[1].rooms.sumOf { abs(Floor.area(it.points)) }
