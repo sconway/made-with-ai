@@ -41,11 +41,10 @@ internal class RoomSight(private val floor: Floor, private val room: Floor.Space
     private fun inView(o: RoomFacts.Door, faces: List<RoomGuide.Face>): Boolean {
         val off = max(0.25, o.wall) / 2 + 0.1
         val side = if (inside(Pt(o.center.x - o.uy * (off + 0.2), o.center.y + o.ux * (off + 0.2)), room.points)) off else -off
-        val low = if (o.hole.type == "window") RoomGuide.SILL else 0.0
-        val tall = RoomGuide.head(o.hole.type) - low
+        val at = o.hole.heights(floor.ceiling)
         var seen = 0
         for (along in listOf(-0.4, -0.2, 0.0, 0.2, 0.4)) for (up in listOf(0.1, 0.5, 0.9))
-            if (sees(V(o.center.x + o.ux * o.hole.width * along - o.uy * side, o.center.y + o.uy * o.hole.width * along + o.ux * side, low + tall * up), faces)) seen += 1
+            if (sees(V(o.center.x + o.ux * o.hole.width * along - o.uy * side, o.center.y + o.uy * o.hole.width * along + o.ux * side, at.sill + at.tall * up), faces)) seen += 1
         return seen >= 2
     }
 

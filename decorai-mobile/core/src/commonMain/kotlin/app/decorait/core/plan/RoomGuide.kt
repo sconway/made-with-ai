@@ -36,6 +36,7 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
     /** A flat shape in the room, facing out of what it's on, and the piece of furniture it's part of. */
     class Face(val shape: List<V>, val facing: V, val piece: Floor.Piece?)
 
+    private val ceiling = floor.ceiling
     private val rgba = ByteArray(width * height * 4)
     /** Whose each dot is, when only what's there matters. */
     private var whose: Array<Floor.Piece?>? = null
@@ -46,7 +47,7 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
     private val ahead = V(view.look.x - view.at.x, view.look.y - view.at.y, 0.0).unit()
     private val right = V(-ahead.y, ahead.x, 0.0)
     private val lens = width / 2.0 / tan(view.fov * PI / 360)
-    private val lamp = RoomViews.centroid(room.points).let { V(it.x, it.y, CEILING - 1) }
+    private val lamp = RoomViews.centroid(room.points).let { V(it.x, it.y, ceiling - 1) }
 
     fun draw(): Pixels {
         for (i in 0 until width * height) { rgba[i * 4] = 0xDD.toByte(); rgba[i * 4 + 1] = 0xE6.toByte(); rgba[i * 4 + 2] = 0xEE.toByte(); rgba[i * 4 + 3] = -1 }
@@ -67,15 +68,15 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
         for (points in floor.solids) points.indices.forEach { i ->
             val a = points[i]
             val b = points[(i + 1) % points.size]
-            face(listOf(V(a.x, a.y, 0.0), V(b.x, b.y, 0.0), V(b.x, b.y, CEILING), V(a.x, a.y, CEILING)), V(b.y - a.y, a.x - b.x, 0.0).unit(), WALL)
+            face(listOf(V(a.x, a.y, 0.0), V(b.x, b.y, 0.0), V(b.x, b.y, ceiling), V(a.x, a.y, ceiling)), V(b.y - a.y, a.x - b.x, 0.0).unit(), WALL)
         }
         for (r in floor.rooms) for ((a, b, c) in triangles(r.points)) {
             val ground = if (r === room) FLOOR else OTHER_FLOOR
             face(listOf(a, b, c).map { V(it.x, it.y, 0.0) }, V(0.0, 0.0, 1.0), ground)
-            face(listOf(a, b, c).map { V(it.x, it.y, CEILING) }, V(0.0, 0.0, 1.0), CEILINGS)
+            face(listOf(a, b, c).map { V(it.x, it.y, ceiling) }, V(0.0, 0.0, 1.0), CEILINGS)
         }
         val glass = mutableListOf<() -> Unit>()
-        for (f in floor.furniture) for (s in Solids.of(f)) {
+        for (f in floor.furniture) for (s in Solids.of(f, ceiling)) {
             val put = { piece = f; solid(f, s) }
             // What's behind glass is there first.
             if (s.clear && whose == null) glass += put else put()
@@ -96,18 +97,45 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
         val thick = max(0.25, w.thickness)
         var done = 0.0
         for ((h, s, e) in w.holes.map { Triple(it, max(0.0, it.position * length - it.width / 2), min(length, it.position * length + it.width / 2)) }.filter { it.third > it.second }.sortedBy { it.second }) {
-            if (s > done) slab(done, s, 0.0, CEILING, thick, WALL)
+            if (s > done) slab(done, s, 0.0, ceiling, thick, WALL)
+            val (sill, head) = h.heights(ceiling).let { it.sill to it.sill + it.tall }
+            slab(s, e, head, ceiling, thick, WALL)
             if (h.type == "window") {
-                slab(s, e, 0.0, SILL, thick, WALL)
-                slab(s, e, WINDOW_HEAD, CEILING, thick, WALL)
-                slab(s, e, SILL, WINDOW_HEAD, 0.06, GLASS)
+                slab(s, e, 0.0, sill, thick, WALL)
+                slab(s, e, sill, head, 0.06, GLASS)
                 // Without a bar and a sill it reads as a hole.
-                slab((s + e) / 2 - 0.04, (s + e) / 2 + 0.04, SILL, WINDOW_HEAD, thick * 0.6, FRAME)
-                slab(s, e, SILL - 0.08, SILL, thick + 0.15, FRAME)
-            } else slab(s, e, head(h.type), CEILING, thick, WALL)
+                slab((s + e) / 2 - 0.04, (s + e) / 2 + 0.04, sill, head, thick * 0.6, FRAME)
+                slab(s, e, max(0.0, sill - 0.08), max(0.05, sill), thick + 0.15, FRAME)
+            } else h.door?.let { leaves(it, h.look, at((s + e) / 2), Pt((w.b.x - w.a.x) / length, (w.b.y - w.a.y) / length), e - s, thick, head - 0.05) }
             done = max(done, e)
         }
-        if (done < length) slab(done, length, 0.0, CEILING, thick, WALL)
+        if (done < length) slab(done, length, 0.0, ceiling, thick, WALL)
+    }
+
+    /** A door that swings is an open doorway, and a pocket door is in its wall. The rest show their leaves, unless the camera stands right there. */
+    private fun leaves(kind: DoorKind, look: Floor.Look, middle: Pt, u: Pt, wide: Double, thick: Double, top: Double) {
+        if (kind == DoorKind.SWING || kind == DoorKind.POCKET || kind == DoorKind.OPEN || distance(view.at, middle) < wide * 0.75 + 1) return
+        val turn = if (look.out) -1 else 1
+        fun point(p: Pt) = Pt(middle.x + u.x * p.x - u.y * p.y * turn, middle.y + u.y * p.x + u.x * p.y * turn)
+        // One to the outside is a patio door.
+        val glass = kind == DoorKind.SLIDING && listOf(1, -1).any { s -> point(Pt(0.0, s * (thick / 2 + 0.5))).let { p -> floor.rooms.none { inside(p, it.points) } } }
+        for ((a, b) in doorShape(kind, look.right, wide - 0.16, thick, 1.0).lines) leaf(point(a), point(b), glass, top)
+    }
+
+    /** One leaf: solid, or glass in a frame. */
+    private fun leaf(p: Pt, q: Pt, glass: Boolean, top: Double) {
+        val length = distance(p, q)
+        fun part(from: Double, to: Double, low: Double, high: Double, deep: Double, paint: Paint) {
+            if (to - from < 0.02 || high - low < 0.01) return
+            val middle = (from + to) / 2 / length
+            box(Pt(p.x + (q.x - p.x) * middle, p.y + (q.y - p.y) * middle), to - from, deep, degrees(q.y - p.y, q.x - p.x), low, high, paint)
+        }
+        if (!glass) return part(0.0, length, 0.03, top, 0.14, LEAF)
+        val rail = 0.2
+        part(0.0, length, 0.03 + rail, top - rail, 0.05, GLASS)
+        part(0.0, length, 0.03, 0.03 + rail, 0.12, FRAME)
+        part(0.0, length, top - rail, top, 0.12, FRAME)
+        for (d in listOf(0.0, length - rail)) part(d, d + rail, 0.03, top, 0.12, FRAME)
     }
 
     private fun solid(f: Floor.Piece, s: Solid) {
@@ -190,11 +218,6 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
     companion object {
         const val WIDTH = 1152
         const val HEIGHT = 768
-        private const val CEILING = 8.5
-        /** How far off the floor each starts and ends, unless it is said on the web: there it can be. */
-        const val SILL = 3.0
-        const val WINDOW_HEAD = 7.0
-        fun head(type: String) = when (type) { "window" -> WINDOW_HEAD; "garage" -> 7.0; else -> 80 / 12.0 }
         const val EYE = 4.75
         /** Sides to what's round. */
         private const val ROUND = 20
@@ -209,6 +232,7 @@ internal class RoomGuide(private val floor: Floor, private val room: Floor.Space
         private val WALL = Paint(0xECE7DD)
         private val GLASS = Paint(0xF4F8FB, 0xE9F1F7)
         private val FRAME = Paint(0xFFFFFF)
+        private val LEAF = Paint(0xC8B08A)
         private val FLOOR = Paint(0xB89576)
         private val OTHER_FLOOR = Paint(0xC4A888)
         private val CEILINGS = Paint(0xF5F3EF)

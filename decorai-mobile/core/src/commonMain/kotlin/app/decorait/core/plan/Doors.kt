@@ -64,7 +64,7 @@ internal class DoorShape(val lines: List<Pair<Pt, Pt>> = emptyList(), val arc: L
 /** Any wider, in feet, and it folds to both sides. */
 private const val BIFOLD_PAIR = 3.5
 
-internal fun doorShape(kind: DoorKind, right: Boolean, width: Double, thickness: Double): DoorShape {
+internal fun doorShape(kind: DoorKind, right: Boolean, width: Double, thickness: Double, perFoot: Double = SCALE): DoorShape {
     val half = width / 2
     val jamb = if (right) half else -half
     val way = if (right) -1 else 1
@@ -77,7 +77,7 @@ internal fun doorShape(kind: DoorKind, right: Boolean, width: Double, thickness:
         }
         DoorKind.POCKET -> DoorShape(listOf(Pt(jamb - way * half, 0.0) to Pt(jamb + way * half, 0.0)), slot = (jamb - way * width).let { min(it, jamb) to max(it, jamb) }, sides = true)
         DoorKind.BIFOLD -> {
-            val pair = width > BIFOLD_PAIR * SCALE
+            val pair = width > BIFOLD_PAIR * perFoot
             val span = if (pair) half else width
             val out = sqrt(0.5 * 0.5 - 0.2 * 0.2) * span
             DoorShape((if (pair) listOf(-half to 1, half to -1) else listOf(jamb to way)).flatMap { (x, to) ->

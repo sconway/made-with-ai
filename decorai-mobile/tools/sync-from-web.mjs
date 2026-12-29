@@ -792,7 +792,40 @@ const doorRows = (() => {
     const [set, said] = editor(`{ unit = arg.unit; ceiling = arg.was; const told = []; const hush = showToast; showToast = (t) => { told.push(t); }; setCeiling(arg.text); showToast = hush; const r = [ceiling, told.join('|')]; ceiling = null; unit = 'ft'; undoStack = []; r; }`, { unit, was, text });
     return { unit, was, text, set, said };
   })));
-  return { shapes, clear, heights, turned, typed, holes, ceilings };
+  // Rooms in 3D with every kind of door, heights and ceilings: each corner of what's built, and what's said of them.
+  let n = 57;
+  const upTo = (most) => { n = (n * 48271) % 2147483647; return n % most; };
+  const kinds = [{}, { double: true }, { kind: 'sliding' }, { kind: 'pocket' }, { kind: 'bifold' }, { kind: 'open' }];
+  const look = (i) => ({ ...kinds[i % 6], swingRight: !!upTo(2), swingInvert: !!upTo(2), ...(upTo(2) ? { height: 250 + upTo(300) } : {}) });
+  const glazed = () => [{}, { sill: 0, height: 400 }, { sill: 250, height: 75 }, { sill: upTo(300), height: 50 + upTo(400) }][upTo(4)];
+  const built = Array.from({ length: 30 }, (_, i) => {
+    const dress = (s) => { s.walls.forEach((w) => w.openings.forEach((o, j) => Object.assign(o, o.type === 'door' ? look(i + j) : o.type === 'window' ? glazed() : {}))); return s; };
+    const state = dress(plan([[0, 0], [600, 0], [1200, 0], [1200, 500], [600, 500], [0, 500]], [
+      [0, 1, [['window', 0.3, 150], ['door', 0.7, 130 + upTo(120)]], i % 3 ? null : [300, -160]], [1, 2, [['window', 0.5, 100 + upTo(200)]]], [2, 3, [['garage', 0.5, 250]]],
+      [3, 4, [['door', 0.5, 100 + upTo(250)]]], [4, 5, [['window', 0.4, 200]]], [5, 0], [1, 4, [['door', 0.5, 120 + upTo(200)]]]]));
+    state.ceiling = [null, 300, 400, 500, 700, 1000, 550][i % 7];
+    if (i % 4 === 0) state.free = state.freeformOpenings = [{ ...loose('door', 0, 350, 0, 200), ...look(i + 3) }, { ...loose('door', 200, 200, 380, 260), ...look(i + 1) }, { ...loose('window', 900, 502, 700, 502), ...glazed() }];
+    state.furniture = [{ id: 's', typeId: 'stairs', name: 'Stairs', x: 1000, y: 60, width: 150, height: 400, rotation: 0, direction: 'up' }];
+    openPlan(state);
+    const floor = editor(`{ ceiling = arg; const r = buildRenderPlan(() => ''); ceiling = null; r; }`, state.ceiling);
+    return { state, rooms: floor.rooms.map((room) => ({ key: room.key, views: room3d.viewpointsFor(floor, room).map((v, k) => {
+      const points = new Set();
+      if (k === i % 2) {
+        const { root } = room3d.buildFloor(floor, { from: v.pos });
+        root.updateMatrixWorld(true);
+        root.traverse((m) => { if (m.isMesh) for (let p = 0, at = m.geometry.attributes.position; p < at.count; p++) { const c = new THREE.Vector3().fromBufferAttribute(at, p).applyMatrix4(m.matrixWorld); points.add([c.x, -c.z, c.y].map((x) => Math.round(x * 1000)).join(' ')); } });
+      }
+      return { id: v.id, said: room3d.roomBrief(floor, room, v), points: [...points].join() };
+    }) })) };
+  });
+  const stood = [...furnitureLibrary.map((f) => f.id), 'stairs'].flatMap((typeId) => [6, 8.5, 13].map((ceiling) => {
+    const { root } = room3d.buildFloor({ rooms: [], walls: [], solids: [], ceiling, furniture: [{ typeId, cx: 0, cy: 0, w: 3, h: 5, rotation: 0 }] });
+    root.updateMatrixWorld(true);
+    const out = [];
+    root.traverse((m) => { if (m.isMesh) { const b = new THREE.Box3().setFromObject(m); out.push(b.min.y, b.max.y); } });
+    return { typeId, ceiling, out: out.map((v) => Math.round(v * 1e6) / 1e6) };
+  }));
+  return { shapes, clear, heights, turned, typed, holes, ceilings, built, stood };
 })();
 
 // ── Floors ──

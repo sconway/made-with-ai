@@ -28,7 +28,8 @@ internal fun footprint(type: String, width: Double, height: Double, foot: Double
 internal class Solid(val x: Double, val y: Double, val w: Double, val d: Double, val low: Double, val high: Double, val color: Int, val round: Boolean = false, val clear: Boolean = false)
 
 internal object Solids {
-    private const val CEILING = 8.5
+    /** Drawn for the usual ceiling. */
+    private val HANGING = setOf("chandelier", "ceiling-fan")
     private const val FABRIC = 0x8F9AAB
     private const val CUSHION = 0xA9B2C0
     private const val WOOD = 0xA67C52
@@ -64,16 +65,20 @@ internal object Solids {
         else -> 0xA7ADB8
     }
 
-    fun of(f: Floor.Piece): List<Solid> {
+    fun of(f: Floor.Piece, ceiling: Double = USUAL_CEILING): List<Solid> {
         // Their steps are under this floor: a dark opening.
         if (f.down) return listOf(Solid(0.0, 0.0, f.w, f.h, 0.0, 0.03, 0x3A352E))
-        if (f.type == Plan.STAIRS) return stairs(f.w, f.h)
+        if (f.type == Plan.STAIRS) return stairs(f.w, f.h, ceiling)
         val w = max(f.w, 0.2)
         val d = max(f.h, 0.2)
-        return shaped(f.type, w, d) ?: listOf(Solid(0.0, 0.0, w, d, 0.0, TALL[f.type] ?: 2.5, color(f.type)))
+        val parts = shaped(f.type, w, d) ?: return listOf(Solid(0.0, 0.0, w, d, 0.0, min(ceiling - 0.05, TALL[f.type] ?: 2.5), color(f.type)))
+        // What hangs goes up and down with the ceiling, and what stands stays under it.
+        val up = if (f.type in HANGING) ceiling - USUAL_CEILING else 0.0
+        val by = if (f.type in HANGING) 1.0 else min(1.0, (ceiling - 0.05) / parts.maxOf { it.high })
+        return if (up == 0.0 && by == 1.0) parts else parts.map { Solid(it.x, it.y, it.w, it.d, it.low * by + up, it.high * by + up, it.color, it.round, it.clear) }
     }
 
-    private fun stairs(w: Double, h: Double): List<Solid> {
+    private fun stairs(w: Double, h: Double, ceiling: Double): List<Solid> {
         val along = w >= h
         val run = max(w, h)
         val steps = max(4, jsRound(run / (11 / 12.0)).toInt())
@@ -81,7 +86,7 @@ internal object Solids {
         return List(steps) { i ->
             // Up goes right, or to the top when it's the taller way, as the arrow on the plan does.
             val off = -run / 2 + deep * (i + 0.5)
-            Solid(if (along) off else 0.0, if (along) 0.0 else -off, if (along) deep else w, if (along) h else deep, 0.0, (i + 1.0) / steps * CEILING * 0.95, color(Plan.STAIRS))
+            Solid(if (along) off else 0.0, if (along) 0.0 else -off, if (along) deep else w, if (along) h else deep, 0.0, (i + 1.0) / steps * ceiling * 0.95, color(Plan.STAIRS))
         }
     }
 

@@ -1,5 +1,6 @@
 package app.decorait.core.plan
 
+import kotlinx.serialization.json.JsonElement
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -11,9 +12,18 @@ import kotlin.math.sign
 import kotlin.math.sin
 
 /** A plan in feet, for making a picture of a room: the web app's src/room3d/scene.js. */
-internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furniture: List<Piece>, /** The small spaces behind curves, as solid as the walls around them. */ val solids: List<List<Pt>> = emptyList()) {
+internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furniture: List<Piece>, /** The small spaces behind curves, as solid as the walls around them. */ val solids: List<List<Pt>> = emptyList(), /** How high it is. */ val ceiling: Double = USUAL_CEILING) {
     class Space(val key: String, var name: String, val points: List<Pt>)
-    class Hole(val type: String, val position: Double, val width: Double)
+    class Hole(val type: String, val position: Double, val width: Double, val look: Look = Look()) {
+        val door get() = if (type == "door") look.kind else null
+        fun heights(ceiling: Double) = heights(type, look.saved, ceiling)
+    }
+    /** What 3D needs to know of a door or window besides where it is. It opens to the wall's other side if [out]. */
+    class Look(val right: Boolean = false, val out: Boolean = false, /** Its heights, and what kind of door it is. */ val saved: Map<String, JsonElement> = emptyMap()) {
+        val kind get() = DoorKind.of(saved)
+        /** Seen from the wall's other end. */
+        fun turned() = if (kind == DoorKind.SWING) this else Look(!right, !out, saved)
+    }
     class Side(val a: Pt, val b: Pt, val thickness: Double, val holes: List<Hole>)
     class Piece(val type: String, val x: Double, val y: Double, val w: Double, val h: Double, val rotation: Double, /** Stairs to the floor below. */ val down: Boolean = false)
 
@@ -26,13 +36,13 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
                 // A bent wall is several short ones, each door and window on one its own size.
                 placeFree(plan.walls.flatMap { w ->
                     val pieces = if (w.control == null) listOf(WallPiece(Pt(w.start.x, w.start.y), Pt(w.end.x, w.end.y), w.openings.map { WallPiece.Held(it, it.position, it.width) })) else w.pieces()
-                    pieces.map { p -> Side(feet(p.a), feet(p.b), (w.thickness ?: usualWall) / SCALE, p.openings.map { Hole(it.of.type, it.position, it.width / SCALE) }) }
-                }, plan.free.map { FreeOpening(it.id, it.type, feet(it.start), feet(it.end)) }, usualWall / SCALE),
+                    pieces.map { p -> Side(feet(p.a), feet(p.b), (w.thickness ?: usualWall) / SCALE, p.openings.map { Hole(it.of.type, it.position, it.width / SCALE, Look(it.of.swingRight, it.of.swingInvert, it.of.rest)) }) }
+                }, plan.free.map { FreeOpening(it.id, it.type, feet(it.start), feet(it.end), it.swingRight, it.swingInvert, it.rest) }, usualWall / SCALE),
                 plan.furniture.map { Piece(it.typeId, it.middle.x / SCALE, it.middle.y / SCALE, it.width / SCALE, it.height / SCALE, it.rotation, it.typeId == Plan.STAIRS && it.direction == "down") },
-                spaces.filter { it.solid }.map { it.points.map(::feet) },
+                spaces.filter { it.solid }.map { it.points.map(::feet) }, plan.ceiling,
             )
             for (r in floor.rooms) if (r.name.isEmpty()) r.name = plan.labels.find { inside(feet(Pt(it.x, it.y)), r.points) }?.text ?: RoomViews.guessName(floor, r)
-            return Floor(floor.rooms.sortedByDescending { abs(area(it.points)) }, floor.walls, floor.furniture, floor.solids)
+            return Floor(floor.rooms.sortedByDescending { abs(area(it.points)) }, floor.walls, floor.furniture, floor.solids, floor.ceiling)
         }
 
         /** Shorter than this, in feet, isn't a door or a wall. */
@@ -48,6 +58,7 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
                 val d = Pt((o.end.x - o.start.x) / length, (o.end.y - o.start.y) / length)
                 fun point(t: Double) = Pt(o.start.x + d.x * t, o.start.y + d.y * t)
                 val covered = mutableListOf<Pair<Double, Double>>()
+                val look = Look(o.swingRight, o.swingInvert, o.rest)
                 walls.forEachIndexed { i, w ->
                     val l = distance(w.a, w.b)
                     if (l == 0.0) return@forEachIndexed
@@ -58,13 +69,14 @@ internal class Floor(val rooms: List<Space>, val walls: List<Side>, val furnitur
                     val from = max(0.0, along.min())
                     val to = min(l, along.max())
                     if (to - from < SLIVER) return@forEachIndexed
-                    holes[i] += Hole(o.type, (from + to) / 2 / l, to - from)
+                    // Drawn the other way along the wall, it opens to the wall's other side.
+                    holes[i] += Hole(o.type, (from + to) / 2 / l, to - from, if (along[0] > along[1]) look.turned() else look)
                     val (a, b) = listOf(from, to).map { (w.a.x + u.x * it - o.start.x) * d.x + (w.a.y + u.y * it - o.start.y) * d.y }.sorted()
                     covered += a to b
                 }
                 var at = 0.0
                 for ((from, to) in covered.sortedBy { it.first } + (length to length)) {
-                    if (from - at > SLIVER) pieces += Side(point(at), point(from), thickness, listOf(Hole(o.type, 0.5, from - at)))
+                    if (from - at > SLIVER) pieces += Side(point(at), point(from), thickness, listOf(Hole(o.type, 0.5, from - at, look)))
                     at = max(at, to)
                 }
             }
@@ -225,6 +237,15 @@ internal object RoomViews {
         return listOfNotNull(across, if (it.back < 0.35) "in the foreground" else if (it.back > 0.7) "at the back" else null, if (angled) "set at an angle" else null, if (it.cut) "partly out of frame" else null).joinToString()
     }
 
+    /** How each kind of door is put, for one and for more. One that swings goes without saying. */
+    private val DOORS = mapOf(
+        DoorKind.DOUBLE to ("with double doors" to "with double doors"), DoorKind.SLIDING to ("with a sliding door" to "with sliding doors"), DoorKind.POCKET to ("with a pocket door" to "with pocket doors"),
+        DoorKind.BIFOLD to ("with a bifold door" to "with bifold doors"), DoorKind.OPEN to ("an opening with no door" to "openings with no door"),
+    )
+
+    /** " (2 high on the wall)": how many of [all] each is true of, without the number when it's all of them. */
+    private fun said(all: Int, some: List<Pair<Int, String>>) = some.filter { it.first > 0 }.joinToString { (n, what) -> if (n == all) what else "$n $what" }.let { if (it.isEmpty()) "" else " ($it)" }
+
     private fun one(what: String) = "${if (what.first().lowercaseChar() in "aeiou") "an" else "a"} $what"
 
     /** What the image model is told about the room. Only what's in the picture: told of a piece that isn't, it finds somewhere to put it. */
@@ -233,10 +254,15 @@ internal object RoomViews {
         val seen = RoomSight(floor, room, view).seen(f)
         fun round(v: Double) = jsRound(v).toLong()
         fun s(n: Int) = if (n == 1) "" else "s"
-        val parts = mutableListOf("${if (room.name.isNotEmpty()) "${room.name}, " else ""}about ${round(f.area)} sq ft (${round(f.width)} ft by ${round(f.depth)} ft) with an 8.5 ft ceiling")
-        if (seen.windows.isNotEmpty()) parts += "${seen.windows.size} window${s(seen.windows.size)} in view" else if (f.windows.isNotEmpty()) parts += "no windows in view"
+        val high = Measure.fixed(jsRound(floor.ceiling * 10) / 10, 1).removeSuffix(".0")
+        val parts = mutableListOf("${if (room.name.isNotEmpty()) "${room.name}, " else ""}about ${round(f.area)} sq ft (${round(f.width)} ft by ${round(f.depth)} ft) with ${if (Regex("^(8|11|18)").containsMatchIn(high)) "an" else "a"} $high ft ceiling")
+        // Only heights that make a difference to how the room looks.
+        val heights = seen.windows.map { it.hole.heights(floor.ceiling) }
+        val windows = said(heights.size, listOf(heights.count { it.sill <= 0.5 && it.sill + it.tall >= floor.ceiling - 1.5 } to "floor to ceiling", heights.count { it.sill >= 4.5 } to "high on the wall"))
+        val doors = said(seen.doors.size, DOORS.map { (kind, said) -> seen.doors.count { it.hole.door == kind }.let { it to if (it == 1) said.first else said.second } })
+        if (seen.windows.isNotEmpty()) parts += "${seen.windows.size} window${s(seen.windows.size)} in view$windows" else if (f.windows.isNotEmpty()) parts += "no windows in view"
         val beyond = seen.doors.mapNotNull { d -> d.beyond?.name?.takeIf { it.isNotEmpty() } }.distinct()
-        if (seen.doors.isNotEmpty()) parts += "${seen.doors.size} doorway${s(seen.doors.size)} in view" + if (beyond.isEmpty()) "" else " leading to the ${beyond.joinToString(", the ")}"
+        if (seen.doors.isNotEmpty()) parts += "${seen.doors.size} doorway${s(seen.doors.size)} in view$doors" + if (beyond.isEmpty()) "" else " leading to the ${beyond.joinToString(", the ")}"
         var only = ""
         if (seen.pieces.isNotEmpty()) {
             // A few have their places given, and more than that, like dining chairs, are counted.

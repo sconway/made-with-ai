@@ -60,6 +60,38 @@ class DoorsTest {
         if (set == null) assertNull(kept, "$row") else assertEquals(set, kept!!, 1e-6, "$row")
     }
 
+    @Test fun roomsIn3DAreBuiltAndToldOfAlike() {
+        var built = 0
+        for ((i, row) in web.getValue("built").jsonArray.map { it.jsonObject }.withIndex()) {
+            val plan = Plan().also { assertTrue(it.restore(row.getValue("state").jsonObject)) }
+            val floor = Floor.of(plan, plan.wallThickness)
+            floor.rooms.forEach { it.name = "" }
+            for (r in row.getValue("rooms").jsonArray.map { it.jsonObject }) {
+                val room = floor.rooms.first { it.key == r.getValue("key").jsonPrimitive.content }
+                val views = RoomViews.views(floor, room)
+                val want = r.getValue("views").jsonArray.map { it.jsonObject }
+                assertEquals(want.size, views.size, "$i")
+                want.zip(views) { w, v ->
+                    assertEquals(w.getValue("said").jsonPrimitive.content, RoomViews.brief(floor, room, v), "$i ${v.label}")
+                    val points = w.getValue("points").jsonPrimitive.content.ifEmpty { return@zip }.split(",").map { p -> p.split(" ").map { it.toInt() } }
+                    val got = RoomGuide(floor, room, v, 90, 60).look().second.flatMap { f -> f.shape.map { listOf(it.x * 1000, it.y * 1000, it.z * 1000) } }.distinct()
+                    fun close(a: List<Number>, b: List<Number>) = a.indices.all { kotlin.math.abs(a[it].toDouble() - b[it].toDouble()) < 1.01 }
+                    points.forEach { p -> assertTrue(got.any { close(p, it) }, "$i ${v.label}: the web has a corner at $p") }
+                    got.forEach { p -> assertTrue(points.any { close(p, it) }, "$i ${v.label}: the web has no corner at $p") }
+                    built += 1
+                }
+            }
+        }
+        assertTrue(built > 50, "$built")
+    }
+
+    @Test fun furnitureStaysUnderTheCeilingAlike() = rows("stood").forEach { row ->
+        val got = Solids.of(Floor.Piece(row.getValue("typeId").jsonPrimitive.content, 0.0, 0.0, 3.0, 5.0, 0.0), row.getValue("ceiling").jsonPrimitive.double)
+        val want = row.getValue("out").numbers()
+        assertEquals(want.size, got.size * 2, "$row")
+        want.zip(got.flatMap { listOf(it.low, it.high) }) { w, g -> assertEquals(w, g, 1e-5, "$row") }
+    }
+
     @Test fun typedHeightsAreReadAlike() = rows("typed").forEach { row ->
         val got = Measure.typedHeight(row.getValue("text").jsonPrimitive.content, PlanUnit.entries.first { it.code == row.getValue("unit").jsonPrimitive.content })
         val want = row.getValue("out").jsonPrimitive.doubleOrNull
