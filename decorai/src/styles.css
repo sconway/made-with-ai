@@ -5589,15 +5589,18 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 #walls-bar > span { flex: 1; min-width: 0; }
 #walls-bar-scale:not([hidden]) { display: flex; flex: 1 0 100%; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--color-border-primary); }
 .walls-bar-more { color: var(--color-text-secondary); font-size: 0.8125rem; }
+#walls-bar-reading:not([hidden]) { flex: 1 0 100%; margin: 0; color: var(--color-text-secondary); font-size: 0.8125rem; }
+#wall-suggestions .found-name text { text-anchor: middle; dominant-baseline: central; fill: var(--color-text-primary); font-family: inherit; font-weight: 600; }
 #wall-suggestions [role="checkbox"] { cursor: pointer; }
 #wall-suggestions .found-wall { stroke: var(--primary-color); stroke-opacity: 0.55; }
 #wall-suggestions .found-gap { stroke: var(--color-bg-primary); }
-#wall-suggestions path { fill: var(--primary-color); fill-opacity: 0.12; stroke: var(--primary-color); stroke-width: 2; vector-effect: non-scaling-stroke; }
-#wall-suggestions .found-opening path { stroke-dasharray: 6 4; }
+#wall-suggestions [role="checkbox"] > path { fill: var(--primary-color); fill-opacity: 0.12; stroke: var(--primary-color); stroke-width: 2; vector-effect: non-scaling-stroke; }
+#wall-suggestions .found-opening > path { stroke-dasharray: 6 4; }
+#wall-suggestions .found-name > path { fill: var(--color-bg-primary); fill-opacity: 0.94; stroke-width: 1; }
 #wall-suggestions g[aria-checked="false"] { opacity: 0.35; }
-#wall-suggestions g[aria-checked="false"] path { fill: none; stroke: var(--color-text-secondary); stroke-dasharray: 4 4; }
+#wall-suggestions g[aria-checked="false"] > path { fill: none; stroke: var(--color-text-secondary); stroke-dasharray: 4 4; }
 #wall-suggestions g:focus-visible { outline: none; }
-#wall-suggestions g:focus-visible path { stroke-width: 4; }
+#wall-suggestions g:focus-visible > path { stroke-width: 4; }
 #wall-suggestions .found-wall[aria-checked="false"] { stroke: var(--color-text-secondary); stroke-opacity: 0.35; stroke-dasharray: 10 8; }
 #wall-suggestions .found-wall:focus-visible { outline: none; stroke-opacity: 1; }
 #flatten-cancel, #flatten-apply, #walls-bar-cancel, #walls-bar-add, #walls-bar-resize { flex: none; width: auto; min-width: 0; margin: 0; padding: 8px 12px; }
@@ -5681,6 +5684,7 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 #guide-layer rect { stroke-width: 2; stroke-dasharray: 8 6; }
 /* No room in the bar: over the corner of the plan instead */
 @media (max-width: 767px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
+  .canvas-status #new-layout-btn { display: none; } /* it's in My layouts */
   .floors { position: absolute; left: 44px; bottom: calc(100% + 16px); } /* clear of the ruler */
   .canvas-status #plan-check-btn { position: absolute; right: 16px; bottom: calc(100% + 16px); background: var(--color-bg-primary); box-shadow: 0 1px 4px rgba(32, 30, 26, 0.18); }
   .canvas-status #plan-check-btn::after { display: none; } /* its tip would run off the edge */
@@ -5717,7 +5721,12 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 
 /* The plan in 3D, beside it */
 .layout-canvas-container { container: plan-area / inline-size; }
+@container plan-area (max-width: 1000px) { .canvas-status #floors-current { max-width: 5em; } }
+@container plan-area (max-width: 960px) { .canvas-status #new-layout-btn span { display: none; } }
 @container plan-area (max-width: 900px) { .canvas-status #plan-check-btn span { display: none; } }
+@container plan-area (max-width: 870px) { .canvas-status .my-layouts-toggle span:not(#floors-current) { display: none; } }
+@container plan-area (max-width: 720px) { .canvas-status #mouse-coords { display: none; } }
+@container plan-area (max-width: 460px) { .canvas-status #zoom-level { display: none; } }
 @container plan-area (max-width: 800px) {
   .canvas-status #plan-check-btn { position: absolute; right: 16px; bottom: calc(100% + 16px); background: var(--color-bg-primary); box-shadow: 0 1px 4px rgba(32, 30, 26, 0.18); }
   .canvas-status #plan-check-btn::after { display: none; } /* its tip would run off the edge */
@@ -5740,7 +5749,10 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   .canvas-status .floors .my-layouts-toggle { background: var(--color-bg-primary); box-shadow: 0 1px 4px rgba(32, 30, 26, 0.18); }
   .canvas-status .floors .has-floors span { display: inline; }
 }
+@container plan-area (max-width: 360px) { .canvas-status #new-layout-btn { display: none; } } /* it's in My layouts */
 @media (pointer: coarse) {
+  @container plan-area (max-width: 560px) { .canvas-status #new-layout-btn { display: none; } }
+  .canvas-status #mouse-coords { display: none; } /* no pointer to follow */
   .plan-check-close { width: 44px; height: 44px; }
   .canvas-status .my-layouts-toggle,
   .plan-3d-bar .canvas-zoom-btn { min-width: 44px; min-height: 44px; justify-content: center; }
@@ -15566,6 +15578,8 @@ html.combined-composer #results-section.has-selection .results-live-hint { displ
 
 /* ── Options of a plan, and comparing them (src/planCompareDialog.js) ────── */
 .my-layouts-options { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
+.my-layouts-try { flex-basis: 100%; }
+.my-layouts-try p { margin: var(--space-1) 0 0; font-size: 0.875rem; color: var(--color-text-tertiary); }
 .modal .plan-compare-content { width: min(100%, 1120px); max-width: 1120px; }
 .plan-compare-floors { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
 .plan-compare-content [hidden] { display: none; }

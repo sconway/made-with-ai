@@ -11,8 +11,8 @@ const USER = {
 };
 
 /** The editor, open for a subscriber, with the server mocked. */
-async function openEditor(page, { layouts = {}, subscribed = true, links = null } = {}) {
-  const seen = { saves: [], errors: [] };
+async function openEditor(page, { layouts = {}, subscribed = true, links = null, details = async () => ({}) } = {}) {
+  const seen = { saves: [], errors: [], read: [] };
   page.on('pageerror', (e) => seen.errors.push(String(e)));
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.addInitScript((user) => localStorage.setItem('sb-smoke-test-auth-token', JSON.stringify({
@@ -35,6 +35,11 @@ async function openEditor(page, { layouts = {}, subscribed = true, links = null 
     if (pathname === '/api/credits') return json({ credits: 5 });
     if (pathname === '/api/subscription') return json({ isActive: subscribed });
     if (pathname === '/api/layout') return json({ state: null });
+    if (pathname === '/api/import-floor-plan') {
+      seen.read.push(route.request().postDataJSON());
+      const read = await details();
+      return read ? json(read) : json({ error: 'Could not read the plan' }, 502);
+    }
     const method = route.request().method();
     const id = pathname.split('/').pop();
     if (pathname === '/api/layouts/by-name') {
@@ -251,6 +256,102 @@ test('Clear can be undone, and a click alone keeps Redo', async ({ page }) => {
   await click(page, 10, 5); // selects the wall, moves nothing
   await redo(page);
   expect((await state(page)).walls).toHaveLength(0);
+});
+
+test('New layout: an empty plan with one floor, and the saved one is left alone', async ({ page }) => {
+  const layouts = {};
+  const seen = await openEditor(page, { layouts });
+  const name = page.locator('#layout-name-display'), clear = page.locator('#layout-clear-btn'), fresh = page.locator('#new-layout-btn');
+  const asks = page.getByText('Start a new layout without saving them?');
+  await expect(clear).toHaveAttribute('data-tooltip', 'Clear layout');
+  await room(page, 5, 5, 25, 20);
+  await addFloor(page);
+  await expect(clear).toHaveAttribute('data-tooltip', 'Clear this floor');
+  await expect(clear).toHaveAttribute('aria-label', /2nd floor/);
+  await shot(page, 'new-1-floors');
+
+  // Not saved yet: it asks, and Cancel keeps everything.
+  await fresh.click();
+  await expect(asks).toBeVisible();
+  await shot(page, 'new-2-asks');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).last().click();
+  await expect(asks).toBeHidden();
+  expect((await state(page)).walls).toHaveLength(4);
+  await name.fill('House');
+  await save(page);
+
+  // Saved: nothing to ask.
+  await fresh.click();
+  await expect(page.locator('.toast')).toContainText('“House” is still in My layouts.');
+  await shot(page, 'new-3-started');
+  await expect(asks).toBeHidden();
+  await expect(page.locator('.wall-line')).toHaveCount(0);
+  await expect(page.locator('#floors-current')).toHaveText('Floors');
+  await expect(clear).toHaveAttribute('data-tooltip', 'Clear layout');
+  await expect(name).toHaveText('');
+
+  // Out of the editor and back: still the new one, not the last one saved.
+  await page.locator('#layout-editor-back-btn').click();
+  await expect(page.locator('#layout-editor-screen')).toBeHidden();
+  await page.evaluate(async () => (await import('/src/floorPlanEditor.js')).default.show());
+  await expect(page.locator('#layout-editor-screen')).toBeVisible();
+  await expect(page.locator('.wall-line')).toHaveCount(0);
+
+  await room(page, 5, 5, 15, 15);
+  await name.fill('Cabin');
+  await save(page);
+  expect(seen.saves.map((s) => [s.method, s.name])).toEqual([['POST', 'House'], ['POST', 'Cabin']]);
+  expect(seen.errors).toEqual([]);
+
+  // Unsaved, and told to go ahead: nothing of it comes back on a refresh.
+  await room(page, 20, 5, 30, 15);
+  await page.waitForTimeout(500);
+  await fresh.click();
+  await page.getByRole('button', { name: 'Start new', exact: true }).click();
+  await expect(page.locator('.wall-line')).toHaveCount(0);
+  await page.goto('/plan');
+  await ready(page);
+  await expect(page.getByText('Your unsaved changes are back.')).toHaveCount(0);
+});
+
+test('New layout fits the bar, and on phones it is in My layouts', async ({ page, browser }) => {
+  await openEditor(page);
+  await addFloor(page);
+  page.once('dialog', (d) => d.accept('A very long floor name'));
+  await (await floorsMenu(page)).getByRole('button', { name: 'Rename 2nd floor' }).click();
+  await page.keyboard.press('Escape');
+  /** The bar's buttons, left to right: none over another, none past the end. */
+  const fits = async (on, width) => {
+    await on.setViewportSize({ width, height: 800 });
+    await on.waitForTimeout(150);
+    await shot(on, `new-bar-${on === page ? 'mouse' : 'touch'}-${width}`);
+    const [bar, ...buttons] = await on.locator('.canvas-status').evaluate((el) => [el, ...el.querySelectorAll('button')].map((b) => ({ ...b.getBoundingClientRect().toJSON(), id: b.id })));
+    const shown = buttons.filter((b) => b.width && b.top >= bar.top).sort((a, b) => a.left - b.left);
+    shown.forEach((b, i) => expect(b.left, `${b.id} at ${width}`).toBeGreaterThanOrEqual(i ? shown[i - 1].right : bar.left));
+    expect(shown.at(-1).right, `the end at ${width}`).toBeLessThanOrEqual(bar.right);
+    return shown.map((b) => b.id);
+  };
+  for (const width of [1600, 1440, 1425, 1415, 1366, 1355, 1320, 1305, 1280, 1265, 1230, 1180, 1145, 1100, 1024, 960, 900, 800]) expect(await fits(page, width)).toContain('new-layout-btn');
+  expect(await fits(page, 700)).not.toContain('new-layout-btn'); // it's in My layouts
+  await page.setViewportSize({ width: 1440, height: 800 });
+  await page.locator('#plan-3d-btn').click();
+  await expect(live(page)).toBeVisible();
+  for (const width of [1440, 1280, 1100]) await fits(page, width);
+
+  const { context, page: small } = await phone(browser);
+  await room(small, 5, 5, 15, 15);
+  await expect(small.locator('#new-layout-btn')).toBeHidden();
+  await small.locator('#my-layouts-toggle').click();
+  const another = small.getByRole('button', { name: 'Try another version', exact: true });
+  await expect(another).toHaveAccessibleDescription('Makes a copy to change. Your original stays as it is.');
+  await small.waitForTimeout(400); // the window fades in
+  await shot(small, 'new-phone');
+  await small.locator('#my-layouts-new-btn').click();
+  await small.getByRole('button', { name: 'Start new', exact: true }).click();
+  await expect(small.locator('#my-layouts-panel')).toBeHidden();
+  await expect(small.locator('.wall-line')).toHaveCount(0);
+  for (const width of [1180, 1024, 820, 375]) await fits(small, width);
+  await context.close();
 });
 
 test('unsaved work survives a refresh, can be discarded, and is gone once saved', async ({ page }) => {
@@ -2640,7 +2741,7 @@ test('on a phone held sideways the 3D view opens beside the plan, with finger-si
   const plan = await page.locator('.layout-canvas-container').boundingBox(), view = await live(page).boundingBox();
   expect(view.x).toBeGreaterThanOrEqual(plan.x + plan.width - 1);
   expect(view.height).toBeGreaterThan(180);
-  for (const button of await page.locator('.plan-3d-bar button, .canvas-status .my-layouts-toggle, .canvas-status .canvas-zoom-btn').all()) {
+  for (const button of await page.locator('.plan-3d-bar button, .canvas-status .my-layouts-toggle:visible, .canvas-status .canvas-zoom-btn').all()) {
     const box = await button.boundingBox();
     expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
     expect(box.x + box.width).toBeLessThanOrEqual(844);
@@ -3691,8 +3792,13 @@ test('a harder plan still reads on paper: angles, a curve, small rooms and turne
 
 /** TRACED, turned clockwise on a gray table, as a photo of it would be. */
 const crooked = (degrees) => TRACED.replace(/<rect width="800" height="600" fill="#fff"\/>/, `<rect width="800" height="600" fill="#d8d4cc"/><g transform="rotate(${degrees} 400 250)">`).replace('</svg>', '</g></svg>');
+/** As a drawing, which is only traced: nothing is done to it unasked. */
+const addCrookedDrawing = async (page, degrees, svg = crooked(degrees)) => {
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.svg', mimeType: 'image/svg+xml', buffer: Buffer.from(svg.replace('width="800" height="600"', 'width="1600" height="1200"')) });
+  await expect(page.locator('#ref-straighten-btn')).toBeVisible();
+};
+/** As a real photo, a JPEG: it's turned into a plan. */
 const addCrooked = async (page, degrees, svg = crooked(degrees)) => {
-  // As a real photo: a JPEG
   const jpeg = await page.evaluate(async (text) => {
     const img = new Image();
     img.src = `data:image/svg+xml;base64,${btoa(text)}`;
@@ -3715,9 +3821,9 @@ const tiltNow = (page, dataUrl) => page.evaluate(async (src) => {
   return findTilt(ctx.getImageData(0, 0, width, height));
 }, dataUrl);
 
-test('a crooked photo is noticed when it’s added, straightened in one click, and undo takes it back', async ({ page }) => {
+test('a crooked drawing is noticed when it’s added, straightened in one click, and undo takes it back', async ({ page }) => {
   const seen = await openEditor(page);
-  await addCrooked(page, 4);
+  await addCrookedDrawing(page, 4);
   const toast = page.locator('.toast');
   await expect(toast).toContainText('This image looks 4.0° crooked.');
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/crooked.png` });
@@ -3731,7 +3837,6 @@ test('a crooked photo is noticed when it’s added, straightened in one click, a
   expect(after.x + after.width / 2).toBeCloseTo(before.x + before.width / 2, 3);
   expect(after.y + after.height / 2).toBeCloseTo(before.y + before.height / 2, 3);
   expect(after.width).toBeCloseTo(before.width * Math.cos(4 * Math.PI / 180) + before.height * Math.sin(4 * Math.PI / 180), -0.5);
-  expect(after.dataUrl).toMatch(/^data:image\/jpeg/);
 
   await page.locator('#ref-straighten-btn').click();
   await expect(toast).toContainText('already straight');
@@ -3749,9 +3854,9 @@ test('a crooked photo is noticed when it’s added, straightened in one click, a
   expect(seen.errors).toEqual([]);
 });
 
-test('a straight picture is added without a word, and Snap to image follows one that’s turned', async ({ page }) => {
+test('a straight drawing is added without a word, and Snap to image follows one that’s turned', async ({ page }) => {
   await openEditor(page);
-  await addCrooked(page, 0);
+  await addCrookedDrawing(page, 0);
   await page.waitForTimeout(800);
   await expect(page.locator('.toast')).toHaveCount(0);
   await page.locator('#ref-trace-btn').click();
@@ -3762,14 +3867,14 @@ test('a straight picture is added without a word, and Snap to image follows one 
   const after = await picture(page);
   expect(after.height).toBeCloseTo(before.width, 3);
   await expect(page.locator('#ref-trace-btn')).toHaveAttribute('data-snap-enabled', 'true');
-  await expect.poll(async () => (await picture(page)).snapData?.naturalWidth).toBe(1200);
+  await expect.poll(async () => (await picture(page)).snapData?.naturalWidth).toBe(1800); // a drawing is redrawn sharper
 });
 
-test('a wall marked by hand straightens a picture, and drawn walls stay put', async ({ page }) => {
+test('a wall marked by hand straightens a drawing, and drawn walls stay put', async ({ page }) => {
   const seen = await openEditor(page);
   await room(page, 2, 2, 6, 6);
   const walls = await wallLengths(page);
-  await addCrooked(page, -6);
+  await addCrookedDrawing(page, -6);
   await page.locator('#ref-level-btn').click();
   await expect(page.locator('#ref-scale-note')).toContainText('should be level or upright');
   await expect(page.locator('#ref-level-btn')).toHaveAttribute('aria-pressed', 'true');
@@ -3789,16 +3894,16 @@ test('a wall marked by hand straightens a picture, and drawn walls stay put', as
   expect(seen.errors).toEqual([]);
 });
 
-test('a picture with nothing straight in it offers marking a wall', async ({ page }) => {
+test('a drawing with nothing straight in it offers marking a wall', async ({ page }) => {
   await openEditor(page);
-  await addCrooked(page, 0, '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="#eee"/><circle cx="400" cy="300" r="200" fill="#777"/></svg>');
+  await addCrookedDrawing(page, 0, '<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600"><rect width="800" height="600" fill="#eee"/><circle cx="400" cy="300" r="200" fill="#777"/></svg>');
   await page.locator('#ref-straighten-btn').click();
   await expect(page.locator('.toast')).toContainText('No straight lines were found');
   await page.locator('.toast').getByRole('button', { name: 'Mark a wall' }).click();
   await expect(page.locator('#ref-level-btn')).toHaveAttribute('aria-pressed', 'true');
 });
 
-test('on a phone, a crooked photo can be straightened as it’s added', async ({ browser }) => {
+test('on a phone, a crooked drawing can be straightened as it’s added', async ({ browser }) => {
   const context = await browser.newContext({ hasTouch: true, isMobile: true });
   const page = await context.newPage();
   const seen = await openEditor(page);
@@ -4111,19 +4216,25 @@ test('dragging four corners flattens a photo taken at an angle, and undo takes i
   }
   expect(await picture(page)).toEqual(before);
   await apply.click();
-  await expect(page.locator('.toast')).toContainText('Photo flattened');
+  await expect(page.locator('#walls-bar')).toBeVisible(); // straight on to its walls
   await expect(bar).toBeHidden();
   await expect(page.locator('#flatten-frame')).toHaveCount(0);
   await shot(page, 'flattened');
   await expectFlat(page);
   const after = await picture(page);
   expect(after.x + after.width / 2).toBeCloseTo(before.x + before.width / 2, 3);
-  // Straight on to the next step
-  await page.locator('.toast').getByRole('button', { name: 'Set scale' }).click();
-  await expect(page.locator('#ref-scale-btn')).toHaveAttribute('aria-pressed', 'true');
   await page.keyboard.press('Escape');
   await undo(page);
   expect(await picture(page)).toEqual(before);
+  // Flattened again later, it only offers what's next
+  await page.mouse.click(...await inPicture(page, 20, 20));
+  await start.click();
+  await expect(bar).toContainText('Check the dots, then flatten');
+  await apply.click();
+  await expect(page.locator('.toast')).toContainText('Photo flattened');
+  await expect(page.locator('#walls-bar')).toBeHidden();
+  await page.locator('.toast').getByRole('button', { name: 'Set scale' }).click();
+  await expect(page.locator('#ref-scale-btn')).toHaveAttribute('aria-pressed', 'true');
   expect(seen.errors).toEqual([]);
 });
 
@@ -4193,7 +4304,7 @@ for (const [how, width, height] of [['', 375, 740], [' this small', 320, 568], [
       });
     }
     await page.locator('#flatten-apply').tap();
-    await expect(page.locator('.toast')).toContainText('Photo flattened');
+    await expect(page.locator('#walls-bar')).toBeVisible(); // straight on to its walls
     await expectFlat(page);
     expect(seen.errors).toEqual([]);
     await context.close();
@@ -4218,7 +4329,7 @@ test('a photo taken at an angle is noticed, its corners found, and flattened wit
   await expectDotsOnSheet(page);
   await shot(page, 'corners-found');
   await page.locator('#flatten-apply').click();
-  await expect(page.locator('.toast')).toContainText('Photo flattened');
+  await expect(page.locator('#walls-bar')).toBeVisible(); // straight on to its walls
   await shot(page, 'corners-flattened');
   await expectFlat(page);
   expect(seen.errors).toEqual([]);
@@ -4232,7 +4343,7 @@ test('on a phone, a photo’s corners are found and flattened in two taps', asyn
   await expectDotsOnSheet(page);
   await shot(page, 'corners-found-phone');
   await page.locator('#flatten-apply').tap();
-  await expect(page.locator('.toast')).toContainText('Photo flattened');
+  await expect(page.locator('#walls-bar')).toBeVisible(); // straight on to its walls
   await expectFlat(page);
   expect(seen.errors).toEqual([]);
   await context.close();
@@ -4248,6 +4359,164 @@ test('with no corners to find, the dots wait to be placed', async ({ page }) => 
   await page.waitForTimeout(800);
   await expect(page.locator('#flatten-bar')).toContainText('Put the dots on the plan’s corners');
   await expect(page.locator('#flatten-apply')).toBeEnabled();
+});
+
+// ── A picture turned into a plan ─────────────────────────────────────────
+
+/** What's read in WITH_DOORS, as shares of the picture: 24 ft across, two named rooms, one of them twice, and a bed 5 × 6.7 ft in the left one. */
+const READ = {
+  dimensions: [{ feet: 24, x1: 0.127, y1: 0.12, x2: 0.872, y2: 0.12 }],
+  rooms: [{ name: 'Bedroom', x: 0.36, y: 0.55, across: 0, down: 0 }, { name: 'Living Room', x: 0.7, y: 0.35, across: 0, down: 0 }, { name: 'Dining', x: 0.8, y: 0.55, across: 0, down: 0 }],
+  furniture: [{ type: 'queen-bed', left: 0.135, top: 0.45, right: 0.344, bottom: 0.658 }, { type: 'sofa', left: 0.6, top: 0.57, right: 0.82, bottom: 0.655 }, { type: 'toilet', left: 0.1, top: 0.1, right: 0.9, bottom: 0.9 }],
+};
+const status = (page) => page.locator('#walls-bar-reading');
+
+test('a photo of a plan becomes one on import: straightened, sized, and checked in one go', async ({ page }) => {
+  let answer;
+  const seen = await openEditor(page, { details: () => new Promise((resolve) => { answer = () => resolve(READ); }) });
+  await addCrooked(page, 4, WITH_DOORS.replace(/<rect width="800" height="600" fill="#fff"\/>/, '<rect width="800" height="600" fill="#fff"/><g transform="rotate(4 400 250)">').replace('</svg>', '</g></svg>'));
+  const count = page.locator('#walls-bar-count'), add = page.locator('#walls-bar-add');
+  await expect(count).toHaveText('5 walls, 4 doors, 1 window');
+  expect(Math.abs(await tiltNow(page, (await picture(page)).dataUrl))).toBeLessThan(0.1);
+  // The walls are there at once; the rest is on its way
+  await expect(status(page)).toHaveText('Reading sizes, room names and furniture…');
+  await expect(add).toHaveText('Add walls only');
+  await shot(page, 'import-reading');
+  await expect.poll(() => seen.read.length).toBe(1);
+  expect(seen.read[0].image).toMatch(/^data:image\/jpeg;base64,/);
+  answer();
+  await expect(status(page)).toBeHidden();
+  await expect(add).toHaveText('Add');
+  expect(seen.errors).toEqual([]);
+});
+
+/** Add WITH_DOORS as a PNG, the way someone with a screenshot would. */
+async function addScreenshot(page) {
+  const png = await page.evaluate(async (text) => {
+    const img = new Image();
+    img.src = `data:image/svg+xml;base64,${btoa(text)}`;
+    await img.decode();
+    const sheet = Object.assign(document.createElement('canvas'), { width: 1600, height: 1200 });
+    sheet.getContext('2d').drawImage(img, 0, 0, 1600, 1200);
+    return sheet.toDataURL('image/png').split(',')[1];
+  }, WITH_DOORS);
+  await page.locator('#import-floor-plan-input').setInputFiles({ name: 'plan.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+  await expect(page.locator('#walls-bar')).toBeVisible();
+}
+
+test('what’s written and drawn in a picture is checked with its walls, and it’s all one step to undo', async ({ page }) => {
+  const seen = await openEditor(page, { details: async () => READ });
+  await addScreenshot(page);
+  const count = page.locator('#walls-bar-count'), all = '5 walls, 4 doors, 1 window, 3 room names, 2 pieces of furniture';
+  await expect(count).toHaveText(all); // a toilet that size is left out
+  await expect(page.locator('#walls-bar-guess')).toHaveText('Sized by the lengths written in it');
+  await expect(page.locator('#walls-bar-size')).toContainText(/24'( [12]")? × 12'/);
+  await shot(page, 'import-check');
+  // Each can be left out and put back
+  for (const [x, y, without] of [[560, 210, '2 room names, 2 pieces'], [150, 300, '3 room names, 1 piece of furniture'], [250, 100, '5 walls, 3 doors']]) {
+    await page.mouse.click(...await inPicture(page, x === 250 ? 210 : x, y));
+    await expect(count).toContainText(without);
+    await page.mouse.click(...await inPicture(page, x === 250 ? 210 : x, y));
+    await expect(count).toHaveText(all);
+  }
+  await page.locator('.found-piece').last().focus();
+  await page.keyboard.press('Enter');
+  await expect(count).toContainText('1 piece of furniture');
+  await page.locator('#walls-bar-add').click();
+  await expect(page.locator('.toast')).toContainText('Added 5 walls, 4 doors, 1 window, 3 room names, 1 piece of furniture.');
+  await shot(page, 'import-added');
+  const plan = await state(page);
+  expect(Object.values(plan.roomNames).sort()).toEqual(['Bedroom', 'Living Room']);
+  expect(plan.labels.map((l) => l.text)).toEqual(['Dining']); // a second name in the same room
+  expect(plan.furniture.map((f) => f.typeId)).toEqual(['queen-bed']);
+  expect(plan.furniture[0].width / 50).toBeCloseTo(5, 0);
+  const xs = plan.corners.map((c) => c.x / 50);
+  expect(Math.max(...xs) - Math.min(...xs)).toBeCloseTo(24, 0);
+  await undo(page);
+  const before = await state(page);
+  expect([before.walls, before.furniture, before.labels, Object.keys(before.roomNames)].map((l) => l.length)).toEqual([0, 0, 0, 0]);
+  expect(before.referenceImages).toHaveLength(1);
+  expect(seen.read).toHaveLength(1);
+  expect(seen.errors).toEqual([]);
+});
+
+test('furniture drawn larger than usual is as big as it’s drawn, and an L-shaped counter is left out', async ({ page }) => {
+  // On a picture 32 × 24 ft: a plant 3.2 × 2.6 ft, a coffee table 8 × 4.2 ft, and a counter's box 7 × 10 ft
+  const furniture = [{ type: 'floor-plant', left: 0.55, top: 0.2, right: 0.65, bottom: 0.308 }, { type: 'coffee-table', left: 0.55, top: 0.4, right: 0.8, bottom: 0.575 }, { type: 'counter', left: 0.15, top: 0.2, right: 0.37, bottom: 0.617 }];
+  await openEditor(page, { details: async () => ({ ...READ, furniture }) });
+  await addScreenshot(page);
+  await expect(page.locator('#walls-bar-count')).toContainText('2 pieces of furniture');
+  await page.locator('#walls-bar-add').click();
+  const sizes = (await state(page)).furniture.map((f) => [f.typeId, Math.max(f.width, f.height) / 50]);
+  expect(sizes.map(([type]) => type)).toEqual(['floor-plant', 'coffee-table']);
+  expect(sizes[0][1]).toBeCloseTo(3.2, 0);
+  expect(sizes[1][1]).toBeCloseTo(8, 0);
+});
+
+for (const [name, read] of [['by a length written in it', () => READ], ['by its doors', () => null]]) {
+  test(`walls are as thick as they’re drawn in a picture sized ${name}`, async ({ page }) => {
+    await openEditor(page, { details: async () => read() });
+    await addScreenshot(page);
+    await expect(page.locator('#walls-bar-guess')).toContainText(read() ? 'by the lengths written' : 'Sized by its doors');
+    await page.locator('#walls-bar-add').click();
+    const plan = await state(page), [image] = plan.referenceImages;
+    expect(plan.walls.length).toBeGreaterThan(4);
+    // Drawn 16 pixels thick in a picture 1600 across
+    for (const wall of plan.walls) expect(Math.abs(wall.thickness / image.width * 1600 - 16)).toBeLessThan(2);
+  });
+}
+
+test('when the rest can’t be read, the walls still can be added, and a scale set by hand is kept', async ({ page }) => {
+  let read = null;
+  const seen = await openEditor(page, { details: async () => read });
+  await addScreenshot(page);
+  await expect(status(page)).toHaveText('Room names, furniture and written sizes couldn’t be read.');
+  await expect(page.locator('#walls-bar-guess')).toContainText('by its doors');
+  await shot(page, 'import-unread');
+  await page.locator('#walls-bar-cancel').click();
+  await expect(page.locator('.reference-image')).toBeVisible();
+  // Marked as 30 ft: what's written in the picture (24 ft) doesn't change that
+  await page.locator('#ref-scale-btn').click();
+  await markWall(page);
+  await realLength(page).fill('30');
+  await page.keyboard.press('Enter');
+  read = READ;
+  await page.locator('.toast').getByRole('button', { name: 'Find walls' }).click();
+  await expect(page.locator('#walls-bar-count')).toContainText('3 room names');
+  await expect(page.locator('#walls-bar-size')).toContainText(/(30'|29' 1\d") × 15'/);
+  expect(seen.read).toHaveLength(2);
+  // Closed and opened again, it isn't read again
+  await page.locator('#walls-bar-cancel').click();
+  await page.locator('#ref-walls-btn').click();
+  await expect(page.locator('#walls-bar-count')).toContainText('3 room names');
+  expect(seen.read).toHaveLength(2);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a photo taken at an angle is flattened first, then turned into a plan', async ({ page }) => {
+  const seen = await openEditor(page);
+  await addAngled(page);
+  await expect(page.locator('.toast')).toContainText('taken at an angle');
+  await expect(page.locator('#walls-bar')).toBeHidden();
+  await page.locator('.toast').getByRole('button', { name: 'Flatten' }).click();
+  await expect(page.locator('#flatten-bar')).toContainText('Check the dots');
+  await page.locator('#flatten-apply').click();
+  await expect(page.locator('#walls-bar-count')).toContainText('5 walls');
+  expect(seen.errors).toEqual([]);
+});
+
+test('on a phone, the whole check fits under the plan', async ({ browser }) => {
+  const { context, page, seen } = await phone(browser);
+  await page.route('**/api/import-floor-plan', (r) => r.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(READ) }));
+  await addScreenshot(page);
+  await expect(page.locator('#walls-bar-count')).toContainText('2 pieces of furniture');
+  await page.waitForTimeout(300);
+  await shot(page, 'import-phone');
+  for (const id of ['#walls-bar', '#walls-bar-add', '#walls-bar-cancel']) await expect(page.locator(id)).toBeInViewport({ ratio: 1 });
+  await page.locator('#walls-bar-add').tap();
+  await expect(page.locator('.toast')).toContainText('3 room names');
+  expect(seen.errors).toEqual([]);
+  await context.close();
 });
 
 // ── Walls from an image ──────────────────────────────────────────────────
@@ -4605,13 +4874,9 @@ for (const [how, width, height] of [['', 375, 740], [' this small', 320, 568], [
     await page.locator('.toast').getByRole('button', { name: 'Flatten' }).tap();
     await expect(page.locator('#flatten-bar')).toContainText('Check the dots');
     await page.locator('#flatten-apply').tap();
-    await expect(page.locator('.toast')).toContainText('Photo flattened');
-    if (width > 768) await page.locator('#layout-toolbar-toggle').tap();
-    else await page.locator('#image-tools-toggle').tap();
-    await page.locator('#ref-walls-btn').tap();
     await expect(suggested(page)).toHaveCount(5);
+    await expect(status(page)).toBeHidden();
     await expect(page.locator('.toast')).toHaveCount(0);
-    if (width > 768) await page.locator('#layout-toolbar-toggle').tap();
     const bar = await page.locator('#walls-bar').boundingBox(), room = await page.locator('#layout-canvas-wrapper').boundingBox();
     expect(bar.x).toBeGreaterThanOrEqual(room.x);
     expect(bar.x + bar.width).toBeLessThanOrEqual(room.x + room.width);
@@ -5007,7 +5272,13 @@ test('a plan is copied as an option, changed, and compared with the one it came 
   const layouts = { one: { name: 'Home', state: HOUSE } }, seen = await openEditor(page, { layouts });
   await load(page, HOUSE, { id: 'one', name: 'Home' });
   await page.evaluate(() => { document.getElementById('layout-name-display').textContent = 'Home'; });
-  await inLayouts(page, /^Copy the plan/);
+  if (process.env.SHOTS) {
+    await page.locator('#my-layouts-toggle').click();
+    await page.waitForTimeout(500);
+    await shot(page, 'try-desktop');
+    await page.locator('#my-layouts-close').click();
+  }
+  await inLayouts(page, /^Try another version/);
   await expect(page.locator('.toast')).toContainText('You’re now in “Home – Option B”. “Home” stays as it was.');
   await expect(page.locator('#layout-name-display')).toHaveText('Home – Option B');
   await expect(page.locator('#my-layouts-panel')).toBeHidden();
@@ -5086,11 +5357,11 @@ test('comparing says when there is only one plan, and when one doesn’t open', 
 
 test('copying a plan keeps what wasn’t saved: in the plan and in the copy', async ({ page }) => {
   const seen = await openEditor(page);
-  await inLayouts(page, /^Copy the plan/);
+  await inLayouts(page, /^Try another version/);
   await expect(page.locator('.toast')).toContainText('Draw something first');
   await page.locator('#my-layouts-close').click();
   await room(page, 5, 5, 20, 20);
-  await inLayouts(page, /^Copy the plan/);
+  await inLayouts(page, /^Try another version/);
   await expect(page.locator('#layout-name-display')).toHaveText(/– Option B$/);
   expect(seen.saves.map((s) => [s.method, s.state.walls.length])).toEqual([['POST', 4], ['POST', 4]]);
 });

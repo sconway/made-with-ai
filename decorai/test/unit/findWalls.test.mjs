@@ -28,6 +28,13 @@ test('solid walls are found along their middles, with how thick they are', () =>
   }
 });
 
+test('a filled wall with an outline is as thick as from the middle of one line to the middle of the other', () => {
+  // 14 pixels of ink with a line 2 wide on each side, so 12 from face to face
+  const walls = findWalls(paint([...house(14, 10), ...house(10, 110), ...outline(200, 250, 330, 330, 2, 90)]));
+  assert.deepEqual(said(walls), HOUSE);
+  for (const w of walls) assert.ok(Math.abs(w.thickness - 12) <= 0.6, `${w.thickness} thick`);
+});
+
 test('ends meet exactly, so rooms close', () => {
   const walls = findWalls(paint(house(12)));
   const [left, top] = [walls.find((w) => w.x1 === w.x2 && w.x1 < 200), walls.find((w) => w.y1 === w.y2 && w.y1 < 200)];
@@ -38,6 +45,14 @@ test('ends meet exactly, so rooms close', () => {
 test('a wall drawn as two lines is one wall, and stairs aren’t walls', () => {
   const stairs = Array.from({ length: 12 }, (_, i) => level(200 + i * 20, 180, 260, 2));
   const walls = findWalls(paint([...house(16), ...house(12, 245), ...stairs, ...outline(180, 200, 260, 420)]));
+  assert.deepEqual(said(walls), HOUSE);
+  for (const w of walls) assert.ok(Math.abs(w.thickness - 16) <= 2, `${w.thickness} thick`);
+});
+
+test('a wall is as thick as most of it, not as the window that’s its longest piece', () => {
+  // Between its other walls and beside the window it's in three pieces, and the window's line is close to one side
+  const window = [upright(900, 180, 400, 12, 245), upright(893, 180, 400, 2, 60), upright(900, 180, 400, 2, 60), upright(907, 180, 400, 2, 60)];
+  const walls = findWalls(paint([...house(16), ...house(12, 245), ...window]));
   assert.deepEqual(said(walls), HOUSE);
   for (const w of walls) assert.ok(Math.abs(w.thickness - 16) <= 2, `${w.thickness} thick`);
 });

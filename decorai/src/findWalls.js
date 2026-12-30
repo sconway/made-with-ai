@@ -28,7 +28,7 @@ function paperOf(shades, width, height) {
 
 /**
  * `ink` is 1 where the picture is darker than the paper around it, however it's lit. `dark` is how marked each spot
- * is (0-1) by whichever color shows it best: a yellow line is as light as paper, but has no blue in it.
+ * is (0-1) by whichever color shows it best: a yellow line is as light as paper, but has no blue in it. `shade` is the same by lightness alone.
  */
 function inkOf({ data, width, height }) {
     const shades = [0, 1, 2, 3].map(() => new Uint8Array(width * height)), [gray, ...colors] = shades;
@@ -37,13 +37,14 @@ function inkOf({ data, width, height }) {
         for (let c = 0; c < 3; c++) colors[c][i] = data[i * 4 + c];
     }
     const papers = shades.map(s => paperOf(s, width, height));
-    const ink = new Uint8Array(gray.length), dark = new Float32Array(gray.length);
+    const ink = new Uint8Array(gray.length), dark = new Float32Array(gray.length), shade = new Float32Array(gray.length);
     for (let y = 0, i = 0; y < height; y++) for (let x = 0; x < width; x++, i++) {
         const [plain, ...tinted] = shades.map((s, c) => Math.max(0, 1 - s[i] / (papers[c](x, y) || 1)));
         dark[i] = Math.max(plain, ...tinted);
+        shade[i] = plain;
         if (plain > 0.32) ink[i] = 1;
     }
-    return { ink, dark, marked: markedOf(dark, width, height), width, height };
+    return { ink, dark, shade, marked: markedOf(dark, width, height), width, height };
 }
 
 /** 1 where a spot is plainly marked, or faintly but more than what's right around it, as a pale line in a photo is. */
@@ -295,6 +296,39 @@ function windowsAlong({ dark, width, height }, wall, single, size) {
     return found;
 }
 
+/** The thickness in the middle, by length, of [length, thickness] pieces: a window drawn in a wall can be the longest piece, and thinner. */
+function mostly(pieces) {
+    const sorted = [...pieces].sort((p, q) => p[1] - q[1]), half = pieces.reduce((n, [length]) => n + length, 0) / 2;
+    let sum = 0;
+    return sorted.find(([length]) => (sum += length) >= half)[1];
+}
+
+/**
+ * How thick a wall is from face to face, to a fraction of a pixel, going by many cuts across it away from its openings.
+ * A face that's drawn as a line is in the middle of the line, so an outlined wall is thinner than its ink by the width of one.
+ */
+function facesOf({ shade, width, height }, wall) {
+    const middle = (list) => list.sort((p, q) => p - q)[list.length >> 1];
+    const far = Math.ceil(wall.thickness * 0.5 + 3), cuts = [];
+    for (let i = 1; i < 80; i++) {
+        const x = Math.round(wall.a + (wall.b - wall.a) * i / 80);
+        if (x < 0 || x >= width || wall.openings.some(o => x > o.a - 3 && x < o.b + 3)) continue;
+        const cut = Array.from({ length: far * 2 + 1 }, (_, k) => { const y = Math.round(wall.at) + k - far; return y >= 0 && y < height ? shade[y * width + x] : 0; });
+        const inside = middle(cut.slice(far - 1, far + 2)), peaks = [Math.max(...cut.slice(0, far)), Math.max(...cut.slice(far + 1))], faint = Math.min(...peaks);
+        if (faint < 0.2) continue;
+        // One of its lines can fall between two pixels, and be fainter
+        const outlined = Math.max(...peaks) - inside > 0.12 && faint - inside > 0.05, peak = outlined ? Math.max(...peaks) : faint;
+        // The outermost spots as dark as the wall is, and how much of each spot from there out is covered
+        const least = Math.max(inside * 0.9, peak * 0.5), first = cut.findIndex(d => d >= least), last = cut.findLastIndex(d => d >= least);
+        const share = (k) => Math.min(1, (cut[k] || 0) / peak), ends = share(first) + share(last) + share(first - 1) + share(last + 1);
+        // The lines are what's darker than the wall is inside, and at least a pixel: thinner ones are blurred into what's beside them
+        const lines = outlined && Math.max(1, cut.slice(first, last + 1).reduce((n, d) => n + Math.max(0, Math.min(1, (d - inside) / (peak - inside))), 0) / 2);
+        cuts.push(last - first - 1 + ends - (outlined ? lines : 0));
+    }
+    const thick = cuts.length > 5 ? middle(cuts) : wall.thickness;
+    return thick > wall.thickness * 0.6 && thick < wall.thickness * 1.15 ? thick : wall.thickness; // or something else is drawn against it
+}
+
 /** Make one wall of pieces in a row, where a door or window is between them, and take ends across one that's beside a corner. */
 function bridged(walls, crossing, { thickness, gap, far, least, thin, look, clear }) {
     const out = [];
@@ -314,14 +348,16 @@ function bridged(walls, crossing, { thickness, gap, far, least, thin, look, clea
                 const [p, q] = [before.b - before.a, wall.b - wall.a];
                 before.openings.push(...openings);
                 before.at = (before.at * p + wall.at * q) / (p + q);
-                before.thickness = p > q ? before.thickness : wall.thickness;
+                before.pieces.push([q, wall.thickness]);
+                before.thickness = mostly(before.pieces);
                 before.b = Math.max(before.b, wall.b);
                 continue;
             }
         }
-        out.push({ ...wall, openings: [] });
+        out.push({ ...wall, openings: [], pieces: [[wall.b - wall.a, wall.thickness]] });
     }
     for (const wall of out) {
+        delete wall.pieces;
         for (const [end, way] of [['a', -1], ['b', 1]]) {
             if (meets(wall[end], wall.at)) continue;
             // A short piece that's on no wall at its far end either may be lettering
@@ -377,10 +413,10 @@ function connected(level, upright, slack) {
 
 /**
  * The walls in a picture of a floor plan, along their middles, in the picture's pixels.
- * `thickness` is null for walls drawn as single lines.
+ * `thickness` is from face to face, and null for walls drawn as single lines, and `line` is how thick the line is.
  * @param {{ data: Uint8ClampedArray, width: number, height: number }} picture as getImageData gives it, its plan level; about 1200 pixels across is plenty
  * Doors and windows are { type, a, b }, from `a` to `b` along the wall in the picture; a door has `hinge`, `side`, `double` and `leaf` as well (see doorIn).
- * @returns {Array<{ x1: number, y1: number, x2: number, y2: number, thickness: number | null, openings: Array<object> }>}
+ * @returns {Array<{ x1: number, y1: number, x2: number, y2: number, thickness: number | null, line?: number, openings: Array<object> }>}
  */
 export function findWalls(picture) {
     const ink = inkOf(picture), views = [ink, turned(ink)], size = Math.max(picture.width, picture.height);
@@ -450,10 +486,10 @@ export function findWalls(picture) {
             for (const o of windowsAlong(view, wall, single, size)) if (!wall.openings.some(p => p.a < o.b && p.b > o.a)) wall.openings.push(o);
         }
     }
-    const wide = (w) => (single ? null : w.thickness);
+    const wide = (w, view) => (single ? { thickness: null, line: w.thickness } : { thickness: facesOf(view, w) });
     const openings = (w, view) => w.openings.map(({ score, two, ...o }) => (o.type === 'door' ? { ...o, double: !!two, leaf: two ? null : leafOf(view, w, o) } : o));
     return [
-        ...level.map(w => ({ x1: w.a, y1: w.at, x2: w.b, y2: w.at, thickness: wide(w), openings: openings(w, views[0]) })),
-        ...upright.map(w => ({ x1: w.at, y1: w.a, x2: w.at, y2: w.b, thickness: wide(w), openings: openings(w, views[1]) })),
+        ...level.map(w => ({ x1: w.a, y1: w.at, x2: w.b, y2: w.at, ...wide(w, views[0]), openings: openings(w, views[0]) })),
+        ...upright.map(w => ({ x1: w.at, y1: w.a, x2: w.at, y2: w.b, ...wide(w, views[1]), openings: openings(w, views[1]) })),
     ];
 }

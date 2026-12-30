@@ -5,7 +5,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 
 const CATEGORIES = ['wall', 'door', 'window', 'furniture', 'stairs', 'detail', 'text', 'annotation'];
-const FURNITURE_TYPES = [
+export const FURNITURE_TYPES = [
     'none', 'sofa', 'armchair', 'coffee-table', 'floor-plant', 'tv-stand', 'bookshelf', 'queen-bed', 'king-bed',
     'twin-bed', 'nightstand', 'dresser', 'wardrobe', 'dining-table', 'dining-chair', 'buffet', 'fridge', 'stove',
     'sink-kitchen', 'dishwasher', 'counter', 'toilet', 'bathtub', 'shower', 'sink-bath', 'towel-holder',

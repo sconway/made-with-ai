@@ -1080,6 +1080,7 @@
                             <span id="walls-bar-guess" role="status"></span>
                             <button type="button" class="secondary-btn" id="walls-bar-resize">Resize</button>
                         </div>
+                        <p id="walls-bar-reading" role="status" hidden></p>
                         <span><strong id="walls-bar-count" role="status"></strong> <span class="walls-bar-more"><span id="walls-bar-size"></span><span class="walls-bar-how">Click any that’s wrong</span></span></span>
                         <button type="button" class="secondary-btn" id="walls-bar-cancel">Cancel</button>
                         <button type="button" class="primary-btn" id="walls-bar-add">Add</button>
@@ -1091,7 +1092,7 @@
                     <div class="layout-empty-hint" id="layout-empty-hint" role="note">
                         <i data-feather="upload" class="layout-empty-hint-icon" aria-hidden="true"></i>
                         <p class="layout-empty-hint-title">Start drawing, or bring in a floor plan</p>
-                        <p class="layout-empty-hint-body">Drag a PDF or CAD (DXF) file onto the canvas, or use <strong>Import</strong> below, and we’ll try to convert it into an editable layout.</p>
+                        <p class="layout-empty-hint-body">Drag a PDF, a CAD (DXF) file or a picture (PNG or JPG) onto the canvas, or use <strong>Import</strong> below, and we’ll try to convert it into an editable layout.</p>
                         <button type="button" id="empty-starters-btn" class="secondary-btn">Start from a ready-made plan</button>
                     </div>
                 </div>
@@ -1101,7 +1102,11 @@
                             <i data-feather="folder"></i>
                             <span>My layouts</span>
                         </button>
-                        <button type="button" id="import-floor-plan-btn" class="my-layouts-toggle" aria-label="Import a floor plan: DXF or PDF converts to an editable layout; PNG, JPG, or SVG adds a reference image">
+                        <button type="button" id="new-layout-btn" class="my-layouts-toggle" aria-label="New layout" data-tooltip="Start a new, empty layout">
+                            <i data-feather="file-plus" aria-hidden="true"></i>
+                            <span>New layout</span>
+                        </button>
+                        <button type="button" id="import-floor-plan-btn" class="my-layouts-toggle" aria-label="Import a floor plan: DXF, PDF, PNG or JPG converts to an editable layout; SVG adds a reference image">
                             <i data-feather="upload"></i>
                             <span>Import</span>
                         </button>
@@ -1353,9 +1358,13 @@
                 </div>
                 <div class="modal-body">
                     <div class="my-layouts-options">
+                        <button type="button" id="my-layouts-new-btn" class="secondary-btn" aria-label="Start a new, empty layout">New layout</button>
                         <button type="button" id="plan-starters-btn" class="secondary-btn" aria-label="Start from a ready-made plan, such as a studio or a house">Start from a ready-made plan</button>
-                        <button type="button" id="plan-option-btn" class="secondary-btn" aria-label="Copy the plan that’s open as another option, and carry on in the copy">Copy this plan as an option</button>
                         <button type="button" id="plan-compare-btn" class="secondary-btn" aria-label="Compare two of your plans side by side">Compare plans</button>
+                        <div class="my-layouts-try">
+                            <button type="button" id="plan-option-btn" class="secondary-btn" aria-describedby="plan-option-note">Try another version</button>
+                            <p id="plan-option-note">Makes a copy to change. Your original stays as it is.</p>
+                        </div>
                     </div>
                     <div id="my-layouts-list" class="my-layouts-list"></div>
                 </div>

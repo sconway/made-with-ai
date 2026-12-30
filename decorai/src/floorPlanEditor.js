@@ -22,6 +22,7 @@ import { findTilt, offLevel } from './straighten.js';
 import { canFlatten, flattenPixels, roomAround, trueRatio } from './flatten.js';
 import { findCorners } from './findCorners.js';
 import { findWalls } from './findWalls.js';
+import { feetPerPixel, longestSide } from './planDetails.js';
 
 // ==========================================
 // FLOOR PLAN EDITOR
@@ -78,7 +79,7 @@ const FloorPlanEditor = (() => {
     let measuring = null;
     /** Dragging four corners to flatten a photo: { image, corners, drag }. */
     let flattening = null;
-    /** Checking the walls found in an image: { image, walls, press }. */
+    /** Checking what was found in an image: { image, walls, names, pieces, press }, and how far reading the rest of it is. */
     let suggesting = null;
     /** Which way the wall being drawn runs, as a unit vector, and where it ends now. */
     let wallAim = null;
@@ -993,7 +994,7 @@ const FloorPlanEditor = (() => {
         // The account's latest plan, as it was when last read: maybe older than
         // the one here, so it only opens where there's nothing yet.
         const latest = typeof window.__decoraitGetLayoutStateToRestore === 'function' ? window.__decoraitGetLayoutStateToRestore() : null;
-        const stateToRestore = isBlank() ? latest : null;
+        const stateToRestore = isBlank() && !startedNew ? latest : null;
         shownTo = draftOwner();
         if (stateToRestore && !hasUnsavedChanges) {
             const state = stateToRestore && (stateToRestore.state !== undefined ? stateToRestore.state : stateToRestore);
@@ -2511,7 +2512,9 @@ const FloorPlanEditor = (() => {
                 if (blank || width * zoom > canvasWidth || height * zoom > canvasHeight) fitToContent();
                 
                 showReferenceImageControls(refImage);
-                offerToStraighten(refImage);
+                // A drawing (SVG) is traced; a picture is turned into a plan
+                if (isSVGFile(file)) offerToStraighten(refImage);
+                else convertImage(refImage);
             };
             img.src = dataUrl;
         };
@@ -2568,7 +2571,7 @@ const FloorPlanEditor = (() => {
                     <ol class="ref-image-tips-list">
                         <li><strong>Straighten it.</strong> Click <em>Straighten</em>, or mark a wall it should go by. If the photo was taken at an angle, click <em>Flatten a photo</em> instead and check the dots.</li>
                         <li><strong>Set the scale.</strong> Click <em>Set scale</em> below, mark a length you know, such as a wall with its size written on it, and type how long it is.</li>
-                        <li><strong>Find the walls.</strong> Click <em>Find walls</em>, check them with their doors and windows, and add them all at once.</li>
+                        <li><strong>Find the walls.</strong> Click <em>Find walls</em>, check them with the doors, windows, room names and furniture, and add them all at once.</li>
                         <li><strong>Trace what’s missing.</strong> Click <em>Snap to image</em> below — it detects the dark lines in your image so the wall tool magnetically locks onto them.</li>
                         <li>Switch to the wall tool and click along the image's walls. Snapped corners and lines stay pixel-accurate to the underlying drawing.</li>
                     </ol>
@@ -3010,6 +3013,7 @@ const FloorPlanEditor = (() => {
         }
         addToHistory();
         Object.assign(image, sized);
+        scaledByHand.add(image.id);
         stopMeasuring();
         placeImage(image);
         fitToContent();
@@ -3113,6 +3117,27 @@ const FloorPlanEditor = (() => {
         } catch { /* it's only an offer */ }
     }
 
+    /** Photos to turn into a plan once they've been flattened. */
+    const toConvert = new WeakSet();
+
+    /** Turn a picture that was just added into a plan: straight first, then what's found in it is shown to check. */
+    async function convertImage(refImage) {
+        const isFree = () => referenceImages.includes(refImage) && !measuring && !flattening && !suggesting;
+        try {
+            const [tilt, spots] = await Promise.all([tiltOf(refImage), cornersOf(refImage)]);
+            if (!isFree()) return;
+            if (spots && isAngled(spots)) {
+                toConvert.add(refImage);
+                dismissImageOffer = showToast('This photo was taken at an angle. Flatten it to turn it into a plan.', 'info', { actionLabel: 'Flatten', duration: 10000, onAction: () => { if (referenceImages.includes(refImage)) startFlattening(refImage); } });
+                return;
+            }
+            if (tilt !== null && Math.abs(tilt) >= 0.3) await turnImage(refImage, -tilt);
+        } catch (err) {
+            console.error('The image was not checked for tilt:', err); // its walls may still be found
+        }
+        if (isFree()) await suggestWalls(refImage, true);
+    }
+
     /** Put a redrawn picture in an image's place, `width` × `height` about the same middle, as one step to undo. */
     async function replacePicture(refImage, sheet, { width, height }) {
         const photo = /^data:image\/jpe?g/i.test(refImage.dataUrl);
@@ -3123,7 +3148,7 @@ const FloorPlanEditor = (() => {
         const snapping = refImage.snapData?.enabled, selected = isElementSelected(refImage, 'referenceImage');
         if (measuring || flattening || suggesting) cancelDrawing();
         addToHistory();
-        const old = imageLayer.querySelector(`[data-ref-image-id="${refImage.id}"]`);
+        const oldId = refImage.id, old = imageLayer.querySelector(`[data-ref-image-id="${oldId}"]`);
         Object.assign(refImage, {
             id: newId('ref-image'), // plans are compared by an image's id, not its data
             dataUrl,
@@ -3131,6 +3156,7 @@ const FloorPlanEditor = (() => {
             width, height, baseWidth: width, baseHeight: height, originalWidth: sheet.width, originalHeight: sheet.height,
         });
         delete refImage.snapData;
+        if (scaledByHand.has(oldId)) scaledByHand.add(refImage.id);
         renderReferenceImage(refImage);
         old?.replaceWith(imageLayer.lastElementChild);
         if (selected) selectElement(refImage, 'referenceImage');
@@ -3329,7 +3355,8 @@ const FloorPlanEditor = (() => {
             // About as big on the plan as it was; how big it really is takes a known length
             const size = Math.min(image.width / whole.width, image.height / whole.height);
             await replacePicture(image, sheet, { width: whole.width * size, height: whole.height * size });
-            dismissImageOffer = showToast('Photo flattened. Set its scale next, or again if you had.', 'success', { duration: 10000, ...thenSetScale(image) });
+            if (toConvert.delete(image)) await suggestWalls(image, true);
+            else dismissImageOffer = showToast('Photo flattened. Set its scale next, or again if you had.', 'success', { duration: 10000, ...thenSetScale(image) });
         } catch (err) {
             console.error('The photo was not flattened:', err);
             showToast('The photo couldn’t be flattened. Please try again.', 'error');
@@ -3341,8 +3368,112 @@ const FloorPlanEditor = (() => {
     // ── Walls from an image ───────────────────────────────────────────────
     const thenFindWalls = (refImage) => ({ actionLabel: 'Find walls', duration: 10000, onAction: () => { if (referenceImages.includes(refImage)) suggestWalls(refImage); } });
 
-    /** Find the walls in an image and show them over it, to check before they're added. */
-    async function suggestWalls(refImage) {
+    /** Images whose scale was set by a length someone marked: nothing read in them overrides that. By id. */
+    const scaledByHand = new Set();
+    /** What was read in each image, by its id: asking again would cost as much again. */
+    const imageDetails = new Map();
+
+    /** The sizes, room names and furniture in an image, their places as shares of it (see lib/planReader.js). */
+    function detailsOf(refImage) {
+        if (!imageDetails.has(refImage.id)) {
+            const { id } = refImage, reading = readDetails(refImage);
+            imageDetails.set(id, reading);
+            reading.catch(() => imageDetails.delete(id)); // so it can be tried again
+        }
+        return imageDetails.get(refImage.id);
+    }
+
+    async function readDetails(refImage) {
+        const token = typeof window.__decoraitGetAccessToken === 'function' ? window.__decoraitGetAccessToken() : null;
+        const pixels = await pixelsOf(refImage, longestSide(refImage.width, refImage.height));
+        const sheet = Object.assign(document.createElement('canvas'), { width: pixels.width, height: pixels.height });
+        sheet.getContext('2d').putImageData(pixels, 0, 0);
+        const res = await fetch('/api/import-floor-plan', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+            body: JSON.stringify({ image: sheet.toDataURL('image/jpeg', 0.92) }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `The plan could not be read (${res.status})`);
+        return { dimensions: data.dimensions || [], rooms: data.rooms || [], furniture: data.furniture || [] };
+    }
+
+    /** Add what's read in the image to what's being checked, once it's there, and size the plan by the lengths written in it. */
+    async function suggestDetails(mine) {
+        mine.reading = true;
+        showSuggestions();
+        try {
+            const [details, fitting] = await Promise.all([detailsOf(mine.image), import('./planImport/furniture.js')]);
+            if (suggesting !== mine) return;
+            Object.assign(mine, { details, fitting, reading: false });
+            const { image, raw, pixels } = mine;
+            const feet = mine.fixed || scaledByHand.has(image.id) ? null : feetPerPixel(details, raw, pixels);
+            const by = feet && feet * pixels.width * scale / image.width, longest = Math.max(image.width, image.height) * by / scale;
+            if (by && longest > 5 && longest < 1000) resizeSuggested(by, 'written');
+            else {
+                placeDetails();
+                drawSuggestions();
+                takeDoorSize(mine);
+            }
+        } catch (err) {
+            console.warn('The rest of the image was not read:', err?.message || err);
+            if (suggesting !== mine) return;
+            Object.assign(mine, { reading: false, unread: true });
+            showSuggestions();
+            takeDoorSize(mine);
+        }
+    }
+
+    /** With no size to go by, an image that was just added gets the one its doors suggest, rather than one that's far off. */
+    function takeDoorSize({ resize, sized, image }) {
+        if (resize && !sized && !scaledByHand.has(image.id)) useDoorSize();
+    }
+
+    /**
+     * Where a piece drawn `wide` × `high` about `middle` goes, with its back to the nearest wall, or null if nothing of its
+     * kind is like that, as when the image isn't to scale yet. Some are drawn up to twice the usual size, and stay so.
+     */
+    function spotFor(type, middle, wide, high, against) {
+        const { placeFurniture: fit } = suggesting.fitting;
+        const fitted = (by) => {
+            const spot = fit(type, { minX: middle.x - wide * by / 2, minY: middle.y - high * by / 2, maxX: middle.x + wide * by / 2, maxY: middle.y + high * by / 2 }, against, scale);
+            const box = spot && furnitureBox(spot);
+            return spot && { spot, across: (box.right - box.left) / (wide * by), down: (box.bottom - box.top) / (high * by) };
+        };
+        for (const by of [1, 0.8, 0.65, 0.5]) {
+            const like = fitted(by);
+            if (!like || Math.min(like.across, like.down) < 0.95) continue; // cut down to size: it isn't that shape
+            const [width, height] = [like.spot.width / by, like.spot.height / by];
+            return { ...like.spot, width, height, x: middle.x - width / 2, y: middle.y - height / 2 };
+        }
+        // A bed's box may have its nightstands in it
+        const bed = type.endsWith('-bed') && fitted(1);
+        return bed && Math.min(bed.across, bed.down) > 0.4 ? bed.spot : null;
+    }
+
+    /** Put the room names and furniture that were read on the floor plan, where the image is now. What's been left out stays out. */
+    function placeDetails() {
+        const { image, details, fitting, walls: found, names: oldNames = [], pieces: oldPieces = [] } = suggesting;
+        if (!details) return;
+        const at = (x, y) => ({ x: image.x + x * image.width, y: image.y + y * image.height });
+        const kept = (old, index) => old.find(o => o.index === index)?.keep ?? true;
+        const named = findEnclosedRoomFaces().filter(f => roomNames[f.key]);
+        suggesting.names = details.rooms.map(({ name, x, y }, index) => ({ name, index, ...at(x, y), keep: kept(oldNames, index) }))
+            .filter(n => n.name && !named.some(f => pointInPolygon(n.x, n.y, f.points)) && !labels.some(l => l.text === n.name && Math.hypot(l.x - n.x, l.y - n.y) < 2 * scale));
+        const against = [
+            ...found.map(w => ({ x1: w.start.x, y1: w.start.y, x2: w.end.x, y2: w.end.y, t: w.thickness || wallThickness })),
+            ...walls.filter(w => !w.control).map(w => ({ x1: w.start.x, y1: w.start.y, x2: w.end.x, y2: w.end.y, t: w.thickness || wallThickness })),
+        ];
+        suggesting.pieces = details.furniture.map((f, index) => {
+            const from = at(f.left, f.top), to = at(f.right, f.bottom), middle = { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 };
+            const spot = spotFor(f.type, middle, to.x - from.x, to.y - from.y, against);
+            const taken = furniture.some(p => p.typeId === f.type && Math.hypot(p.x + p.width / 2 - middle.x, p.y + p.height / 2 - middle.y) < scale);
+            return spot && !taken ? { item: { typeId: f.type, name: templateOf(f.type)?.name || fitting.furnitureName(f.type), ...spot }, index, keep: kept(oldPieces, index) } : null;
+        }).filter(Boolean);
+    }
+
+    /** Find the walls in an image and show them over it with what else is read in it, to check before they're added. `resize` takes the size its doors suggest, if none is written in it. */
+    async function suggestWalls(refImage, resize = false) {
         cancelDrawing();
         deselectAll();
         dismissImageOffer();
@@ -3363,12 +3494,13 @@ const FloorPlanEditor = (() => {
                 return;
             }
             // Walls traced from it already would no longer match an image that's resized
-            suggesting = { image: refImage, walls: fresh, press: null, raw, pixels, fixed: found.some(w => w.drawn), sized: false };
+            suggesting = { image: refImage, walls: fresh, names: [], pieces: [], press: null, raw, pixels, fixed: found.some(w => w.drawn), sized: false, resize };
             document.getElementById('layout-canvas-wrapper').classList.add('is-suggesting');
             document.getElementById('walls-bar').hidden = false;
             document.querySelector('.walls-bar-how').textContent = matchMedia('(pointer: coarse)').matches ? 'Tap any that’s wrong' : 'Click any that’s wrong';
             document.getElementById('ref-walls-btn')?.setAttribute('aria-pressed', 'true');
             drawSuggestions();
+            suggestDetails(suggesting);
             fitAboveBar(refImage, 'walls-bar');
         } catch (err) {
             console.error('Walls were not found:', err);
@@ -3380,12 +3512,17 @@ const FloorPlanEditor = (() => {
     }
 
     /** What findWalls found in an image's pixels, on the floor plan where the image is now. */
-    function placeFound(raw, pixels, refImage) {
+    function placeFound(raw, pixels, refImage, sized = false) {
         const by = refImage.width / pixels.width, down = refImage.height / pixels.height;
+        // Until the image is to scale, inches mean nothing: walls are as thick as they're drawn in it
+        const toScale = scaledByHand.has(refImage.id) || walls.length > 0 || sized;
+        const thick = (drawn) => {
+            const inches = drawn * (by + down) / 2 / scale * 12;
+            return (toScale ? Math.max(3, Math.min(14, Math.round(inches * 2) / 2)) : inches) / 12 * scale;
+        };
         const found = raw.map((w) => ({
             start: { x: refImage.x + w.x1 * by, y: refImage.y + w.y1 * down }, end: { x: refImage.x + w.x2 * by, y: refImage.y + w.y2 * down },
-            // To the inch, and no thinner or thicker than walls are
-            thickness: w.thickness && Math.max(3, Math.min(14, Math.round(w.thickness * (by + down) / 2 / scale * 12))) / 12 * scale,
+            thickness: thick(w.thickness || w.line), // to half an inch, and no thinner or thicker than walls are
             keep: true,
             openings: w.openings.map(({ type, a, b, hinge, side, double, leaf }) => {
                 const level = w.y1 === w.y2, at = (along) => ({ x: refImage.x + (level ? along : w.x1) * by, y: refImage.y + (level ? w.y1 : along) * down });
@@ -3406,17 +3543,24 @@ const FloorPlanEditor = (() => {
     /** Take the size its doors suggest, with what's been left out still left out. Once that's done, the same button is for an exact length. */
     function useDoorSize() {
         if (!suggesting) return;
-        const { image, raw, pixels, walls: before } = suggesting;
-        if (suggesting.sized) { startMeasuring(image); return; }
-        const by = sizeByDoors(), middle = { x: image.x + image.width / 2, y: image.y + image.height / 2 };
-        if (!by) return;
-        addToHistory();
-        Object.assign(image, scaleImageTo(image, middle, { x: middle.x + 1, y: middle.y }, by));
-        placeImage(image);
-        const now = placeFound(raw, pixels, image);
+        if (suggesting.sized) { startMeasuring(suggesting.image); return; }
+        const by = sizeByDoors();
+        if (by) resizeSuggested(by, 'doors');
+    }
+
+    /** Make the image `by` times as big, and what was found with it. `sized` is what that goes by: 'doors', or lengths 'written' in it. */
+    function resizeSuggested(by, sized) {
+        const { image, raw, pixels, walls: before } = suggesting, middle = { x: image.x + image.width / 2, y: image.y + image.height / 2 };
+        // As good as right already: nothing to undo
+        if (Math.abs(by - 1) > 0.002) {
+            addToHistory();
+            Object.assign(image, scaleImageTo(image, middle, { x: middle.x + 1, y: middle.y }, by));
+            placeImage(image);
+        }
+        const now = placeFound(raw, pixels, image, true);
         now.forEach((wall, i) => { wall.keep = before[i].keep; wall.openings.forEach((o, j) => { o.keep = before[i].openings[j].keep; }); });
-        Object.assign(suggesting, { walls: now, sized: true });
-        document.getElementById('wall-suggestions')?.remove();
+        Object.assign(suggesting, { walls: now, sized });
+        placeDetails();
         fitToContent();
         drawSuggestions();
         fitAboveBar(image, 'walls-bar');
@@ -3466,18 +3610,19 @@ const FloorPlanEditor = (() => {
     }
 
     function drawSuggestions() {
+        document.getElementById('wall-suggestions')?.remove();
         const ns = 'http://www.w3.org/2000/svg', layer = document.createElementNS(ns, 'g');
         layer.id = 'wall-suggestions';
         layer.setAttribute('role', 'group');
-        layer.setAttribute('aria-label', 'Walls, doors, windows and openings found in the image');
+        layer.setAttribute('aria-label', 'What was found in the image');
         const add = (parent, tag, attributes) => {
             const el = parent.appendChild(document.createElementNS(ns, tag));
             for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, value);
             return el;
         };
         const choice = (item, el, name) => {
-            const length = Math.hypot(item.end.x - item.start.x, item.end.y - item.start.y) / scale;
-            for (const [key, value] of [['tabindex', '0'], ['role', 'checkbox'], ['aria-label', `${name}, ${formatDimension(length)}`]]) el.setAttribute(key, value);
+            const length = item.end && Math.hypot(item.end.x - item.start.x, item.end.y - item.start.y) / scale;
+            for (const [key, value] of [['tabindex', '0'], ['role', 'checkbox'], ['aria-label', length ? `${name}, ${formatDimension(length)}` : name]]) el.setAttribute(key, value);
             el.addEventListener('keydown', (e) => {
                 if (e.key !== ' ' && e.key !== 'Enter') return;
                 e.preventDefault();
@@ -3506,7 +3651,28 @@ const FloorPlanEditor = (() => {
             }
             choice(opening, group, opening.type === 'door' ? (opening.double ? 'Double door' : 'Door') : opening.type === 'window' ? 'Window' : 'Opening');
         }
+        for (const piece of suggesting.pieces) {
+            const { item } = piece, group = add(layer, 'g', { class: 'found-piece', transform: `translate(${item.x}, ${item.y}) rotate(${item.rotation}, ${item.width / 2}, ${item.height / 2})` });
+            buildFurnitureBody(item).forEach(el => group.appendChild(el));
+            add(group, 'path', { d: `M 0 0 H ${item.width} V ${item.height} H 0 Z` });
+            choice(piece, group, item.name);
+        }
+        // About as big as names are in a picture, whatever its scale is so far
+        const high = Math.max(suggesting.image.width, suggesting.image.height) * 0.017;
+        for (const name of suggesting.names) {
+            const group = add(layer, 'g', { class: 'found-name' }), text = add(group, 'text', { x: name.x, y: name.y, 'font-size': high });
+            text.textContent = name.name;
+            choice(name, group, `Room name ${name.name}`);
+        }
         document.getElementById('floor-plan-group').appendChild(layer);
+        // How long each name is shows once it's on the page
+        for (const name of suggesting.names) {
+            const { x, y, width, height } = name.el.firstChild.getBBox(), pad = high * 0.35;
+            name.box = { x: x - pad, y: y - pad, width: width + 2 * pad, height: height + 2 * pad };
+            const back = document.createElementNS(ns, 'path');
+            back.setAttribute('d', `M ${name.box.x} ${name.box.y} h ${name.box.width} v ${name.box.height} h ${-name.box.width} Z`);
+            name.el.prepend(back);
+        }
         showSuggestions();
     }
 
@@ -3517,9 +3683,11 @@ const FloorPlanEditor = (() => {
 
     const keptOpenings = () => suggesting.walls.filter(w => w.keep).flatMap(w => w.openings.filter(o => o.keep));
 
-    /** "6 walls, 3 doors, 1 window, 1 opening", leaving out what there's none of. */
-    const countOf = (walls, openings) => [['wall', walls.length], ...['door', 'window', 'opening'].map(type => [type, openings.filter(o => o.type === type).length])]
-        .filter(([, n]) => n).map(([name, n]) => `${n} ${name}${n === 1 ? '' : 's'}`).join(', ');
+    /** "6 walls, 3 doors, 1 window, 1 opening, 2 room names, 4 pieces of furniture", leaving out what there's none of. */
+    const countOf = (walls, openings, names = [], pieces = []) => [
+        ['wall', walls.length], ...['door', 'window', 'opening'].map(type => [type, openings.filter(o => o.type === type).length]),
+        ['room name', names.length], ['piece', pieces.length, ' of furniture'],
+    ].filter(([, n]) => n).map(([name, n, more = '']) => `${n} ${name}${n === 1 ? '' : 's'}${more}`).join(', ');
 
     function showSuggestions() {
         for (const { el, keep, openings } of suggesting.walls) {
@@ -3529,16 +3697,22 @@ const FloorPlanEditor = (() => {
                 o.el.style.display = keep ? '' : 'none'; // no wall to be on
             }
         }
+        for (const { el, keep } of [...suggesting.names, ...suggesting.pieces]) el.setAttribute('aria-checked', String(keep));
+        const { reading, unread, sized } = suggesting, names = suggesting.names.filter(n => n.keep), pieces = suggesting.pieces.filter(p => p.keep);
         const kept = suggesting.walls.filter(w => w.keep && !w.drawn), openings = keptOpenings(), all = kept.length ? kept : openings;
         const feet = (axis) => { const at = all.flatMap(w => [w.start[axis], w.end[axis]]); return (Math.max(...at) - Math.min(...at)) / scale; }, across = (axis) => formatDimension(feet(axis));
-        const by = kept.length ? sizeByDoors() : null, whole = unit === 'm' ? toFeet(1, 'm') : 1, about = (axis) => formatDimension(Math.round(feet(axis) * by / whole) * whole);
+        const by = kept.length && !reading ? sizeByDoors() : null, whole = unit === 'm' ? toFeet(1, 'm') : 1, about = (axis) => formatDimension(Math.round(feet(axis) * by / whole) * whole);
         document.getElementById('walls-bar').classList.toggle('has-guess', !!by);
         document.getElementById('walls-bar-scale').hidden = !by && !suggesting.sized;
-        document.getElementById('walls-bar-guess').textContent = by ? `About ${about('x')} × ${about('y')}, by its doors` : 'Sized by its doors, so roughly';
+        document.getElementById('walls-bar-guess').textContent = by ? `About ${about('x')} × ${about('y')}, by its doors` : sized === 'written' ? 'Sized by the lengths written in it' : 'Sized by its doors, so roughly';
         document.getElementById('walls-bar-resize').textContent = by ? 'Resize' : 'Set exactly';
-        document.getElementById('walls-bar-count').textContent = countOf(kept, openings) || 'Nothing to add';
+        const note = document.getElementById('walls-bar-reading');
+        note.hidden = !reading && !unread;
+        note.textContent = reading ? 'Reading sizes, room names and furniture…' : unread ? 'Room names, furniture and written sizes couldn’t be read.' : '';
+        document.getElementById('walls-bar-add').textContent = reading ? 'Add walls only' : 'Add';
+        document.getElementById('walls-bar-count').textContent = countOf(kept, openings, names, pieces) || 'Nothing to add';
         document.getElementById('walls-bar-size').textContent = kept.length ? `${across('x')} × ${across('y')} · ` : '';
-        document.getElementById('walls-bar-add').disabled = !all.length;
+        document.getElementById('walls-bar-add').disabled = !all.length && !names.length && !pieces.length;
     }
 
     /** A click on a wall leaves it out or puts it back; a drag moves the view. */
@@ -3553,6 +3727,9 @@ const FloorPlanEditor = (() => {
         suggesting.press = null;
         if (!press || e.type === 'mouseleave' || Math.hypot(e.clientX - press.x, e.clientY - press.y) > 6) return;
         const pos = getMousePos(e, true);
+        const within = (box) => pos.x >= box.x && pos.x <= box.x + box.width && pos.y >= box.y && pos.y <= box.y + box.height;
+        const name = suggesting.names.find(n => within(n.box)); // on top of everything
+        if (name) { toggleSuggestion(name); return; }
         const nearest = (items) => items.map(item => ({ item, away: awayFrom(pos, item) })).sort((p, q) => p.away - q.away)[0];
         const reach = (item) => Math.max((item.thickness || wallThickness) / 2, 16 / zoom);
         // A door or window is on top of its wall, and a door can be clicked in its swing too
@@ -3566,13 +3743,19 @@ const FloorPlanEditor = (() => {
         const opening = nearest(shown), wall = nearest(suggesting.walls.filter(w => !w.drawn));
         if (opening && opening.away <= reach(opening.item) && opening.away <= (wall?.away ?? Infinity) + 1) toggleSuggestion(opening.item);
         else if (wall && wall.away <= reach(wall.item)) toggleSuggestion(wall.item);
-        else { const swung = shown.find(inSwing); if (swung) toggleSuggestion(swung); }
+        else {
+            // The smallest, where one's on another
+            const piece = suggesting.pieces.filter(({ item }) => { const { left, right, top, bottom } = furnitureBox(item); return pos.x >= left && pos.x <= right && pos.y >= top && pos.y <= bottom; }).sort((p, q) => p.item.width * p.item.height - q.item.width * q.item.height)[0];
+            const picked = piece || shown.find(inSwing);
+            if (picked) toggleSuggestion(picked);
+        }
     }
 
     function addSuggested() {
         if (!suggesting || !referenceImages.includes(suggesting.image)) return;
         const kept = suggesting.walls.filter(w => w.keep && !w.drawn), openings = keptOpenings();
-        if (!kept.length && !openings.length) return;
+        const names = suggesting.names.filter(n => n.keep), pieces = suggesting.pieces.filter(p => p.keep);
+        if (!kept.length && !openings.length && !names.length && !pieces.length) return;
         stopSuggesting();
         addToHistory(); // one step, however many
         const made = kept.map(({ start, end, thickness }) => {
@@ -3596,9 +3779,17 @@ const FloorPlanEditor = (() => {
             wall.openings.push(opening);
             return true;
         });
+        // A name goes to the room it's in; a second one there, or one that's in none, is a label
+        const rooms = names.length ? findEnclosedRoomFaces() : [];
+        for (const { name, x, y } of names) {
+            const room = rooms.find(f => pointInPolygon(x, y, f.points));
+            if (room && !roomNames[room.key]) roomNames[room.key] = name;
+            else labels.push({ id: newId('label'), x, y, text: name });
+        }
+        furniture.push(...pieces.map(({ item }) => ({ id: newId('furniture'), ...item })));
         redrawAll();
         markChanged();
-        showToast(`Added ${countOf(kept, placed)}.${placed.length ? '' : ' Next, click on them with the Door and Window tools.'}`, 'success');
+        showToast(`Added ${countOf(kept, placed, names, pieces)}.${placed.length || !kept.length ? '' : ' Next, click on them with the Door and Window tools.'}`, 'success');
     }
 
     /** Put an image in the middle of what's on screen. */
@@ -9149,10 +9340,14 @@ const FloorPlanEditor = (() => {
     /** Nothing drawn, and not a plan from the account. */
     const isBlank = () => !plan.id && floors.length < 2 && [corners, walls, furniture, labels, freeformOpenings, referenceImages, importedElements].every((items) => !items.length);
 
+    /** "New layout" was asked for: it's still there, empty or not, on coming back to the editor. */
+    let startedNew = false;
+
     /** Show a plan as just opened: nothing to undo, nothing unsaved. `saved`: its { id, name } in the account. */
     function openPlan(state, saved) {
         if (!state || !state.corners || !state.walls) return;
         resetInteraction();
+        startedNew = false;
         // Plans saved before they carried their settings: usual walls, and the unit in use
         if (state.unit) setUnit(state.unit);
         stood = null;
@@ -9218,7 +9413,7 @@ const FloorPlanEditor = (() => {
         if (window.showConfirmDialog) {
             const proceed = await window.showConfirmDialog(
                 floors.length > 1 ? `Clear ${currentFloor().name}? The other floors stay as they are. You can undo this.` : 'Clear the entire floor plan? You can undo this.',
-                'Clear floor plan',
+                floors.length > 1 ? 'Clear this floor' : 'Clear floor plan',
                 'Clear',
                 'Cancel'
             );
@@ -9317,6 +9512,9 @@ const FloorPlanEditor = (() => {
         document.getElementById('ceiling-height-label').textContent = many ? `Ceiling Height, ${currentFloor().name}` : 'Ceiling Height';
         document.getElementById('floors-current').textContent = many ? currentFloor().name : 'Floors';
         button.setAttribute('aria-label', many ? `Floors: ${currentFloor().name}` : 'Floors');
+        const clear = document.getElementById('layout-clear-btn');
+        clear.dataset.tooltip = many ? 'Clear this floor' : 'Clear layout';
+        clear.setAttribute('aria-label', many ? `Clear this floor, ${currentFloor().name} (walls, furniture, labels)` : 'Clear the entire floor plan (walls, furniture, labels)');
         const icon = (name) => `<i data-feather="${name}" aria-hidden="true"></i>`;
         const control = (action, id, label, content) => {
             const el = document.createElement('button');
@@ -12115,6 +12313,20 @@ const FloorPlanEditor = (() => {
         dropDraft();
     }
 
+    /** A new, empty plan with one floor. @returns {Promise<boolean>} whether it was started */
+    async function startNew() {
+        const owner = shownTo;
+        if (!await confirmReplace('Start a new layout without saving them?', 'Start new') || shownTo !== owner) return false;
+        document.getElementById('feng-shui-panel')?.remove();
+        closeRoomPanel();
+        const { id, name } = plan;
+        loadState(EMPTY_PLAN);
+        startedNew = true;
+        window.__decoraitOnLayoutEditorShown?.({ name: '' });
+        showToast(id ? `New layout started. “${name}” is still in My layouts.` : 'New layout started.', 'info');
+        return true;
+    }
+
     /** Ready-made plans to start from (see starterPlansDialog.js). */
     let startersTurn = 0, closeStarters = null;
     async function showStarters() {
@@ -12140,13 +12352,13 @@ const FloorPlanEditor = (() => {
     }
 
     /** Before opening another plan: true if nothing would be lost, or the user says to go ahead. */
-    async function confirmReplace() {
+    async function confirmReplace(question = 'Open the other one without saving them?', goAhead = 'Open') {
         await draftChecked;
         if (!hasUnsavedChanges || !window.showConfirmDialog) return true;
         return window.showConfirmDialog(
-            'You have unsaved changes in this plan. Open the other one without saving them?',
+            `You have unsaved changes in this plan. ${question}`,
             'Unsaved changes',
-            'Open',
+            goAhead,
             'Cancel'
         );
     }
@@ -12185,6 +12397,7 @@ const FloorPlanEditor = (() => {
         getState,
         loadState,
         confirmReplace,
+        startNew,
         showStarters,
         getPreviewDataURL,
         getPlan,

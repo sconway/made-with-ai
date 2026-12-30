@@ -3365,7 +3365,7 @@ async function comparePlans(otherId = null) {
         const { plan, state } = FloorPlanEditor.getPlan(), OPEN = plan.id || 'open', name = getLayoutNameDisplay();
         const drawn = state.walls.length > 0 || !!state.floors;
         const plans = [...(drawn ? [{ id: OPEN, name }] : []), ...layouts.filter((l) => !drawn || l.id !== OPEN).map((l) => ({ id: l.id, name: l.name || 'Unnamed' }))];
-        if (plans.length < 2) { showLayoutSaveToast('Comparing takes two plans. Copy this one as an option, then change the copy.', true); return; }
+        if (plans.length < 2) { showLayoutSaveToast('Comparing takes two plans. Press “Try another version” to make a copy, then change the copy.', true); return; }
         const family = (n) => n.replace(/ – Option [A-Z0-9]+$/, ''), rest = plans.slice(1);
         const other = rest.find((p) => p.id === otherId) || rest.find((p) => family(p.name) === family(plans[0].name)) || rest[0];
         closeMyLayouts();
@@ -3581,6 +3581,12 @@ async function loadLayoutById(id) {
     } catch (e) {
         showLayoutSaveToast('Couldn\u2019t open that layout. Check your connection and try again.', true, () => loadLayoutById(id));
     }
+}
+
+/** An empty plan to draw in. The saved ones stay as they are. */
+async function startNewLayout() {
+    await loadFloorPlanEditor();
+    if (await FloorPlanEditor.startNew()) closeMyLayouts();
 }
 
 async function deleteLayoutById(id) {
@@ -5406,6 +5412,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('share-plan-btn').addEventListener('click', openPlanShare);
     document.getElementById('plan-option-btn').addEventListener('click', copyPlanAsOption);
     document.getElementById('plan-compare-btn').addEventListener('click', () => comparePlans());
+    for (const id of ['new-layout-btn', 'my-layouts-new-btn']) document.getElementById(id).addEventListener('click', startNewLayout);
     document.getElementById('plan-starters-btn').addEventListener('click', async () => { await loadFloorPlanEditor(); closeMyLayouts(); FloorPlanEditor.showStarters(); });
     // Settings arrive after the page does, so whether links are offered is looked up as the menu opens
     document.getElementById('layout-export-btn').addEventListener('click', () => {
