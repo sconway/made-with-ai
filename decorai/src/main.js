@@ -3647,16 +3647,26 @@ const DESIGN_ROOM_TYPE_LABELS = {
 /**
  * Keep one version in the account's library. Only Save → "Save to my designs"
  * calls this (saveSelectedVersion): generating keeps versions on this device
- * (persistRedesignSession), so the library holds only what was chosen.
+ * (persistRedesignSession), so the library holds only what was chosen, and
+ * the renders of floor plans (__decoraitSaveRender).
  */
-async function saveDesignToLibrary(imageUrl, {
+async function saveDesignToLibrary(imageUrl, details) {
+    const { id = null, code } = await postDesign(imageUrl, details);
+    // Not kept (an account over its limit). The library explains it.
+    designSaveRefused = !!code;
+    return id;
+}
+
+/** Send a design to the library: { id }, or { code } if it was turned away (409), or {} if it was lost on the way. */
+async function postDesign(imageUrl, {
     prompt = null,
     model = null,
     sourceType = 'room-design',
     metadata = {},
+    onlyIfRoom = false,
 } = {}) {
     // Every signed-in account keeps its designs; the server applies the limit.
-    if (!currentUser || !currentSession?.access_token || !imageUrl) return null;
+    if (!currentUser || !currentSession?.access_token || !imageUrl) return {};
     try {
         const res = await fetch(`${PROXY_SERVER_URL}/api/designs`, {
             method: 'POST',
@@ -3664,21 +3674,51 @@ async function saveDesignToLibrary(imageUrl, {
                 Authorization: `Bearer ${currentSession.access_token}`,
                 'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ imageUrl, prompt, model, sourceType, metadata }),
+            body: JSON.stringify({ imageUrl, prompt, model, sourceType, metadata, ...(onlyIfRoom ? { onlyIfRoom } : {}) }),
         });
-        // 409: not kept (an account over its limit). The library explains it.
-        designSaveRefused = res.status === 409;
+        if (res.status === 409) return { code: (await res.json().catch(() => ({}))).code || 'not_saved' };
         if (!res.ok) {
-            if (res.status !== 409) console.warn('saveDesignToLibrary failed:', res.status);
-            return null;
+            console.warn('postDesign failed:', res.status);
+            return {};
         }
         const data = await res.json();
-        return data.id || null;
+        if (data.replaced?.length) forgetSavedRenders(data.replaced);
+        return { id: data.id || null };
     } catch (err) {
-        console.warn('saveDesignToLibrary error:', err);
-        return null;
+        console.warn('postDesign error:', err);
+        return {};
     }
 }
+
+/** These designs are gone from the library, so a floor plan render that was one of them can be saved again. */
+function forgetSavedRenders(ids) {
+    import('./room3d/renders.js').then(({ forgetDesigns }) => forgetDesigns(ids)).catch(() => {});
+}
+
+/** The library has a new design: it re-reads its list next time, and "use a saved design" appears. */
+function designsChanged() {
+    libraryState.items.designs = null;
+    invalidateUseSavedAvailability();
+    refreshUseSavedAvailability();
+}
+
+/**
+ * Put a floor plan's render in the library: { id }, or { why } it isn't there
+ * ('full', 'over', 'failed'). Nobody picked Save for it, so unless `replace` it
+ * goes in only if no other design has to make way.
+ */
+window.__decoraitSaveRender = async function (render, { planName = '', replace = false } = {}) {
+    const { id, code } = await postDesign(await toDurableImage(render.url), {
+        model: 'openai',
+        sourceType: 'room3d',
+        metadata: { styleName: render.styleLabel, roomName: render.roomName || null, planName: planName || null },
+        onlyIfRoom: !replace,
+    });
+    if (!id) return { why: { library_full: 'full', over_limit: 'over' }[code] || 'failed' };
+    track('design_saved', { source_type: 'room3d' });
+    designsChanged();
+    return { id };
+};
 
 /**
  * @param {string} imageUrl
@@ -3829,9 +3869,14 @@ function formatDesignTitle(design) {
     return formatDesignSourceLabel(design?.sourceType);
 }
 
+/** The room a design is of: one of the account's rooms, or for a render the one on its floor plan. */
+function designRoomName(design) {
+    return design?.roomName || (design?.sourceType === 'room3d' && design.metadata?.roomName) || '';
+}
+
 /** What the library calls a design: its room's name, or else its style. */
 function designName(design) {
-    return design?.roomName || formatDesignTitle(design);
+    return designRoomName(design) || formatDesignTitle(design);
 }
 
 function formatDesignDate(iso) {
@@ -3848,7 +3893,7 @@ function getDesignStyleLabel(design) {
         return match?.name || styleText;
     }
     const stylePrompt = design?.metadata?.stylePrompt?.trim();
-    return stylePrompt || null;
+    return stylePrompt || design?.metadata?.styleName || null;
 }
 
 function buildDesignPreviewRows(design) {
@@ -3878,6 +3923,11 @@ function buildDesignPreviewRows(design) {
     const styleLabel = getDesignStyleLabel(design);
     if (styleLabel) {
         rows.push({ label: 'Style', value: styleLabel });
+    }
+
+    const planName = design.metadata?.planName;
+    if (typeof planName === 'string' && planName.trim()) {
+        rows.push({ label: 'Floor plan', value: planName.trim() });
     }
 
     // Colors asked for (src/palettes.js); none means the style's own.
@@ -3959,7 +4009,8 @@ function isLibraryOpen() {
 function libraryItemText(tab, item) {
     if (tab === 'designs') {
         return [
-            item.roomName,
+            designRoomName(item),
+            item.metadata?.planName,
             formatDesignTitle(item),
             item.prompt,
             formatDesignSourceLabel(item.sourceType),
@@ -4328,7 +4379,7 @@ function designCard(design) {
     card.className = 'library-card';
     card.dataset.designId = design.id;
     // Versions of one room share its name, so the style tells them apart.
-    const meta = design.roomName ? design.metadata?.styleName : null;
+    const meta = designRoomName(design) ? design.metadata?.styleName : null;
     card.setAttribute('aria-label', `${[designName(design), meta, formatLayoutDate(design.createdAt)].filter(Boolean).join(', ')}. View details`);
     const thumb = document.createElement('span');
     thumb.className = 'library-card-thumb';
@@ -4635,6 +4686,7 @@ async function deleteSavedDesignById(id) {
             headers: { Authorization: `Bearer ${currentSession.access_token}` },
         });
         if (!res.ok) throw new Error('Failed to delete');
+        forgetSavedRenders([id]);
         closeSavedDesignPreview();
         loadLibraryTab('designs', true);
         invalidateUseSavedAvailability();
@@ -9883,10 +9935,7 @@ async function saveSelectedVersion(entry = getSelectedHistoryEntry()) {
     }
     track('design_saved', { source_type: entry.meta?.sourceType || 'room-design' });
     persistRedesignSession(); // the version remembers its id across a refresh
-    libraryState.items.designs = null; // the library re-reads it next time
-    // It may be their first: "use a saved design" appears without a reload.
-    invalidateUseSavedAvailability();
-    refreshUseSavedAvailability();
+    designsChanged();
     scheduleRoomSync();
     // Say what it's called, once the room has it, and how to change that.
     if (roomsAvailable()) await roomSynced();

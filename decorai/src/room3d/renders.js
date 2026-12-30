@@ -1,7 +1,7 @@
 // What "Render a room" (dialog.js) and "Render every room" (gallery.js) share: the renders
 // made so far, and the ways of their windows. Renders are paid for, so they're kept on this
-// device, with the plan they're of. They never leave it, and nothing here may break the app
-// if they can't be kept.
+// device, with the plan they're of, and put in the account's saved designs if there's room
+// (saveToDesigns). Nothing here may break the app if they can't be kept.
 import { withStore, toDurableImage } from '../sessionStore.js';
 
 /** The most kept for an account. The oldest go first, but for favorites: they're a couple of megabytes each. */
@@ -15,6 +15,7 @@ export const renderKeyOf = (owner, plan, floor, room) => `${planKeyOf(owner, pla
  * Those of the plans opened since the page was.
  * `renders`: a room's `renderKey` → [{ id, url, viewLabel, place, styleLabel, finishes, roomName, favorite, kept }], oldest
  *   first, with one `favorite` at most. `finishes` is the floor and walls it was made with, in words; `place` tells one marked view from another. `kept` is false if it's only in this tab.
+ *   `designId` is what it's called in the saved designs, once it's there; `saving` a promise while it's on its way; `notSaved` why it isn't: 'full', 'over' or 'failed'.
  * `making`: { key, styleLabel, place, settled } for each on its way: a room's `renderKey`, and a promise for when it's in, or has failed.
  */
 export const memory = { styleId: 'modern', renders: new Map(), making: new Set() };
@@ -43,7 +44,7 @@ const byAge = (a, b) => parseInt(a.id, 10) - parseInt(b.id, 10);
 /** Keep a render on the device. `entry.keeping` resolves once `entry.kept` says whether it could be. */
 function keep(key, entry) {
     entry.keeping = inTurn('keep a render', async () => {
-        const lasting = await toDurableImage(entry.url), { keeping: _keeping, kept: _kept, ...record } = entry;
+        const lasting = await toDurableImage(entry.url), { keeping: _keeping, kept: _kept, saving: _saving, notSaved: _notSaved, ...record } = entry;
         if (!lasting.startsWith('data:')) return; // a link, which would stop working
         const now = keyNow(key), account = `render:${now.slice(0, now.indexOf(' ') + 1)}`, own = `render:${now} ${entry.id}`;
         await withStore('readwrite', (store) => store.put({ ...record, url: lasting }, own));
@@ -66,6 +67,41 @@ export function addRender(room, { url, viewLabel, styleLabel, finishes = '', pla
     const key = keyNow(room.renderKey);
     memory.renders.set(key, [...rendersFor(room), entry]);
     return keep(key, entry);
+}
+
+/** One at a time, so that each is told truly whether there's room. */
+let saves = Promise.resolve();
+
+/**
+ * Put a render in the account's saved designs. `send`: (entry, { replace }) => { id } or { why }, as `notSaved`.
+ * Unless `replace`, it isn't saved if an older design would have to go. Resolves once it's known.
+ */
+export function saveToDesigns(room, entry, send, { replace = false } = {}) {
+    if (entry.saving || entry.designId) return entry.saving || Promise.resolve();
+    entry.notSaved = '';
+    entry.saving = saves = saves.then(async () => {
+        const { id, why } = await send(entry, { replace });
+        if (!id) { entry.notSaved = why || 'failed'; return; }
+        entry.designId = id;
+        inTurn('note where a render is saved', () => withStore('readwrite', (store) => {
+            const at = `render:${keyNow(room.renderKey)} ${entry.id}`, reading = store.get(at);
+            reading.onsuccess = () => { if (reading.result) store.put({ ...reading.result, designId: id }, at); };
+        }));
+    }).catch((err) => {
+        console.warn('[renders] Could not save a render to the designs:', err);
+        entry.notSaved = 'failed';
+    }).finally(() => { entry.saving = null; });
+    return entry.saving;
+}
+
+/** Designs that aren't in the account any more: their renders can be saved again. */
+const GONE = 'designs-gone';
+export function forgetDesigns(ids) {
+    for (const entry of [...memory.renders.values()].flat()) if (ids.includes(entry.designId)) entry.designId = null;
+    return inTurn('note designs that went', async () => {
+        const gone = await withStore('readonly', (store) => store.get(GONE)) || [];
+        await withStore('readwrite', (store) => store.put([...gone, ...ids].slice(-500), GONE));
+    });
 }
 
 /** Delete one. Resolves to whether it's off the device too. */
@@ -104,11 +140,12 @@ export function setFavorite(room, entry, on) {
 export function loadRenders(planKey) {
     return inTurn('read the renders', async () => {
         const keys = await withStore('readonly', (store) => store.getAllKeys(within(`render:${planKey}`)));
+        const gone = await withStore('readonly', (store) => store.get(GONE)) || [];
         for (const key of keys.sort((a, b) => timeOf(a) - timeOf(b))) {
             const cut = key.lastIndexOf(' '), room = key.slice('render:'.length, cut), id = key.slice(cut + 1), there = memory.renders.get(room) || [];
             if (there.some((entry) => entry.id === id)) continue;
             const record = await withStore('readonly', (store) => store.get(key));
-            if (typeof record?.url === 'string') memory.renders.set(room, [...there, { ...record, id, kept: true }].sort(byAge));
+            if (typeof record?.url === 'string') memory.renders.set(room, [...there, { ...record, id, kept: true, designId: gone.includes(record.designId) ? null : record.designId }].sort(byAge));
         }
     });
 }
@@ -118,7 +155,7 @@ export const rendersOfPlan = (planKey) => [...memory.renders].filter(([key]) => 
 
 /** The same render in a copy of its plan, to be deleted or chosen apart from it. */
 function twin(entry) {
-    const copy = { ...entry };
+    const copy = { ...entry, saving: null };
     entry.keeping?.then(() => { copy.kept = entry.kept; });
     return copy;
 }

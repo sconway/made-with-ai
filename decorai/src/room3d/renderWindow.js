@@ -4,7 +4,7 @@
 import { renderGuide, roomBrief } from './scene.js';
 import { finishBrief } from './finishes.js';
 import { renderActions } from './renderActions.js';
-import { rendersFor, addRender, whileMaking, saveRender, windowKeys } from './renders.js';
+import { rendersFor, addRender, saveToDesigns, whileMaking, saveRender, windowKeys } from './renders.js';
 
 const AT_ONCE = 2;
 export const el = (tag, props = {}, ...children) => { const node = Object.assign(document.createElement(tag), props); node.append(...children); return node; };
@@ -27,12 +27,12 @@ const count = (n, what) => `${n} ${what}${n === 1 ? '' : 's'}`;
  * @param {{ text: string, act: (item) => void }} [spec.use]  a button to choose a rendered one, which closes the window
  * @param {{ text: string, act: (item) => void }} [spec.drop]  a button to take a card out of the window
  * @param {(state) => void} [spec.onDraw]
- * @param spec.generate, spec.onMade, spec.onQuota, spec.onRedesign  as for openRoomRenderDialog
+ * @param spec.generate, spec.onMade, spec.saveDesign, spec.onQuota, spec.onRedesign  as for openRoomRenderDialog
  * @param spec.left       async () => how many premium generations there are to use, or null if it can't be told
  * @returns {{ setItems: (items: Array) => void, retick: () => void, ticked: () => Array }}
  */
 export function openRenderWindow(spec) {
-    const { noun, styleFor, renderOf, generate, left, onMade, onQuota, onRedesign } = spec;
+    const { noun, styleFor, renderOf, generate, left, onMade, saveDesign, onQuota, onRedesign } = spec;
     const prevFocus = document.activeElement;
     let items = [];
     const state = { left: null, running: false, stopping: false, big: null, opening: null, closed: false, more: false };
@@ -45,10 +45,10 @@ export function openRenderWindow(spec) {
     const bigImage = el('img', { className: 'rg-big-image' }), bigName = el('p', { className: 'rg-big-name' });
     const back = button('back', `All ${noun}s`), previous = button('previous', 'Previous'), next = button('next', 'Next');
     const actionsOf = renderActions((what, _room, render) => {
-        if (what === 'favorite') return draw();
+        if (what === 'favorite' || what === 'saved') { if (!state.closed) draw(); return; }
         const item = items.find((i) => renderOf(i) === render);
         if (what === 'deleted') { state.big = null; draw(); } else if (item) showBig(item); else draw();
-    });
+    }, saveDesign);
     const big = el('div', { className: 'rg-big', hidden: true }, bigImage, el('div', { className: 'rg-big-bar' }, back, bigName, ...actionsOf.buttons, previous, next));
     const alert = el('p', { className: 'rg-alert', hidden: true });
     alert.setAttribute('role', 'alert');
@@ -89,7 +89,7 @@ export function openRenderWindow(spec) {
 
     function draw() {
         const chosen = ticked(), done = made(), short = state.left !== null && chosen.length > state.left;
-        const unkept = items.some((i) => rendersFor(i.room).some((r) => r.kept === false));
+        const unkept = items.some((i) => rendersFor(i.room).some((r) => r.kept === false && !r.designId && !r.saving));
         spec.onDraw?.(state);
         for (const item of items) {
             const render = renderOf(item), making = item.state === 'making';
@@ -127,7 +127,7 @@ export function openRenderWindow(spec) {
                 ? `You have ${count(state.left, 'premium generation')} left. ${state.left ? `Untick ${count(chosen.length - state.left, noun)}, or get more.` : 'Get more to render these.'}`
                 : `This uses ${cost} and takes about ${count(Math.ceil(chosen.length / AT_ONCE), 'minute')}.`;
             if (unkept) note.textContent += ' Download the renders you have before you close or reload this tab.';
-        } else note.textContent = unkept ? 'Some renders couldn’t be kept on this device. Download them before you close or reload this tab.' : done.length ? 'Renders are kept with this plan, on this device only. Download the ones you want elsewhere.' : `Tick a ${noun} to render it.`;
+        } else note.textContent = unkept ? 'Some renders couldn’t be kept on this device. Download them before you close or reload this tab.' : shown?.notSaved ? '' /* it's said above */ : done.length ? whereKept(done.map(renderOf)) : `Tick a ${noun} to render it.`;
         more.hidden = state.running || !!shown || !(short || state.more);
         downloadAll.hidden = !!shown || !done.length || state.running;
         download.hidden = redesign.hidden = !shown;
@@ -138,6 +138,14 @@ export function openRenderWindow(spec) {
         use.disabled = redesign.disabled;
         go.textContent = state.running ? 'Stop' : chosen.length ? `Render ${count(chosen.length, noun)}` : `Render ${noun}s`;
         go.disabled = state.running ? state.stopping : !chosen.length || short || chosen.some((i) => !i.guide);
+    }
+
+    function whereKept(renders) {
+        const out = renders.filter((r) => !r.designId), full = out.filter((r) => r.notSaved === 'full').length;
+        if (out.some((r) => r.saving)) return 'Adding to your saved designs…';
+        if (full) return `Your saved designs are full, so ${full === 1 ? 'one render wasn’t' : `${full} renders weren’t`} added. Open one to save it in place of your oldest design.`;
+        if (!out.length) return 'Renders are kept with this plan and in your saved designs.';
+        return out.length === renders.length ? 'Renders are kept with this plan, on this device only. Open one to save it to your designs.' : `${count(out.length, 'render')} ${out.length === 1 ? 'isn’t' : 'aren’t'} in your saved designs. Open one to save it.`;
     }
 
     function say(text = '') { alert.textContent = text; alert.hidden = !text; }
@@ -173,6 +181,7 @@ export function openRenderWindow(spec) {
                 if (!url) throw new Error('The render came back empty.');
                 const entry = addRender(room, { url, viewLabel: view.label, styleLabel: style.label, finishes, place: view.place }); // even if the window has closed
                 entry.keeping.then(() => { if (!state.closed) draw(); });
+                if (saveDesign) saveToDesigns(room, entry, saveDesign).then(() => { if (!state.closed) draw(); });
                 onMade?.();
             }, view.place);
             item.state = '';

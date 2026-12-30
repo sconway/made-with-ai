@@ -102,6 +102,14 @@ test('a subscriber over a lowered limit is trimmed to make room for one', () => 
     assert.deepEqual(planDesignRetention({ count: 205, limit: 200, subscriber: true }), { save: true, deleteOldest: 6, reason: 'replaced-oldest' });
 });
 
+test('a design nobody chose to save goes in only if there is room', () => {
+    const plan = (count, limit, subscriber) => planDesignRetention({ count, limit, subscriber, onlyIfRoom: true });
+    assert.deepEqual(plan(9, 10, false), { save: true, deleteOldest: 0, reason: null });
+    assert.deepEqual(plan(10, 10, false), { save: false, deleteOldest: 0, reason: 'full' });
+    assert.deepEqual(plan(205, 200, true), { save: false, deleteOldest: 0, reason: 'full' });
+    assert.deepEqual(plan(200, 10, false), { save: false, deleteOldest: 0, reason: 'over-limit' });
+});
+
 test('junk counts and limits are safe', () => {
     assert.equal(planDesignRetention({ count: 'x', limit: 10, subscriber: false }).save, true);
     assert.equal(planDesignRetention({ count: 0, limit: 0, subscriber: false }).save, true);

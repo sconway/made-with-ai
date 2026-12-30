@@ -11,8 +11,8 @@ const USER = {
 };
 
 /** The editor, open for a subscriber, with the server mocked. */
-async function openEditor(page, { layouts = {}, subscribed = true, links = null, details = async () => ({}) } = {}) {
-  const seen = { saves: [], errors: [], read: [] };
+async function openEditor(page, { layouts = {}, subscribed = true, links = null, details = async () => ({}), designLimit = 200 } = {}) {
+  const seen = { saves: [], errors: [], read: [], designs: [], designsLost: false };
   page.on('pageerror', (e) => seen.errors.push(String(e)));
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.addInitScript((user) => localStorage.setItem('sb-smoke-test-auth-token', JSON.stringify({
@@ -42,6 +42,19 @@ async function openEditor(page, { layouts = {}, subscribed = true, links = null,
     }
     const method = route.request().method();
     const id = pathname.split('/').pop();
+    // The saved designs, newest first, as server.js keeps them
+    if (pathname === '/api/designs' && method === 'POST') {
+      const { onlyIfRoom, ...design } = route.request().postDataJSON();
+      if (seen.designsLost) return json({ error: 'Server error' }, 500);
+      const full = seen.designs.length >= designLimit;
+      if (full && onlyIfRoom) return json({ error: 'Design not saved', code: 'library_full' }, 409);
+      const replaced = full ? [seen.designs.pop().id] : [];
+      const saved = { ...design, id: `d${Math.random().toString(36).slice(2)}`, createdAt: new Date().toISOString() };
+      seen.designs.unshift(saved);
+      return json({ ...saved, replaced }, 201);
+    }
+    if (pathname === '/api/designs') return json({ designs: seen.designs, total: seen.designs.length, limit: designLimit, subscriber: subscribed });
+    if (pathname.startsWith('/api/designs/') && method === 'DELETE') { seen.designs = seen.designs.filter((d) => d.id !== id); return route.fulfill({ status: 204 }); }
     if (pathname === '/api/layouts/by-name') {
       const name = new URL(route.request().url()).searchParams.get('name');
       const found = Object.keys(layouts).find((key) => layouts[key].name === name);
@@ -4453,6 +4466,75 @@ test('furniture drawn larger than usual is as big as it’s drawn, and an L-shap
   expect(sizes[1][1]).toBeCloseTo(8, 0);
 });
 
+test('once its plan is added, the picture is hidden, and can be shown again', async ({ page }) => {
+  await openEditor(page, { details: async () => READ });
+  await addScreenshot(page);
+  const image = page.locator('.reference-image'), show = page.locator('#ref-show-btn');
+  await expect(page.locator('#walls-bar-count')).toContainText('room names');
+  const before = (await picture(page)).opacity;
+  await page.locator('#walls-bar-add').click();
+  await expect(image).toBeHidden();
+  // With no steps for tracing it
+  await expect(page.locator('.ref-image-tips')).toHaveCount(0);
+  await shot(page, 'import-hidden');
+
+  // One undo takes the plan off and brings the picture back
+  await undo(page);
+  await expect(image).toBeVisible();
+  expect((await state(page)).walls).toHaveLength(0);
+  await redo(page);
+  await expect(image).toBeHidden();
+
+  // From its panel, as it was, and hidden again
+  await show.click();
+  await expect(image).toBeVisible();
+  expect((await picture(page)).opacity).toBe(before);
+  await page.locator('#ref-hide-btn').click();
+  await expect(image).toBeHidden();
+  await expect(show).toBeFocused();
+
+  // Fitting the plan leaves no room for it, and nor does an export
+  const wide = await page.evaluate(() => document.querySelector('#image-layer').getBBox().width);
+  expect(wide).toBe(0);
+
+  // The way back is still there when the plan is opened again
+  await page.evaluate(async () => {
+    const editor = (await import('/src/floorPlanEditor.js')).default;
+    editor.loadState(JSON.parse(JSON.stringify(editor.getState())));
+  });
+  await expect(image).toBeHidden();
+  await show.click();
+  await expect(image).toBeVisible();
+});
+
+test('on a phone, a hidden picture is shown again from its tools', async ({ browser }) => {
+  const context = await browser.newContext({ viewport: { width: 375, height: 740 }, hasTouch: true, isMobile: true }), page = await context.newPage();
+  await openEditor(page, { details: async () => READ });
+  await page.setViewportSize({ width: 375, height: 740 });
+  await addScreenshot(page);
+  await expect(page.locator('#walls-bar-count')).toContainText('room names');
+  await page.locator('#walls-bar-add').tap();
+  await expect(page.locator('.reference-image')).toBeHidden();
+  await shot(page, 'phone-hidden');
+  await page.locator('#image-tools-toggle').tap();
+  await expect(page.locator('#ref-show-btn')).toBeVisible();
+  await shot(page, 'phone-hidden-tools');
+  await page.locator('#ref-show-btn').tap();
+  await expect(page.locator('.reference-image')).toBeVisible();
+  await expect(page.locator('.ref-image-controls'), 'out of the plan’s way').toBeHidden();
+  await context.close();
+});
+
+test('the message after adding a plan can show the picture again', async ({ page }) => {
+  await openEditor(page, { details: async () => READ });
+  await addScreenshot(page);
+  await expect(page.locator('#walls-bar-count')).toContainText('room names');
+  await page.locator('#walls-bar-add').click();
+  await expect(page.locator('.toast')).toContainText('The image is hidden now');
+  await page.locator('.toast').getByRole('button', { name: 'Show image' }).click();
+  await expect(page.locator('.reference-image')).toBeVisible();
+});
+
 for (const [name, read] of [['by a length written in it', () => READ], ['by its doors', () => null]]) {
   test(`walls are as thick as they’re drawn in a picture sized ${name}`, async ({ page }) => {
     await openEditor(page, { details: async () => read() });
@@ -4561,16 +4643,17 @@ test('walls are found in an image, one is left out, and the rest are added in on
   expect(Math.min(...xs)).toBeCloseTo(100, -0.5);
   expect(Math.max(...xs)).toBeCloseTo(700, -0.5);
   // Found again, only what's missing is offered
+  await page.locator('#ref-show-btn').click();
   await page.locator('#ref-walls-btn').click();
   await expect(suggested(page)).toHaveCount(1);
   await page.locator('#walls-bar-add').click();
   await expect(page.locator('.toast')).toContainText('Added 1 wall.');
   const whole = await state(page);
   expect(whole.walls).toHaveLength(7); // the outline splits where the middle one meets it
+  await page.locator('#ref-show-btn').click();
   await page.locator('#ref-walls-btn').click();
   await expect(page.locator('.toast')).toContainText('drawn already');
-  await undo(page);
-  await undo(page);
+  for (let i = 0; i < 4; i++) await undo(page); // adding and showing the image, twice
   expect((await state(page)).walls).toHaveLength(0);
   expect(seen.errors).toEqual([]);
 });
@@ -4617,12 +4700,14 @@ test('doors and windows are found with the walls, and go on them the way they’
   await page.locator('#walls-bar-add').click();
   await expect(page.locator('.toast')).toContainText('Added 5 walls, 4 doors, 1 window.');
   await shot(page, 'doors-added');
+  await page.locator('#ref-show-btn').click();
   await expectDoorsMatch(page, DOORS);
   const image = await picture(page), added = await openingsOf(page);
   expect(added.map((o) => o.type).sort()).toEqual(['door', 'door', 'door', 'door', 'window']);
   expect(added.find((o) => o.type === 'window').width / image.width * 800).toBeCloseTo(100, -1);
   await page.locator('#ref-walls-btn').click();
   await expect(page.locator('.toast')).toContainText('drawn already');
+  await undo(page); // showing the image
   await undo(page);
   expect((await state(page)).walls).toHaveLength(0);
   expect(seen.errors).toEqual([]);
@@ -4646,9 +4731,11 @@ test('the doors found suggest how big the plan is, and taking it resizes the ima
   await shot(page, 'scale-taken');
   await page.locator('#walls-bar-add').click();
   await expect(page.locator('.toast')).toContainText('Added 5 walls, 3 doors, 1 window.');
+  await page.locator('#ref-show-btn').click();
   await expectDoorsMatch(page, DOORS.slice(1));
   for (const o of (await openingsOf(page)).filter((o) => o.type === 'door')) { expect(o.width / 50).toBeGreaterThan(2.5); expect(o.width / 50).toBeLessThan(3.1); }
-  // Adding is one step back and resizing another
+  // Adding is one step back and resizing another, once the image is hidden again
+  await undo(page);
   await undo(page);
   expect((await state(page)).walls).toHaveLength(0);
   expect((await picture(page)).width / 50).toBeGreaterThan(30);
@@ -4684,6 +4771,7 @@ test('no size is suggested once walls are traced from the image, or without two 
   await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 1 door, 1 window');
   await expect(page.locator('#walls-bar-guess')).toBeHidden();
   await page.locator('#walls-bar-add').click();
+  await page.locator('#ref-show-btn').click();
   await page.locator('#ref-walls-btn').click();
   await expect(page.locator('#walls-bar-count')).toHaveText('3 doors');
   await expect(page.locator('#walls-bar-guess')).toBeHidden();
@@ -4726,6 +4814,7 @@ test('a double door in the image goes on the plan as one, with both leaves', asy
   expect(doubles).toHaveLength(1);
   expect(doubles[0].type).toBe('door');
   await shot(page, 'double-added');
+  await page.locator('#ref-show-btn').click();
   const swing = await page.locator('.door-element:has(line:nth-of-type(2)) .door-swing').boundingBox(), top = await inPicture(page, 500, 340), low = await inPicture(page, 620, 400);
   for (const [got, want] of [[swing.x, top[0]], [swing.y, top[1]], [swing.x + swing.width, low[0]], [swing.y + swing.height, low[1]]]) expect(Math.abs(got - want)).toBeLessThan(5);
   expect(seen.errors).toEqual([]);
@@ -4746,6 +4835,7 @@ test('a plain gap in a wall is suggested as an opening, and left out, it’s wal
   await expect(count).toHaveText('5 walls, 4 doors, 1 window, 1 opening');
   await page.locator('#walls-bar-add').click();
   await expect(page.locator('.toast')).toContainText('1 opening');
+  await page.locator('#ref-show-btn').click();
   const open = (await openingsOf(page)).filter((o) => o.kind === 'open');
   expect(open).toHaveLength(1);
   expect(open[0].type).toBe('door');
@@ -4758,8 +4848,7 @@ test('a plain gap in a wall is suggested as an opening, and left out, it’s wal
   await expect(count).toHaveText('1 opening');
   await page.locator('#walls-bar-add').click();
   expect((await openingsOf(page)).filter((o) => o.kind === 'open')).toHaveLength(2);
-  await undo(page);
-  await undo(page);
+  for (let i = 0; i < 3; i++) await undo(page); // adding, showing the image, and adding
   expect((await state(page)).walls).toHaveLength(0);
   expect(seen.errors).toEqual([]);
 });
@@ -4773,6 +4862,7 @@ test('doors and windows printed in pale colors are found too', async ({ page }) 
   await page.locator('#ref-walls-btn').click();
   await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 4 doors, 1 window');
   await page.locator('#walls-bar-add').click();
+  await page.locator('#ref-show-btn').click();
   await expectDoorsMatch(page, DOORS);
   expect(seen.errors).toEqual([]);
 });
@@ -4794,6 +4884,7 @@ test('walls traced by hand get their doors and windows from the image, whichever
   await page.locator('#walls-bar-add').click();
   await expect(page.locator('.toast')).toContainText('Added 3 doors, 1 window.');
   expect((await state(page)).walls).toHaveLength(4);
+  await page.locator('#ref-show-btn').click();
   await expectDoorsMatch(page, DOORS.filter(([h]) => h[0] !== 400));
   expect(seen.errors).toEqual([]);
 });
@@ -4816,6 +4907,7 @@ test('on the smallest phone, doors and windows fit in the bar', async ({ browser
   await shot(page, 'doors-phone-320-sized');
   await page.locator('#walls-bar-add').tap();
   await expect(page.locator('.toast')).toContainText('Added 5 walls, 4 doors, 1 window.');
+  await page.locator('.toast').getByRole('button', { name: 'Show image' }).tap();
   await expectDoorsMatch(page, DOORS);
   expect(seen.errors).toEqual([]);
   await context.close();
@@ -6417,7 +6509,7 @@ test('every room is rendered in the home’s style, two at a time, once the cost
   await expect(gallery(page).locator('[data-state="done"]')).toHaveCount(3);
   for (const { prompt } of asked) expect(prompt).toContain('modern farmhouse interior');
   expect(asked.filter(({ prompt }) => prompt.includes('Bedroom, about'))).toHaveLength(1);
-  await expect(galleryNote(page)).toContainText('Renders are kept with this plan, on this device only.');
+  await expect(galleryNote(page)).toHaveText('Renders are kept with this plan and in your saved designs.');
   await expect(galleryGo(page)).toBeDisabled();
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/gallery-done.png` });
 
@@ -6595,7 +6687,7 @@ test('renders are there after a reload, before and after the plan is first saved
   await openGallery(page);
   await expect(doneCards(page)).toHaveCount(2);
   await expect(gallery(page).locator('#rg-style option:checked')).toHaveText('Modern (2 rendered)');
-  await expect(galleryNote(page)).toHaveText('Renders are kept with this plan, on this device only. Download the ones you want elsewhere.');
+  await expect(galleryNote(page)).toHaveText('Renders are kept with this plan and in your saved designs.');
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/kept.png` });
 
   // One on its way while the plan is saved for the first time ends up with it
@@ -6657,7 +6749,7 @@ test('a render of a room that has since gone is still in the gallery, and can’
 });
 
 test('when a render can’t be kept, the gallery says to download it, and the oldest go once there are too many', async ({ page }) => {
-  await openEditor(page);
+  (await openEditor(page)).designsLost = true;
   const { asked } = await renders(page);
   await load(page, NAMED_PAIR);
   await page.evaluate(() => { const put = IDBObjectStore.prototype.put; window.full = true; IDBObjectStore.prototype.put = function (value, key) { if (window.full && String(key).startsWith('render:')) throw new DOMException('Full', 'QuotaExceededError'); return put.call(this, value, key); }; });
@@ -6972,6 +7064,117 @@ async function renderIn(page, asked, room, ...styles) {
 }
 const keptFavorites = (page) => page.evaluate(async () => { const { withStore } = await import('/src/sessionStore.js'); return (await withStore('readonly', (s) => s.getAll(IDBKeyRange.bound('render:', 'render:\uffff')))).filter((r) => r.favorite).map((r) => r.styleLabel); });
 
+/** Render the ticked rooms of the gallery, two of them. */
+async function renderTwo(page, asked) {
+  const n = asked.length;
+  await galleryGo(page).click();
+  await expect.poll(() => asked.length).toBe(n + 2);
+  await asked[n].done(); await asked[n + 1].done();
+  await expect(doneCards(page)).toHaveCount(2);
+}
+const older = (n) => Array.from({ length: n }, (_, i) => ({ id: `old${i}`, imageUrl: 'data:,', sourceType: 'room-design', metadata: {}, createdAt: '2026-01-01T00:00:00Z' }));
+
+test('rendered rooms are in the saved designs, by room, style and plan, and one deleted there can be saved again', async ({ page }) => {
+  const seen = await openEditor(page);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR, { id: 'l1', name: 'Beach house' });
+  await openGallery(page);
+  await renderTwo(page, asked);
+  await expect(galleryNote(page)).toHaveText('Renders are kept with this plan and in your saved designs.');
+  expect(seen.designs.map((d) => [d.sourceType, d.metadata.roomName, d.metadata.styleName, d.metadata.planName]).sort()).toEqual([
+    ['room3d', 'Bedroom', 'Modern', 'Beach house'], ['room3d', 'Living room', 'Modern', 'Beach house']]);
+  await galleryCard(page, 'Bedroom').locator('.rg-picture').click();
+  await expect(keep(page, '✓ In your designs')).toHaveAttribute('aria-disabled', 'true');
+  await shot(page, 'designs-big');
+  await keep(page, '✓ In your designs').click({ force: true }); // does nothing
+  expect(seen.designs).toHaveLength(2);
+  await closeGallery(page);
+
+  // Render a room does it too
+  await page.locator('#generate-3d-room-btn').evaluate((el) => el.click());
+  await page.locator('.rr-modal [data-action="render"]').click();
+  await expect.poll(() => asked.length).toBe(3);
+  await asked[2].done();
+  await expect(keep(page, '✓ In your designs')).toBeVisible();
+  await expect.poll(() => seen.designs.length).toBe(3);
+  await shot(page, 'designs-one-room');
+  await page.locator('.rr-close').click();
+
+  await page.goto('/library/designs');
+  await expect(page.locator('.library-card')).toHaveCount(3);
+  const card = page.locator('.library-card', { hasText: 'Bedroom' }).first();
+  await expect(card).toContainText('Modern');
+  await shot(page, 'designs-library');
+  const bedrooms = seen.designs.filter((d) => d.metadata.roomName === 'Bedroom').length;
+  await card.click();
+  await expect(page.locator('#my-designs-preview-details')).toContainText('Beach house');
+  await shot(page, 'designs-preview');
+  await page.locator('#my-designs-delete-btn').click();
+  await page.locator('#confirm-modal').getByRole('button', { name: 'Delete' }).click();
+  await expect(page.locator('.library-card')).toHaveCount(2);
+
+  await page.goto('/plan');
+  await ready(page);
+  await load(page, NAMED_PAIR, { id: 'l1', name: 'Beach house' });
+  await openGallery(page);
+  if (bedrooms === 1) {
+    await expect(galleryNote(page)).toHaveText('1 render isn’t in your saved designs. Open one to save it.');
+    await galleryCard(page, 'Bedroom').locator('.rg-picture').click();
+    await keep(page, 'Save to my designs').click();
+    await expect(keep(page, '✓ In your designs')).toBeVisible();
+    expect(seen.designs).toHaveLength(3);
+  } else await expect(doneCards(page)).toHaveCount(2);
+  expect(seen.errors).toEqual([]);
+});
+
+test('a render never takes the place of a saved design unless that’s asked for', async ({ page }) => {
+  const seen = await openEditor(page, { designLimit: 10 });
+  seen.designs = older(9);
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR);
+  await openGallery(page);
+  await renderTwo(page, asked);
+  await expect(galleryNote(page)).toHaveText('Your saved designs are full, so one render wasn’t added. Open one to save it in place of your oldest design.');
+  expect(seen.designs.filter((d) => d.id.startsWith('old'))).toHaveLength(9);
+  await shot(page, 'designs-full');
+  const left = ['Bedroom', 'Living room'].find((name) => !seen.designs.some((d) => d.metadata.roomName === name));
+  await galleryCard(page, left).locator('.rg-picture').click();
+  await expect(gallery(page).locator('.rr-notice')).toContainText('Saving it replaces your oldest design.');
+  await shot(page, 'designs-full-big');
+  await keep(page, 'Save, replacing oldest').click();
+  await expect(keep(page, '✓ In your designs')).toBeVisible();
+  await expect(gallery(page).locator('.rr-notice')).toBeHidden();
+  expect(seen.designs).toHaveLength(10);
+  expect(seen.designs[0].metadata.roomName).toBe(left);
+  expect(seen.designs.some((d) => d.id === 'old8')).toBe(false);
+
+  // It's remembered after a reload
+  await page.waitForTimeout(500); // the draft
+  await reload(page);
+  await openGallery(page);
+  await expect(galleryNote(page)).toHaveText('Renders are kept with this plan and in your saved designs.');
+  expect(seen.errors).toEqual([]);
+});
+
+test('a render that couldn’t be saved to the designs says so, and can be tried again, on a phone too', async ({ page }) => {
+  const seen = await openEditor(page);
+  seen.designsLost = true;
+  const { asked } = await renders(page);
+  await load(page, NAMED_PAIR);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openGallery(page);
+  await renderTwo(page, asked);
+  await expect(galleryNote(page)).toHaveText('Renders are kept with this plan, on this device only. Open one to save it to your designs.');
+  await galleryCard(page, 'Bedroom').locator('.rg-picture').click();
+  await expect(gallery(page).locator('.rr-notice')).toContainText('Check your connection and try again.');
+  await shot(page, 'designs-failed-phone');
+  seen.designsLost = false;
+  await keep(page, 'Save to my designs').click();
+  await expect(keep(page, '✓ In your designs')).toBeVisible();
+  await expect(gallery(page).locator('.rr-notice')).toBeHidden();
+  expect(seen.designs.map((d) => d.metadata.roomName)).toEqual(['Bedroom']);
+});
+
 test('a render can be deleted, and that undone, and once it’s left it’s gone for good', async ({ page }) => {
   const seen = await openEditor(page);
   const { asked } = await renders(page);
@@ -6984,7 +7187,7 @@ test('a render can be deleted, and that undone, and once it’s left it’s gone
   await shot(page, 'keep-big');
   await keep(page, 'Delete').click();
   await expect(doneCards(page)).toHaveCount(1);
-  await expect(gallery(page).locator('.rr-notice')).toContainText('Render deleted.');
+  await expect(gallery(page).locator('.rr-notice')).toContainText('Render deleted here. It’s still in your saved designs.');
   await expect(keep(page, 'Undo')).toBeFocused();
   await expect.poll(async () => (await keptKeys(page)).length).toBe(1);
   await shot(page, 'keep-deleted');

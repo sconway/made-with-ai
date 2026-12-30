@@ -2131,7 +2131,7 @@ const FloorPlanEditor = (() => {
         const touch = e.touches[0];
         slideWall(touch);
         handleMouseMove({ clientX: touch.clientX, clientY: touch.clientY });
-        if ((measuring && !measuring.to) || (currentTool === 'wall' && referenceImages.length && !flattening && !suggesting)) showLoupe(touch);
+        if ((measuring && !measuring.to) || (currentTool === 'wall' && referenceImages.some(i => !isHidden(i)) && !flattening && !suggesting)) showLoupe(touch);
     }
     
     /** What's under the finger, enlarged beside it, while tracing or marking an image. */
@@ -2408,7 +2408,7 @@ const FloorPlanEditor = (() => {
             ...walls.flatMap(wallPoints),
             ...freeformOpenings.flatMap(o => [o.start, o.end]),
             ...labels,
-            ...[...furniture, ...referenceImages].flatMap(i => [i, { x: i.x + i.width, y: i.y + i.height }]),
+            ...[...furniture, ...referenceImages.filter(i => !isHidden(i))].flatMap(i => [i, { x: i.x + i.width, y: i.y + i.height }]),
         ];
         if (!wrapper || !points.length) { setInitialZoom(); return; }
         // Canvas not laid out yet (editor hidden or still opening): a zero size would make zoom 0
@@ -2521,6 +2521,33 @@ const FloorPlanEditor = (() => {
         reader.readAsDataURL(file);
     }
     
+    /** An image that's there but not shown, as once its plan has been added. The phone apps go by the opacity too. */
+    const isHidden = (refImage) => refImage.opacity === 0;
+
+    /** Hide an image, or show it again as it was. What it's a step of is for the caller to say. */
+    function setImageHidden(refImage, hidden) {
+        if (hidden === isHidden(refImage)) return;
+        if (hidden) refImage.shownOpacity = refImage.opacity;
+        refImage.opacity = hidden ? 0 : refImage.shownOpacity || 0.5;
+        if (!hidden) delete refImage.shownOpacity;
+        if (hidden && isElementSelected(refImage, 'referenceImage')) deselectAll(); // or its handles would stay behind
+        const old = imageLayer.querySelector(`[data-ref-image-id="${refImage.id}"]`);
+        if (!old) return;
+        renderReferenceImage(refImage);
+        old.replaceWith(imageLayer.lastElementChild);
+    }
+
+    /** The same as a step of its own, from its panel or a message. */
+    function showImage(id, shown = true) {
+        const refImage = referenceImages.find(r => r.id === id); // undoing makes new ones
+        if (!refImage || isHidden(refImage) !== shown) return;
+        cancelDrawing();
+        addToHistory();
+        setImageHidden(refImage, !shown);
+        markChanged();
+        showReferenceImageControls(refImage);
+    }
+
     function renderReferenceImage(refImage) {
         const image = document.createElementNS('http://www.w3.org/2000/svg', 'image');
         image.setAttribute('id', refImage.id);
@@ -2530,6 +2557,7 @@ const FloorPlanEditor = (() => {
         image.setAttribute('width', refImage.width);
         image.setAttribute('height', refImage.height);
         image.setAttribute('opacity', refImage.opacity);
+        if (isHidden(refImage)) image.setAttribute('display', 'none'); // nor clicked, nor in an export
         image.classList.add('reference-image');
         if (currentTool === 'select') {
             image.classList.add('selectable');
@@ -2552,6 +2580,25 @@ const FloorPlanEditor = (() => {
         const controls = document.createElement('div');
         controls.className = 'ref-image-controls';
         controls.dataset.imageId = refImage.id;
+        const removeIt = () => {
+            deselectAll(); // or its handles would stay behind
+            addToHistory();
+            removeReferenceImage(refImage.id);
+            controls.remove();
+        };
+        if (isHidden(refImage)) {
+            controls.innerHTML = `
+                <div class="ref-controls-content">
+                    <h4>Reference Image</h4>
+                    <p class="ref-hidden-note">The original image is hidden.</p>
+                    <div class="control-row"><button type="button" id="ref-show-btn" class="secondary-btn">Show image</button></div>
+                    <div class="control-row"><button type="button" id="ref-delete-btn" class="delete-btn">Remove Image</button></div>
+                </div>`;
+            document.querySelector('.layout-toolbar .tool-section--tools').after(controls);
+            document.getElementById('ref-show-btn').addEventListener('click', () => { showImage(refImage.id); document.getElementById('ref-hide-btn')?.focus(); });
+            document.getElementById('ref-delete-btn').addEventListener('click', removeIt);
+            return;
+        }
         const tipsDismissed = (() => {
             try { return (localStorage.getItem('decorait-ref-image-tips-dismissed') ?? (panelsAreAway() ? '1' : '0')) === '1'; }
             catch { return false; }
@@ -2580,6 +2627,9 @@ const FloorPlanEditor = (() => {
                     <label>Opacity:</label>
                     <input type="range" id="ref-opacity" min="0" max="100" value="${refImage.opacity * 100}">
                     <span id="ref-opacity-value">${Math.round(refImage.opacity * 100)}%</span>
+                </div>
+                <div class="control-row">
+                    <button type="button" id="ref-hide-btn" class="secondary-btn">Hide image</button>
                 </div>
                 <div class="control-row">
                     <button type="button" id="ref-scale-btn" class="secondary-btn" aria-pressed="false">Set scale</button>
@@ -2689,12 +2739,8 @@ const FloorPlanEditor = (() => {
         });
         
         // Delete button
-        document.getElementById('ref-delete-btn').addEventListener('click', () => {
-            deselectAll(); // or its handles would stay behind
-            addToHistory();
-            removeReferenceImage(refImage.id);
-            controls.remove();
-        });
+        document.getElementById('ref-delete-btn').addEventListener('click', removeIt);
+        document.getElementById('ref-hide-btn').addEventListener('click', () => { showImage(refImage.id, false); document.getElementById('ref-show-btn')?.focus(); });
     }
     
     // Ruler functions
@@ -3756,6 +3802,7 @@ const FloorPlanEditor = (() => {
         const kept = suggesting.walls.filter(w => w.keep && !w.drawn), openings = keptOpenings();
         const names = suggesting.names.filter(n => n.keep), pieces = suggesting.pieces.filter(p => p.keep);
         if (!kept.length && !openings.length && !names.length && !pieces.length) return;
+        const { image } = suggesting;
         stopSuggesting();
         addToHistory(); // one step, however many
         const made = kept.map(({ start, end, thickness }) => {
@@ -3787,9 +3834,11 @@ const FloorPlanEditor = (() => {
             else labels.push({ id: newId('label'), x, y, text: name });
         }
         furniture.push(...pieces.map(({ item }) => ({ id: newId('furniture'), ...item })));
+        setImageHidden(image, true); // it's all on the plan now, and its words would show through
         redrawAll();
+        showReferenceImageControls(image);
         markChanged();
-        showToast(`Added ${countOf(kept, placed, names, pieces)}.${placed.length || !kept.length ? '' : ' Next, click on them with the Door and Window tools.'}`, 'success');
+        showToast(`Added ${countOf(kept, placed, names, pieces)}.${placed.length || !kept.length ? '' : ' Next, click on them with the Door and Window tools.'} The image is hidden now.`, 'success', { duration: 10000, actionLabel: 'Show image', onAction: () => showImage(image.id) });
     }
 
     /** Put an image in the middle of what's on screen. */
@@ -4046,7 +4095,7 @@ const FloorPlanEditor = (() => {
         let bestDist = snapDistance();
         for (const refImage of referenceImages) {
             const sd = refImage.snapData;
-            if (!sd?.enabled) continue;
+            if (!sd?.enabled || isHidden(refImage)) continue;
 
             // Detected corners (highest priority).
             for (const c of sd.corners) {
@@ -4064,7 +4113,7 @@ const FloorPlanEditor = (() => {
         let bestLineDist = snapDistance();
         for (const refImage of referenceImages) {
             const sd = refImage.snapData;
-            if (!sd?.enabled) continue;
+            if (!sd?.enabled || isHidden(refImage)) continue;
             const sx = refImage.width / (sd.naturalWidth || 1);
             const sy = refImage.height / (sd.naturalHeight || 1);
             // Horizontal lines in image space stay horizontal in canvas space
@@ -6457,7 +6506,7 @@ const FloorPlanEditor = (() => {
             return document.querySelector('.ref-image-controls');
         });
         document.getElementById('layout-toolbar')?.addEventListener('click', (e) => {
-            if (e.target.closest('#ref-scale-btn, #ref-level-btn, #ref-straighten-btn, #ref-turn-btn, #ref-flatten-btn, #ref-walls-btn, #ref-center-btn, #ref-delete-btn')) closeImageTools();
+            if (e.target.closest('#ref-scale-btn, #ref-level-btn, #ref-straighten-btn, #ref-turn-btn, #ref-flatten-btn, #ref-walls-btn, #ref-center-btn, #ref-hide-btn, #ref-show-btn, #ref-delete-btn')) closeImageTools();
         });
     }
 
@@ -7321,7 +7370,8 @@ const FloorPlanEditor = (() => {
             selectedElements.push({ element: { opening, freeform: true }, type: 'opening' });
         }
         for (const ref of referenceImages) {
-            selectedElements.push({ element: ref, type: 'referenceImage' });
+            // A hidden one goes along with its plan, but there's nothing to select in it alone
+            if (!isHidden(ref) || selectedElements.length) selectedElements.push({ element: ref, type: 'referenceImage' });
         }
         for (const imported of importedElements) {
             selectedElements.push({ element: imported, type: 'imported' });
@@ -9658,6 +9708,9 @@ const FloorPlanEditor = (() => {
         if (of === plan && !of.id) markChanged();
     }
 
+    /** Puts a render of this plan in the saved designs of whoever made it (see saveToDesigns in renders.js). */
+    const saveDesignFor = (owner, of) => async (render, opts) => (shownTo === owner && await window.__decoraitSaveRender?.(render, { ...opts, planName: of.name })) || { why: 'failed' };
+
     /** `own`: what someone walking through the 3D view sees, to start with (see live.js). */
     async function openRoom3DModal(own) {
         const faces = findEnclosedRoomFaces();
@@ -9681,6 +9734,7 @@ const FloorPlanEditor = (() => {
         const seen = own && built.rooms.find(r => r.key === own.roomKey);
         openRoomRenderDialog(built, {
             onMade: () => renderMade(of),
+            saveDesign: saveDesignFor(owner, of),
             ...(seen ? { initialRoomId: seen.id, initialView: own.view } : {}),
             styleId: homeStyle,
             generate: async (guide, opts) => {
@@ -9712,6 +9766,7 @@ const FloorPlanEditor = (() => {
             host: {
                 styleId: homeStyle,
                 onMade: () => renderMade(of),
+                saveDesign: saveDesignFor(owner, of),
                 generate: async (guide, opts) => {
                     if (typeof window.__decoraitGenerateRoomRender !== 'function') throw new Error('Image generation is unavailable right now.');
                     return window.__decoraitGenerateRoomRender(guide, opts);
@@ -10321,6 +10376,9 @@ const FloorPlanEditor = (() => {
         redrawDimensions();
         updateFengShuiButtonState();
         reapplySelectionHighlights();
+        // There's nothing to click on for a hidden image's panel, so it's there from the start
+        const hidden = referenceImages.find(isHidden);
+        if (hidden && !document.querySelector('.ref-image-controls')) showReferenceImageControls(hidden);
     }
     
     function reapplySelectionHighlights() {

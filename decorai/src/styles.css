@@ -7459,6 +7459,12 @@ svg.furniture-in-hand { width: 96px; height: 64px; }
   transition: all 0.2s var(--ease-out);
 }
 
+.ref-hidden-note {
+  margin: 0 0 8px;
+  font-size: 0.875rem;
+  color: var(--color-text-secondary);
+}
+
 /* Buttons in the reference-image controls row must stay within the row's
    width — the snap-to-image button shows a dynamic label (corner count) that
    would otherwise grow the button past the toolbar. */
@@ -15686,6 +15692,7 @@ html.combined-composer #results-section.has-selection .results-live-hint { displ
 .rr-keep .rr-btn[hidden], .rr-notice[hidden], .rr-notice .rr-btn[hidden] { display: none; }
 .rr-notice { display: flex; align-items: center; gap: 0.75rem; font-size: 0.875rem; }
 .rg-said .rr-notice { margin-bottom: 4px; }
+.rr-btn[aria-disabled="true"] { opacity: 0.65; cursor: default; }
 .rr-btn[aria-pressed="true"] { border-color: var(--indigo-600); color: var(--indigo-700); }
 .rr-history button { position: relative; flex: none; }
 .rr-star { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; border-radius: 50%; background: var(--indigo-600); color: #fff; font-size: 11px; line-height: 18px; text-align: center; }

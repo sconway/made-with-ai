@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { roomBrief, seenFrom, viewpointsFor } from '../../src/room3d/scene.js';
+import * as THREE from 'three';
+import { buildFloor, roomBrief, seenFrom, viewpointsFor } from '../../src/room3d/scene.js';
 
 const poly = (...pts) => pts.map(([x, y]) => ({ x, y }));
 const plan = (points, furniture, openings = {}) => ({
@@ -23,7 +24,7 @@ test('the brief leaves out what is behind the camera, and says where the rest is
   assert.deepEqual(labels(p, north), ['coffee-table', 'loveseat', 'sofa']);
   const said = roomBrief(p, p.rooms[0], north);
   assert.doesNotMatch(said, /TV/);
-  assert.match(said, /2 windows in view/);
+  assert.match(said, /from left to right: a window \(left of center\); a window \(right of center\)[;.]/);
   assert.doesNotMatch(said, /doorway/); // the only one is where the camera stands
   assert.match(said, /a sofa \(left of center, at the back\)/);
   assert.match(said, /a coffee table \(in the center/);
@@ -55,4 +56,39 @@ test('many of a kind are counted, an empty view adds nothing, and an empty room 
   const p = plan(ROOM, [piece('sofa', 5, 2, 7, 3), piece('sectional', 17, 4, 8, 6)], { 2: [{ type: 'door', position: 0.5, width: 3 }] });
   for (const view of viewpointsFor(p, p.rooms[0])) assert.match(roomBrief(p, p.rooms[0], view), /sofa/);
   assert.match(roomBrief(p, p.rooms[0], { ...north, own: true, eye: 5.4, tilt: -0.5 }), /looking down/);
+});
+
+test('a door to the outside is a closed door in the guide, and each door and window is named by its place', () => {
+  const points = [[0, 0], [20, 0], [20, 16], [0, 16]].map(([x, y]) => ({ x, y }));
+  const p = { rooms: [{ id: 'r', key: 'r', name: 'Living room', points }], furniture: [], walls: points.map((a, i) => ({ a, b: points[(i + 1) % 4], thickness: 0.5, openings: [] })) };
+  const view = { pos: { x: 10, y: 15 }, look: { x: 10, y: 0 }, fov: 84, label: 'From the south' };
+  const front = (door) => { p.walls[0].openings = [{ type: 'door', position: 0.25, width: 3, ...door }, { type: 'window', position: 0.75, width: 4 }]; };
+  /** What's first in the way going out through the middle of the door at this height, by color. */
+  const met = (options, y = 5) => {
+    const { root } = buildFloor(p, options);
+    root.updateMatrixWorld(true);
+    return new THREE.Raycaster(new THREE.Vector3(5, y, -4), new THREE.Vector3(0, 0, 1), 0, 8).intersectObject(root, true)[0]?.object.material.color.getHexString();
+  };
+  const said = () => roomBrief(p, p.rooms[0], view);
+  front({});
+  assert.equal(met({}), undefined); // as it is in the live view: open
+  assert.equal(met({ shut: view.pos }), '644832');
+  assert.equal(met({ shut: { x: 5, y: 0.5 } }), undefined); // taken from this doorway
+  assert.match(said(), /from left to right: a closed solid door \(left of center\); a window \(right of center\)/);
+  assert.match(said(), /Keep each door a door/);
+  front({ kind: 'double' });
+  assert.ok(met({ shut: view.pos }));
+  assert.match(said(), /a pair of closed solid doors \(/);
+  front({ type: 'garage', width: 8 });
+  assert.equal(met({ shut: view.pos }), 'ffffff');
+  assert.match(said(), /a closed garage door/);
+  front({ kind: 'sliding' });
+  assert.match(said(), /a sliding glass door down to the floor/);
+  // With a room beyond it's still open, to see into
+  front({});
+  p.rooms.push({ id: 'k', key: 'k', name: 'Kitchen', points: [[0, -10], [20, -10], [20, 0], [0, 0]].map(([x, y]) => ({ x, y })) });
+  assert.equal(met({ shut: view.pos }), undefined);
+  assert.match(said(), /an open doorway to the Kitchen \(left of center\)/);
+  p.walls[0].openings = [];
+  assert.match(said(), /no doors or windows in view.* Add no doors or windows\./);
 });

@@ -303,7 +303,8 @@ export function roomRenderPrompt({ stylePrompt = '', roomBrief = '', finishes = 
         'Keep everything that is in the blockout in the frame: do not crop, zoom in or move the camera closer.',
         roomBrief ? `The room: ${roomBrief}` : '',
         "Keep the room's shape, every wall, door and window opening, and the position, footprint and orientation of every furniture block — replace each colored box with a realistic, well-designed piece of the matching type standing in that exact spot.",
-        'Bright panes in the walls are windows with natural daylight. Doorways can show glimpses of the neighboring rooms; keep them consistent with the same home but quieter than the main room.',
+        'Bright panes set in a wall, with wall below them, are windows with natural daylight. A brown panel with a dark knob is a closed solid door: give it a finish that suits the style, and no glass.',
+        'Whatever reaches the floor is a door or a doorway, never a window, unless the room is described as having a floor to ceiling window there. Doorways can show glimpses of the neighboring rooms; keep them consistent with the same home but quieter than the main room.',
         `Style: ${stylePrompt || 'tasteful contemporary interior'}.`,
         finishes ? `The owner has chosen finishes for this room: ${finishes}. Use exactly these, as they are in the blockout, even where the style suggests something else.` : '',
         'Realistic materials and textures, soft natural daylight, subtle shadows. Architectural interior photography, high detail, no people, no text or labels.'

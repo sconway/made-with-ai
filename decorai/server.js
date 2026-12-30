@@ -386,26 +386,29 @@ async function deleteDesignRecord(userId, row) {
 }
 
 /**
- * Make room for one more design, or say there is none. Returns false when the
- * new design should not be saved (an account over its limit; see
- * lib/designRetention.js).
+ * Make room for one more design, or say there is none: `refused` is why the new
+ * design should not be saved (see lib/designRetention.js), and `replaced` the
+ * ids of the designs that made way for it.
  */
-async function makeRoomForDesign(userId, subscriber) {
+async function makeRoomForDesign(userId, subscriber, onlyIfRoom) {
   const { data: rows, error } = await supabase
     .from('user_generated_designs')
     .select('id, storage_path, created_at')
     .eq('user_id', userId)
     .order('created_at', { ascending: true });
-  if (error || !rows) return true;
+  // Not knowing what's there, only a design someone chose to save goes ahead
+  if (error || !rows) return onlyIfRoom ? { refused: 'unknown' } : { replaced: [] };
   const plan = planDesignRetention({
     count: rows.length,
     limit: designLimitFor(subscriber, designLimits),
     subscriber,
+    onlyIfRoom,
   });
-  for (const row of rows.slice(0, plan.deleteOldest)) {
+  const oldest = rows.slice(0, plan.deleteOldest);
+  for (const row of oldest) {
     await deleteDesignRecord(userId, row);
   }
-  return plan.save;
+  return plan.save ? { replaced: oldest.map((row) => row.id) } : { refused: plan.reason };
 }
 
 async function createSignedDesignUrl(storagePath) {
@@ -419,8 +422,11 @@ async function createSignedDesignUrl(storagePath) {
   return data?.signedUrl || null;
 }
 
-/** Persist a generated image to the account's library. Returns the DB row or null. */
-async function persistGeneratedDesign(userId, { imageSource, prompt, model, sourceType, metadata }) {
+/**
+ * Persist a generated image to the account's library. Returns { row, replaced },
+ * { refused } if the library's limit keeps it out, or null if it failed.
+ */
+async function persistGeneratedDesign(userId, { imageSource, prompt, model, sourceType, metadata, onlyIfRoom = false }) {
   if (!supabase || !userId) return null;
 
   const subscriber = !!(await getActiveSubscription(userId));
@@ -432,7 +438,8 @@ async function persistGeneratedDesign(userId, { imageSource, prompt, model, sour
       return null;
     }
 
-    if (!(await makeRoomForDesign(userId, subscriber))) return null;
+    const { refused, replaced } = await makeRoomForDesign(userId, subscriber, onlyIfRoom);
+    if (refused) return { refused };
 
     const designId = randomUUID();
     const storagePath = `${userId}/${designId}.${resolved.ext}`;
@@ -466,7 +473,7 @@ async function persistGeneratedDesign(userId, { imageSource, prompt, model, sour
       await supabase.storage.from(DESIGNS_STORAGE_BUCKET).remove([storagePath]);
       return null;
     }
-    return data;
+    return { row: data, replaced };
   } catch (err) {
     console.error('persistGeneratedDesign error:', err);
     return null;
@@ -3699,7 +3706,7 @@ app.post('/api/designs', designSaveLimiter, imageRefs('imageUrl'), async (req, r
     const user = await getAuthUser(req, res);
     if (!user) return;
 
-    const { imageUrl, prompt, model, sourceType, metadata } = req.body || {};
+    const { imageUrl, prompt, model, sourceType, metadata, onlyIfRoom } = req.body || {};
     if (!imageUrl || typeof imageUrl !== 'string') {
       return res.status(400).json({ error: 'imageUrl is required' });
     }
@@ -3710,16 +3717,18 @@ app.post('/api/designs', designSaveLimiter, imageRefs('imageUrl'), async (req, r
       model,
       sourceType: sourceType || 'room-design',
       metadata: metadata && typeof metadata === 'object' ? metadata : {},
+      onlyIfRoom: onlyIfRoom === true,
     });
 
-    if (!saved) {
+    if (!saved?.row) {
       // Usually an account over its limit (lib/designRetention.js); the
       // library explains that, so this is not shown as an error.
-      return res.status(409).json({ error: 'Design not saved', code: 'not_saved' });
+      const code = { full: 'library_full', 'over-limit': 'over_limit' }[saved?.refused] || 'not_saved';
+      return res.status(409).json({ error: 'Design not saved', code });
     }
 
-    const signedUrl = await createSignedDesignUrl(saved.storage_path);
-    res.status(201).json(formatDesignForClient(saved, signedUrl));
+    const signedUrl = await createSignedDesignUrl(saved.row.storage_path);
+    res.status(201).json({ ...formatDesignForClient(saved.row, signedUrl), replaced: saved.replaced });
   } catch (err) {
     console.error('Error in POST /api/designs:', err);
     res.status(500).json({ error: 'Server error' });

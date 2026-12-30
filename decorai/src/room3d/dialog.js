@@ -6,7 +6,7 @@ import { finishBrief, finishLabel } from './finishes.js';
 import { formatArea, formatLength } from '../planGeometry.js';
 import { ROOM_STYLES } from '../homeStyles.js';
 import { renderActions } from './renderActions.js';
-import { memory, rendersFor, addRender, whileMaking, saveRender, windowKeys } from './renders.js';
+import { memory, rendersFor, addRender, saveToDesigns, whileMaking, saveRender, windowKeys } from './renders.js';
 
 export { ROOM_STYLES };
 
@@ -17,6 +17,7 @@ const r2 = (v) => Math.round(v * 100) / 100;
  * @param plan   { rooms: [{ id, key, renderKey, name, points, finish }], walls, furniture } in feet (see scene.js)
  * @param opts.generate  async (guideDataUrl, { stylePrompt, roomBrief, finishes, roomName }) => imageUrl
  * @param opts.onMade    called when a render is in, even if the window has closed
+ * @param opts.saveDesign  puts a render in the saved designs, as `send` in saveToDesigns (renders.js)
  * @param opts.onQuota   called when generation is refused for quota (dialog closes first)
  * @param opts.onRedesign  async (imageUrl, { signal }) => opens a render in the redesign flow, behind this dialog,
  *                         which then closes. Throws a message to show; `signal` aborts if the dialog closes first.
@@ -24,7 +25,7 @@ const r2 = (v) => Math.round(v * 100) / 100;
  * @param opts.styleId   optional: the home's own style, to start with
  * @param opts.initialView   optional: a view of someone's own in that room, offered before the usual ones
  */
-export function openRoomRenderDialog(plan, { generate, onMade, onQuota, onRedesign, initialRoomId, initialView, styleId } = {}) {
+export function openRoomRenderDialog(plan, { generate, onMade, saveDesign, onQuota, onRedesign, initialRoomId, initialView, styleId } = {}) {
     const rooms = plan.rooms;
     if (!rooms.length) return;
     const state = {
@@ -88,7 +89,7 @@ export function openRoomRenderDialog(plan, { generate, onMade, onQuota, onRedesi
                 </section>
             </div>
             <footer class="rr-footer">
-                <p class="rr-note">Each render uses one premium generation and takes about a minute.</p>
+                <p class="rr-note">Each render uses one premium generation, takes about a minute, and is added to your saved designs.</p>
                 <div class="rr-actions">
                     <button type="button" class="rr-btn rr-btn--quiet" data-action="download" disabled>Download</button>
                     <button type="button" class="rr-btn rr-btn--quiet" data-action="redesign" disabled>Redesign</button>
@@ -104,12 +105,12 @@ export function openRoomRenderDialog(plan, { generate, onMade, onQuota, onRedesi
     const renderBtn = $('[data-action="render"]'), downloadBtn = $('[data-action="download"]'), redesignBtn = $('[data-action="redesign"]');
 
     const actionsOf = renderActions((what, room, render) => {
-        if (room === state.room && what !== 'favorite') {
+        if (room === state.room && (what === 'deleted' || what === 'restored')) {
             state.current = what === 'restored' ? render : rendersFor(room).at(-1) || null;
             state.shown = state.current && !state.busy ? 'render' : 'guide';
         }
         drawStage();
-    });
+    }, saveDesign);
     $('.rr-keep').append(...actionsOf.buttons, actionsOf.notice);
 
     // ── plan ────────────────────────────────────────────────────────────
@@ -297,7 +298,9 @@ export function openRoomRenderDialog(plan, { generate, onMade, onQuota, onRedesi
             const entry = await whileMaking(room, style.label, async () => {
                 const url = await generate(guide, { stylePrompt: style.prompt, roomBrief: roomBrief(plan, room, view), finishes, roomName: room.name || '' });
                 if (!url) throw new Error('The render came back empty. Try again.');
-                return addRender(room, { url, viewLabel: view.label, styleLabel: style.label, finishes });
+                const made = addRender(room, { url, viewLabel: view.label, styleLabel: style.label, finishes });
+                if (saveDesign) saveToDesigns(room, made, saveDesign).then(() => { if (modal.isConnected) drawStage(); });
+                return made;
             });
             onMade?.();
             if (state.room === room) { state.current = entry; state.shown = 'render'; }

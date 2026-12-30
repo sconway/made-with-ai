@@ -48,6 +48,7 @@ test('each model gets only the fields it takes', () => {
   });
   assert.equal(nanoInput(['i'], 'p').output_format, 'png');
   assert.match(roomRenderPrompt({}), /tasteful contemporary interior/);
+  assert.match(roomRenderPrompt({}), /Whatever reaches the floor is a door or a doorway, never a window/);
 });
 
 test('finishes picked for a room are told to the model after the style; without any the prompt says nothing of them', () => {

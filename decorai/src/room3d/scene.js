@@ -334,6 +334,7 @@ const LOW_WALL_FT = 0.4;
  * @param {object} [options.room] gets the warmer floor
  * @param {boolean} [options.open] for looking in from above: no ceilings, detailed furniture, and walls that can be cut away
  * @param {{ x: number, y: number }} [options.from] where it's seen from: a double door's leaves right there would be in the way
+ * @param {{ x: number, y: number }} [options.shut] for a guide seen from here: doors with no room beyond are closed, not holes full of sky that pass for windows, and doorways have trim
  * @param {boolean} [options.under] another floor stands on this one: its stairs go all the way up
  * @param {Array<Array<{ x: number, y: number }>>} [options.wells] set when this floor stands on another that's shown too: a solid floor, with these openings (see stairwells) where its own stairs down don't already make one
  * @param {boolean} [options.inside] with `open`, for walking through it: ceilings as well
@@ -342,7 +343,7 @@ const LOW_WALL_FT = 0.4;
  * Where its own stairs go down the floor is opened, and unless there are `wells`, `plan.below`, the floor under it, is built to show through there.
  * @returns {{ root: THREE.Group, walls: Array<{ wall: object, full: THREE.Group, low: THREE.Group }>, dispose: () => void }}
  */
-export function buildFloor(plan, { room = null, open = false, from = null, under = false, wells = null, inside = false, seenThrough = null, whole = false } = {}) {
+export function buildFloor(plan, { room = null, open = false, from = null, shut = null, under = false, wells = null, inside = false, seenThrough = null, whole = false } = {}) {
     const root = new THREE.Group(), ceiling = ceilingHeight(plan.ceiling);
     const disposables = [];
     const opened = whole ? [] : openingsDown(plan), depth = depthDown(plan), holes = opened.map(o => o.outline);
@@ -360,7 +361,7 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
     const wallMat = mat(0xece7dd, { side: THREE.DoubleSide });
     const glassMat = mat(0xf4f8fb, { emissive: 0xe9f1f7, emissiveIntensity: 0.9, roughness: 0.2 });
     const frameMat = mat(0xffffff);
-    let leafMat = null;
+    let leafMat = null, doorMat = null, panelMat = null, knobMat = null;
 
     const capMat = open && mat(0x5d564c);
     let into = root;
@@ -405,6 +406,26 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
         for (const d of [0, L - rail]) slab(along(d), along(d + rail), 0.03, top, 0.12, frameMat);
     };
 
+    // A closed door that can't be taken for a window: brown, with panels and a knob on both faces. A garage's is white, in sections
+    const closedDoor = (p, q, top, { leaves = 1, garage = false } = {}) => {
+        const L = Math.hypot(q.x - p.x, q.y - p.y), along = (d) => ({ x: p.x + (q.x - p.x) * d / L, y: p.y + (q.y - p.y) * d / L });
+        doorMat ||= mat(0x7a5a40, { roughness: 0.7 });
+        panelMat ||= mat(0x644832, { roughness: 0.7 });
+        knobMat ||= mat(0x2b2b2b, { roughness: 0.4 });
+        if (garage) {
+            slab(p, q, 0.03, top, 0.14, frameMat);
+            for (const part of [0.25, 0.5, 0.75]) slab(p, q, top * part - 0.03, top * part + 0.03, 0.17, knobMat);
+            return;
+        }
+        const wide = L / leaves;
+        for (let i = 0; i < leaves; i++) {
+            const s = i * wide + (i ? 0.03 : 0), e = (i + 1) * wide, knob = i ? s + 0.2 : e - 0.35;
+            slab(along(s), along(e), 0.03, top, 0.14, doorMat);
+            for (const [low, high] of [[0.1, 0.4], [0.5, 0.93]]) slab(along(s + wide * 0.18), along(e - wide * 0.18), top * low, top * high, 0.17, panelMat);
+            slab(along(knob), along(knob + 0.15), 2.95, 3.1, 0.5, knobMat);
+        }
+    };
+
     // Walls with door and window openings cut out
     const walls = [];
     for (const wall of plan.walls) {
@@ -438,12 +459,22 @@ export function buildFloor(plan, { room = null, open = false, from = null, under
                 wallSlab(at(o.s), at(o.e), head, ceiling, t);
                 // A door that swings is shown as an open doorway, and a pocket door is in its wall. The rest show their leaves
                 const width = o.e - o.s, middle = at((o.s + o.e) / 2), kind = doorKind(o);
-                if (o.type === 'door' && !['swing', 'pocket', 'open'].includes(kind) && !(from && Math.hypot(from.x - middle.x, from.y - middle.y) < width * 0.75 + 1)) {
+                const u = { x: dx / L, y: dy / L }, turn = o.out ? -1 : 1, point = ([x, y]) => ({ x: middle.x + u.x * x - u.y * y * turn, y: middle.y + u.y * x + u.x * y * turn });
+                const outside = [1, -1].some(s => { const p = point([0, s * (t / 2 + 0.5)]); return !plan.rooms.some(r => pointInPolygon(p.x, p.y, r.points)); });
+                // Not the doorway the picture is taken from
+                const away = shut && Math.hypot(shut.x - middle.x, shut.y - middle.y) > (from ? width * 0.75 + 1 : 1);
+                if (away && (o.type === 'garage' || kind !== 'open')) {
+                    const trim = 0.3, thick = t + 0.12;
+                    slab(at(Math.max(0, o.s - trim)), at(o.s), 0, head + trim, thick, frameMat);
+                    slab(at(o.e), at(Math.min(L, o.e + trim)), 0, head + trim, thick, frameMat);
+                    slab(at(o.s), at(o.e), head, Math.min(ceiling, head + trim), thick, frameMat);
+                }
+                if (shut && outside && (o.type === 'garage' || !['open', 'sliding'].includes(kind))) {
+                    if (away) closedDoor(at(o.s), at(o.e), head, { leaves: kind === 'double' ? 2 : 1, garage: o.type === 'garage' });
+                } else if (o.type === 'door' && !['swing', 'pocket', 'open'].includes(kind) && !(from && Math.hypot(from.x - middle.x, from.y - middle.y) < width * 0.75 + 1)) {
                     leafMat ||= mat(0xc8b08a, { roughness: 0.7 });
-                    const u = { x: dx / L, y: dy / L }, turn = o.out ? -1 : 1, point = ([x, y]) => ({ x: middle.x + u.x * x - u.y * y * turn, y: middle.y + u.y * x + u.x * y * turn });
-                    // One to the outside is a patio door
-                    const outside = kind === 'sliding' && [1, -1].some(s => { const p = point([0, s * (t / 2 + 0.5)]); return !plan.rooms.some(r => pointInPolygon(p.x, p.y, r.points)); });
-                    for (const [a, b] of doorShape(o, width - 0.16, t, 1).lines) leaf(point(a), point(b), outside, head - 0.05);
+                    // One that slides, to the outside, is a patio door
+                    for (const [a, b] of doorShape(o, width - 0.16, t, 1).lines) leaf(point(a), point(b), outside && kind === 'sliding', head - 0.05);
                 }
             }
             cursor = Math.max(cursor, o.e);
@@ -653,11 +684,11 @@ const RAYS_ACROSS = 90, RAYS_DOWN = 60, SEEN_RAYS = 3; // fewer than that is a s
  * What of a room is in the picture from `view`, and where: not what's behind the camera, round a
  * corner, or hidden by something in front of it.
  * @returns {{ pieces: Array<{ piece: object, x: number, back: number, cut: boolean }>, doors: Array, windows: Array }}
- *   `x` across the picture, 0 to 1; `back` how far into the room, 0 to 1; `cut` off by the picture's edge
+ *   doors and windows as in describeRoom, with their `x` too; `x` across the picture, 0 to 1; `back` how far into the room, 0 to 1; `cut` off by the picture's edge
  */
 export function seenFrom(plan, room, view) {
     const facts = describeRoom(plan, room), camera = cameraFor(view), eye = camera.position;
-    const floor = buildFloor({ ...plan, rooms: plan.rooms.map(r => ({ ...r, finish: null })), below: null }, { from: view.own ? null : view.pos });
+    const floor = buildFloor({ ...plan, rooms: plan.rooms.map(r => ({ ...r, finish: null })), below: null }, { from: view.own ? null : view.pos, shut: view.pos });
     floor.root.updateMatrixWorld(true);
     const ray = new THREE.Raycaster(), at = new THREE.Vector2(), hits = new Map();
     for (let i = 0; i < RAYS_ACROSS; i++) for (let j = 0; j < RAYS_DOWN; j++) {
@@ -672,30 +703,31 @@ export function seenFrom(plan, room, view) {
         hit.cut ||= i === 0 || i === RAYS_ACROSS - 1;
         hits.set(piece, hit);
     }
-    // A point is seen if it's in the frame with nothing in front of it
+    // A point is seen if it's in the frame with nothing in front of it: how far across, or null
     const sees = (x, height, y) => {
         const point = new THREE.Vector3(x, height, -y), on = point.clone().project(camera);
-        if (Math.abs(on.x) > 1 || Math.abs(on.y) > 1 || Math.abs(on.z) > 1) return false;
+        if (Math.abs(on.x) > 1 || Math.abs(on.y) > 1 || Math.abs(on.z) > 1) return null;
         const far = point.distanceTo(eye);
         ray.set(eye, point.sub(eye).normalize());
         const first = ray.intersectObject(floor.root, true)[0];
-        return !first || first.distance > far - 0.3;
+        return !first || first.distance > far - 0.3 ? (1 - on.x) / 2 : null; // the picture is flipped
     };
     const inView = (o) => {
         const { sill, height } = openingHeights(o, ceilingHeight(plan.ceiling)), n = { x: -o.u.y, y: o.u.x }, off = Math.max(0.25, o.wall.thickness) / 2 + 0.1;
         const side = pointInPolygon(o.center.x + n.x * (off + 0.2), o.center.y + n.y * (off + 0.2), room.points) ? off : -off;
-        let seen = 0;
+        const seen = [];
         for (const along of [-0.4, -0.2, 0, 0.2, 0.4]) for (const up of [0.1, 0.5, 0.9]) {
-            if (sees(o.center.x + o.u.x * o.width * along + n.x * side, sill + height * up, o.center.y + o.u.y * o.width * along + n.y * side)) seen++;
+            const x = sees(o.center.x + o.u.x * o.width * along + n.x * side, sill + height * up, o.center.y + o.u.y * o.width * along + n.y * side);
+            if (x !== null) seen.push(x);
         }
-        return seen >= 2;
+        return seen.length >= 2 ? [{ ...o, x: seen.reduce((sum, x) => sum + x, 0) / seen.length }] : [];
     };
     const L = Math.hypot(view.look.x - view.pos.x, view.look.y - view.pos.y) || 1, fwd = { x: (view.look.x - view.pos.x) / L, y: (view.look.y - view.pos.y) / L };
     const into = (x, y) => (x - view.pos.x) * fwd.x + (y - view.pos.y) * fwd.y, deepest = Math.max(1, ...room.points.map(p => into(p.x, p.y)));
     const seen = {
         pieces: [...hits].filter(([piece, { rays }]) => rays >= SEEN_RAYS && pointInPolygon(piece.cx, piece.cy, room.points))
             .map(([piece, { rays, x, cut }]) => ({ piece, x: x / rays, back: into(piece.cx, piece.cy) / deepest, cut })),
-        doors: facts.doors.filter(inView), windows: facts.windows.filter(inView),
+        doors: facts.doors.flatMap(inView), windows: facts.windows.flatMap(inView),
     };
     floor.dispose();
     return seen;
@@ -708,7 +740,7 @@ export function seenFrom(plan, room, view) {
 export function renderGuide(plan, room, view) {
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0xdde6ee); // daylight outside the windows
-    const floor = buildFloor(plan, { room, from: view.own ? null : view.pos });
+    const floor = buildFloor(plan, { room, from: view.own ? null : view.pos, shut: view.pos });
     scene.add(floor.root);
 
     // Light: soft sky fill, daylight through the windows, a ceiling light in the chosen room
@@ -751,9 +783,23 @@ const DOORS_SAID = {
     bifold: ['with a bifold door', 'with bifold doors'], open: ['an opening with no door', 'openings with no door'],
 };
 
+const acrossOf = (x) => (x < 0.2 ? 'at the far left' : x < 0.4 ? 'left of center' : x <= 0.6 ? 'in the center' : x <= 0.8 ? 'right of center' : 'at the far right');
+
+/** A door or window in the picture, in words that can't be taken for the other. */
+function openingSaid(o, ceiling) {
+    if (o.type === 'window') {
+        const { sill, height } = openingHeights(o, ceiling);
+        return sill <= 0.5 && sill + height >= ceiling - 1.5 ? 'a floor to ceiling window' : sill >= 4.5 ? 'a window high on the wall' : 'a window';
+    }
+    if (o.type === 'garage') return 'a closed garage door';
+    const kind = doorKind(o), to = o.beyond?.name ? ` to the ${o.beyond.name}` : '';
+    if (!o.beyond) return { sliding: 'a sliding glass door down to the floor', double: 'a pair of closed solid doors', open: 'an opening with no door' }[kind] || 'a closed solid door';
+    return `${{ double: 'a doorway with double doors', sliding: 'a doorway with a sliding door', bifold: 'a doorway with a bifold door', open: 'an opening with no door' }[kind] || 'an open doorway'}${to}`;
+}
+
 /** Where a piece is in the picture, in words. */
 function placeOf({ piece, x, back, cut }) {
-    const across = x < 0.2 ? 'at the far left' : x < 0.4 ? 'left of center' : x <= 0.6 ? 'in the center' : x <= 0.8 ? 'right of center' : 'at the far right';
+    const across = acrossOf(x);
     const [long, short] = [Math.max(piece.w, piece.h), Math.min(piece.w, piece.h)], turned = (((piece.rotation || 0) % 90) + 90) % 90;
     return [across, back < 0.35 ? 'in the foreground' : back > 0.7 ? 'at the back' : '', long > short * 1.2 && turned > 10 && turned < 80 ? 'set at an angle' : '', cut ? 'partly out of frame' : ''].filter(Boolean).join(', ');
 }
@@ -765,7 +811,7 @@ const aOr = (what) => `${/^[aeiou]/i.test(what) ? 'an' : 'a'} ${what}`;
  * told of a piece that isn't, it finds somewhere to put it.
  */
 export function roomBrief(plan, room, view) {
-    const all = describeRoom(plan, room), seen = view.pos ? seenFrom(plan, room, view) : null, f = { ...all, ...(seen && { doors: seen.doors, windows: seen.windows }) }, inView = seen ? ' in view' : '';
+    const all = describeRoom(plan, room), seen = view.pos ? seenFrom(plan, room, view) : null, f = { ...all, ...(seen && { doors: seen.doors, windows: seen.windows }) };
     const ceiling = ceilingHeight(plan.ceiling), high = Math.round(ceiling * 10) / 10;
     const ft = (v) => `${Math.round(v)} ft`;
     const parts = [`${room.name ? `${room.name}, ` : ''}about ${Math.round(f.areaFt)} sq ft (${ft(f.widthFt)} by ${ft(f.depthFt)}) with ${/^(8|11|18)/.test(high) ? 'an' : 'a'} ${high} ft ceiling`];
@@ -774,13 +820,16 @@ export function roomBrief(plan, room, view) {
         [heights.filter(w => w.sill <= 0.5 && w.sill + w.height >= ceiling - 1.5).length, 'floor to ceiling'],
         [heights.filter(w => w.sill >= 4.5).length, 'high on the wall'],
     ].filter(([n]) => n).map(([n, said]) => `${n === f.windows.length ? '' : `${n} `}${said}`).join(', ');
-    if (f.windows.length) parts.push(`${f.windows.length} window${f.windows.length === 1 ? '' : 's'}${inView}${some ? ` (${some})` : ''}`);
-    else if (all.windows.length) parts.push('no windows in view');
+    // Each by its place, so none is made into something else. Only counted if there's no telling where they are
+    const openings = seen && [...f.windows, ...f.doors].sort((a, b) => a.x - b.x);
+    if (openings) {
+        parts.push(openings.length ? `the doors and windows in view, from left to right: ${openings.map(o => `${openingSaid(o, ceiling)} (${acrossOf(o.x)})`).join('; ')}` : 'no doors or windows in view');
+    } else if (f.windows.length) parts.push(`${f.windows.length} window${f.windows.length === 1 ? '' : 's'}${some ? ` (${some})` : ''}`);
     const named = f.doors.map(d => d.beyond?.name).filter(Boolean);
     const kinds = Object.entries(DOORS_SAID).map(([kind, said]) => [f.doors.filter(d => d.type === 'door' && doorKind(d) === kind).length, said]).filter(([n]) => n);
     const doors = kinds.map(([n, [one, more]]) => `${n === f.doors.length ? '' : `${n} `}${n === 1 ? one : more}`).join(', ');
-    if (f.doors.length) parts.push(`${f.doors.length} doorway${f.doors.length === 1 ? '' : 's'}${inView}${doors ? ` (${doors})` : ''}${named.length ? ` leading to the ${[...new Set(named)].join(', the ')}` : ''}`);
-    let only = '';
+    if (!openings && f.doors.length) parts.push(`${f.doors.length} doorway${f.doors.length === 1 ? '' : 's'}${doors ? ` (${doors})` : ''}${named.length ? ` leading to the ${[...new Set(named)].join(', the ')}` : ''}`);
+    let only = !openings ? '' : openings.length ? ' Keep each door a door and each window a window, where it is, and add no others.' : ' Add no doors or windows.';
     if (!seen) {
         const items = Object.entries(f.furniture).map(([k, n]) => (n > 1 ? `${n} ${k}s` : aOr(k)));
         if (items.length) parts.push(`furnished with ${items.join(', ')}`);
@@ -790,8 +839,8 @@ export function roomBrief(plan, room, view) {
         // A few have their places given, and more than that, like dining chairs, are counted
         const items = [...kinds].flatMap(([k, its]) => (its.length > 3 ? [`${its.length} ${k}s`] : its.map(it => `${aOr(k)} (${placeOf(it)})`)));
         parts.push(`the furniture in view: ${items.join('; ')}`);
-        only = ' That is all the furniture in the picture: do not add, swap or leave out any. Small decor such as cushions, art and plants in pots is fine.';
-    } else if (Object.keys(all.furniture).length) only = ' None of the room’s furniture is in this picture, so add none.';
+        only += ' That is all the furniture in the picture: do not add, swap or leave out any. Small decor such as cushions, art and plants in pots is fine.';
+    } else if (Object.keys(all.furniture).length) only += ' None of the room’s furniture is in this picture, so add none.';
     return `${parts.join('; ')}.${only} The photo is taken ${view.own ? `from inside the room at eye level${view.tilt < -0.35 ? ', looking down' : view.tilt > 0.35 ? ', looking up' : ''}` : view.label.replace(/^From/, 'from').toLowerCase()}.`;
 }
 
