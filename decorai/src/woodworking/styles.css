@@ -455,40 +455,38 @@ body.woodworking-active .modal { z-index: 10000; }
 #woodworking-editor-screen .ww-modal-backdrop {
     position: absolute;
     inset: 0;
-    background: rgba(19, 32, 26, 0.5);
-    backdrop-filter: blur(6px);
+    background: rgba(19, 32, 26, 0.42);
 }
 #woodworking-editor-screen .ww-modal-panel {
     position: relative;
-    width: min(720px, 92vw);
+    width: min(560px, 92vw);
     max-height: 86vh;
     overflow-y: auto;
-    padding: 1.5rem 1.75rem 1.75rem;
-    border-radius: var(--border-radius-xl);
-    background: var(--color-bg-primary);
-    box-shadow: 0 32px 80px -16px rgba(19, 32, 26, 0.42), 0 0 0 1px rgba(19, 32, 26, 0.06);
+    padding: 20px;
+    border-radius: 24px;
+    background: var(--color-bg-page);
+    box-shadow: 0 30px 80px -14px rgba(19, 32, 26, 0.45);
 }
 #woodworking-editor-screen .ww-modal-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 1.25rem;
+    margin-bottom: 14px;
 }
 #woodworking-editor-screen .ww-modal-header h3 {
     margin: 0;
-    font-family: var(--font-family-display);
-    font-weight: var(--font-weight-normal);
-    font-size: 2rem;
-    line-height: var(--line-height-tight);
-    letter-spacing: var(--letter-spacing-tight);
+    font-family: inherit;
+    font-weight: 700;
+    font-size: 23px;
+    line-height: 1.2;
+    letter-spacing: -.025em;
 }
 #woodworking-editor-screen .ww-modal-close {
     flex: none;
     display: grid;
     place-items: center;
-    width: 40px;
-    height: 40px;
-    margin-right: -0.375rem;
+    width: 36px;
+    height: 36px;
     padding: 0;
     border: 0;
     border-radius: 50%;
@@ -506,10 +504,9 @@ body.woodworking-active .modal { z-index: 10000; }
     flex-wrap: wrap;
     align-items: flex-end;
     gap: 12px;
-    padding-bottom: 14px;
-    border-bottom: 1px solid var(--color-border-subtle);
 }
 #woodworking-editor-screen .ww-cutopt-controls label {
+    flex: 1 1 140px;
     display: flex;
     flex-direction: column;
     gap: 4px;
@@ -517,11 +514,15 @@ body.woodworking-active .modal { z-index: 10000; }
     color: var(--color-text-tertiary);
 }
 #woodworking-editor-screen .ww-cutopt-controls input {
-    width: 130px;
-    padding: 6px 8px;
-    border: 1px solid var(--color-border-subtle);
-    border-radius: 4px;
-    font-size: 14px;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 46px;
+    padding: 8px 13px;
+    border: 0;
+    border-radius: 13px;
+    background: #fff;
+    font: inherit;
+    font-size: 16px;
 }
 #woodworking-editor-screen .ww-cutopt-summary {
     display: flex;
@@ -533,9 +534,10 @@ body.woodworking-active .modal { z-index: 10000; }
     flex-direction: column;
 }
 #woodworking-editor-screen .ww-cutopt-stat span {
-    font-family: var(--font-family-display);
-    font-size: 2rem;
-    line-height: 1.1;
+    font-size: 26px;
+    font-weight: 700;
+    letter-spacing: -.02em;
+    line-height: 1.15;
     color: var(--color-text-primary);
 }
 #woodworking-editor-screen .ww-cutopt-stat label {
@@ -606,6 +608,10 @@ body.woodworking-active .modal { z-index: 10000; }
     white-space: nowrap;
 }
 
+#woodworking-editor-screen .ww-modal .ww-btn { min-height: 46px; padding: 0 18px; border: 0; border-radius: 13px; font-size: 15px; font-weight: 600; }
+#woodworking-editor-screen .ww-modal .ww-btn:not(.ww-btn--primary) { background: var(--color-bg-page); }
+@media (pointer: coarse) { #woodworking-editor-screen .ww-modal-close { width: 44px; height: 44px; } }
+
 /* Editable project name in the toolbar */
 #woodworking-editor-screen .ww-project-name {
     font-size: 14px;
@@ -642,9 +648,7 @@ body.woodworking-active .modal { z-index: 10000; }
     display: flex;
     align-items: center;
     gap: 12px;
-    padding-bottom: 14px;
     margin-bottom: 12px;
-    border-bottom: 1px solid var(--color-border-subtle);
 }
 #woodworking-editor-screen .ww-projects-hint {
     font-size: 13px;
@@ -666,14 +670,12 @@ body.woodworking-active .modal { z-index: 10000; }
     align-items: center;
     justify-content: space-between;
     gap: 12px;
-    padding: 10px 12px;
-    border: 1px solid var(--color-border-subtle);
-    border-radius: 8px;
-    background: var(--color-bg-canvas);
+    padding: 10px 10px 10px 14px;
+    border-radius: 15px;
+    background: #fff;
 }
 #woodworking-editor-screen .ww-project-row--current {
-    border-color: var(--color-accent-primary);
-    background: var(--color-accent-primary-subtle);
+    background: var(--green-100);
 }
 #woodworking-editor-screen .ww-project-info {
     display: flex;
@@ -682,7 +684,7 @@ body.woodworking-active .modal { z-index: 10000; }
     min-width: 0;
 }
 #woodworking-editor-screen .ww-project-row-name {
-    font-size: 14px;
+    font-size: 15px;
     font-weight: 600;
     color: var(--color-text-primary);
     overflow: hidden;
@@ -690,7 +692,7 @@ body.woodworking-active .modal { z-index: 10000; }
     text-overflow: ellipsis;
 }
 #woodworking-editor-screen .ww-project-row-meta {
-    font-size: 12px;
+    font-size: 13px;
     color: var(--color-text-tertiary);
 }
 #woodworking-editor-screen .ww-project-actions {
@@ -788,4 +790,10 @@ body.woodworking-active .modal { z-index: 10000; }
         font-size: 12px;
         line-height: 1.4;
     }
+}
+
+#woodworking-editor-screen .ww-modal .ww-btn { white-space: nowrap; }
+@media (max-width: 639px) {
+    #woodworking-editor-screen .ww-cutopt-controls .ww-btn { flex: 1 1 100%; }
+    #woodworking-editor-screen .ww-project-row { flex-wrap: wrap; }
 }

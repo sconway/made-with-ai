@@ -74,13 +74,9 @@ body {
 
 /* Numerics — tabular figures so values don't shift width as they tick.
    Dimensions, coordinates, zoom, quotas, cut lists. */
-#mouse-coords,
-#zoom-level,
 #wall-thickness-value,
-#snap-threshold-value,
 .ww-cutlist-table,
 .ww-cutlist-total,
-.properties-panel input[type="number"],
 .ww-selected-fields input[type="number"],
 .ww-array-fields input[type="number"] {
   font-family: var(--font-family-mono);
@@ -2966,143 +2962,6 @@ body.layout-editor-active .modal {
   z-index: 10050;
 }
 
-/* Don't let sidebar hover stacking compete with an open modal overlay. */
-body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar,
-body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar:hover {
-  z-index: 1;
-}
-
-/* Editor Header */
-.layout-editor-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 12px 20px;
-  background: var(--color-bg-primary);
-  border-bottom: 1px solid var(--color-border-subtle);
-  box-shadow: 0 2px 8px rgba(19, 32, 26, 0.06);
-  gap: 20px;
-}
-
-.layout-editor-title {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.layout-editor-title .back-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  background: var(--color-bg-tertiary);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--button-border-radius);
-  cursor: pointer;
-  transition: all 0.2s var(--ease-out);
-  color: var(--color-text-secondary);
-}
-
-.layout-editor-title .back-btn:hover {
-  background: var(--primary-color);
-  border-color: var(--primary-color);
-  color: var(--color-text-inverse);
-}
-
-.layout-editor-title .back-btn svg {
-  width: 18px;
-  height: 18px;
-}
-
-.layout-editor-title-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.layout-editor-title h2 {
-  margin: 0;
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--color-text-tertiary);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-}
-
-.layout-name-display {
-  margin: 0;
-  font-size: 1.1rem;
-  font-weight: 600;
-  color: var(--color-text-primary);
-  outline: none;
-  padding: 2px 4px;
-  margin: -2px -4px;
-  border-radius: 4px;
-  width: 240px;
-  max-width: 240px;
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-}
-
-.layout-name-display:empty::before {
-  content: 'Untitled layout';
-  color: var(--color-text-tertiary);
-  font-weight: 400;
-  pointer-events: none;
-}
-
-.layout-name-display:hover {
-  background: var(--color-bg-tertiary);
-}
-
-.layout-name-display:focus {
-  background: var(--color-bg-primary);
-  box-shadow: 0 0 0 2px var(--color-border-focus);
-}
-
-/* Header Controls */
-.layout-editor-controls {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-}
-
-.scale-control,
-.unit-control {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.scale-control label,
-.unit-control label {
-  font-size: 0.875rem;
-  color: var(--color-text-tertiary);
-  white-space: nowrap;
-}
-
-.scale-control select,
-.unit-control select {
-  padding: 6px 10px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 6px;
-  font-size: 0.875rem;
-  background: var(--color-bg-primary);
-  cursor: pointer;
-}
-
-.scale-control select:focus,
-.unit-control select:focus {
-  outline: none;
-  border-color: var(--primary-color);
-}
-.scale-control select:focus-visible,
-.unit-control select:focus-visible {
-  box-shadow: var(--shadow-focus);
-}
-
 /* Layout editor: visible hover tooltips (native title is slow/easy to miss) */
 .layout-editor-screen [data-tooltip] {
   position: relative;
@@ -3139,11 +2998,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   visibility: visible;
 }
 
-/* Sidebar items use a JS-driven floating tooltip to escape the scroll container */
-.layout-sidebar [data-tooltip]::after {
-  display: none !important;
-}
-
 .sidebar-tooltip-floating {
   position: fixed;
   padding: 6px 10px;
@@ -3175,13 +3029,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   transform: translateX(-50%);
 }
 
-/* Status bar sits at the bottom — show tooltips above controls */
-.canvas-status [data-tooltip]::after {
-  top: auto;
-  bottom: calc(100% + 8px);
-  transform: translateX(-50%);
-}
-
 /* Edge-anchored tooltips: the default rule centers the tooltip on the
    button (left: 50%; translateX(-50%)). For buttons that sit flush against
    the viewport edge, half the tooltip would overflow off-screen. Anchor
@@ -3189,148 +3036,7 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 .layout-editor-screen #layout-editor-back-btn[data-tooltip]::after {
   left: 0;
   transform: none;
-}
-
-.layout-editor-screen .export-menu [data-tooltip]::after {
-  left: auto;
-  right: 0;
-  transform: none;
-}
-
-#mouse-coords {
-  width: 120px;
-}
-
-/* Header Actions */
-.layout-editor-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* Keep toolbar controls one consistent row height (matches .tool-btn 36px) */
-.layout-editor-actions > .tool-btn,
-.layout-editor-actions > .layout-save-primary-btn,
-.layout-editor-actions > .export-dropdown .primary-btn {
-  height: 36px;
-  min-height: 36px;
-  box-sizing: border-box;
-}
-
-.tool-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  background: var(--color-bg-tertiary);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--button-border-radius);
-  cursor: pointer;
-  transition: all 0.2s var(--ease-out);
-  color: var(--color-text-secondary);
-}
-
-.tool-btn:hover {
-  background: var(--color-border-subtle);
-  color: var(--color-text-secondary);
-}
-
-.tool-btn:active {
-  background: var(--color-border-subtle);
-}
-
-.tool-btn svg {
-  width: 16px;
-  height: 16px;
-}
-
-/* Export Dropdown */
-.export-dropdown {
-  position: relative;
-  flex-shrink: 0;
-}
-
-.export-dropdown .primary-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 0 12px;
-  background: var(--primary-color);
-  color: var(--color-text-inverse);
-  border: none;
-  border-radius: var(--button-border-radius);
-  font-size: 0.9rem;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  transition: all 0.2s var(--ease-out);
-}
-
-.export-dropdown .primary-btn:hover {
-  background: var(--primary-dark);
-}
-
-.export-dropdown .primary-btn svg {
-  width: 16px;
-  height: 16px;
-}
-
-.export-dropdown .dropdown-arrow {
-  width: 14px !important;
-  height: 14px !important;
-  margin-left: 2px;
-}
-
-/* Save button (same style as Export, icon-only, tooltip via title) */
-.layout-save-primary-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  width: 36px;
-  min-width: 36px;
-  height: 36px;
-  padding: 0;
-  background: var(--primary-color);
-  color: var(--color-text-inverse);
-  border: none;
-  border-radius: var(--button-border-radius);
-  cursor: pointer;
-  transition: all 0.2s var(--ease-out);
-}
-
-.layout-save-primary-btn:hover {
-  background: var(--primary-dark);
-}
-
-.layout-save-primary-btn svg {
-  width: 16px;
-  height: 16px;
-}
-
-.export-menu {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  margin-top: 4px;
-  background: var(--color-bg-primary);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(19, 32, 26, 0.15);
-  overflow: visible;
-  display: none;
-  z-index: 100;
-}
-
-.export-menu.show {
-  display: block;
-}
-
-/* A phone held sideways: it's taller than what's under the header */
-@media (max-height: 480px) { .export-menu { max-height: calc(100dvh - 72px); overflow-y: auto; overscroll-behavior: contain; } }
-@media (max-height: 480px) and (max-width: 768px) { .export-menu { max-height: calc(100dvh - 118px); } }  /* the header has two rows */
+}  /* the header has two rows */
 
 /* Export Message Toast */
 .export-message {
@@ -3382,337 +3088,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   to {
     opacity: 0;
   }
-}
-
-.export-menu button {
-  display: block;
-  width: 100%;
-  padding: 10px 16px;
-  border: none;
-  background: none;
-  text-align: left;
-  font-size: 0.9rem;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.export-menu button:hover {
-  background: var(--color-bg-tertiary);
-}
-
-.export-option {
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.export-option label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.875rem;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.export-option select { flex: 1; min-width: 0; min-height: 32px; padding: 4px 8px; font: inherit; }
-.export-pdf { border-bottom: 1px solid var(--color-border-subtle); }
-
-.export-option input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  cursor: pointer;
-}
-
-/* Editor Content Layout */
-.layout-editor-content {
-  flex: 1;
-  display: flex;
-  overflow: visible;
-  min-height: 0;
-}
-
-/* Left Toolbar */
-.layout-sidebar {
-  position: relative;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  transition: width 0.2s var(--ease-out);
-  overflow: visible;
-  z-index: 2;
-  height: 100%;
-  min-height: 0;
-}
-
-.layout-sidebar:hover {
-  z-index: 12;
-}
-
-.layout-sidebar-body {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.layout-sidebar-toggle {
-  position: absolute;
-  top: 48px;
-  z-index: 25;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  margin: 0;
-  padding: 0;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 50%;
-  background: var(--color-bg-primary);
-  color: var(--color-text-tertiary);
-  cursor: pointer;
-  box-shadow: 0 2px 10px rgba(19, 32, 26, 0.12);
-  opacity: 0;
-  visibility: hidden;
-  pointer-events: none;
-  transition: opacity 0.15s var(--ease-out), visibility 0.15s var(--ease-out), background 0.15s var(--ease-out), border-color 0.15s var(--ease-out), color 0.15s var(--ease-out);
-}
-
-.layout-sidebar-toggle--left {
-  right: 0;
-  transform: translateX(50%);
-}
-
-.layout-sidebar-toggle--right {
-  left: 0;
-  transform: translateX(-50%);
-}
-
-.layout-sidebar:hover .layout-sidebar-toggle,
-.layout-sidebar:has(.layout-sidebar-toggle:hover) .layout-sidebar-toggle,
-.layout-sidebar:has(.layout-sidebar-toggle:focus-visible) .layout-sidebar-toggle {
-  opacity: 1;
-  visibility: visible;
-  pointer-events: auto;
-}
-
-.layout-sidebar-toggle:hover,
-.layout-sidebar-toggle:focus-visible {
-  background: var(--color-bg-secondary);
-  border-color: var(--color-border-primary);
-  color: var(--color-text-secondary);
-}
-
-.layout-sidebar-toggle-icon {
-  width: 16px;
-  height: 16px;
-}
-
-.layout-toolbar {
-  width: 200px;
-  background: var(--color-bg-primary);
-  border-right: 1px solid var(--color-border-subtle);
-}
-
-.layout-toolbar.is-collapsed {
-  width: 56px;
-}
-
-.layout-toolbar.is-collapsed .tool-section--options,
-.layout-toolbar.is-collapsed .ref-image-controls,
-.layout-toolbar.is-collapsed .layout-subscription-banner {
-  display: none !important;
-}
-
-.layout-toolbar.is-collapsed .tool-section h4 {
-  display: none;
-}
-
-.layout-toolbar.is-collapsed .tool-section {
-  padding: 8px 0;
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  border-bottom: none;
-}
-
-.layout-toolbar.is-collapsed .tool-section--tools {
-  flex: 1;
-}
-
-.layout-toolbar.is-collapsed .tool-list {
-  align-items: center;
-  width: 100%;
-}
-
-.layout-toolbar.is-collapsed .floor-tool {
-  justify-content: center;
-  width: 40px;
-  padding: 10px;
-}
-
-.layout-toolbar.is-collapsed .floor-tool span {
-  display: none;
-}
-
-.tool-section {
-  padding: 16px;
-  border-bottom: 1px solid var(--color-bg-tertiary);
-}
-
-.tool-section h4 {
-  margin: 0 0 12px 0;
-  font-size: 0.875rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  color: var(--color-text-tertiary);
-}
-
-/* My Layouts panel */
-.layout-toolbar .layout-sidebar-body {
-  flex: 1;
-}
-
-.my-layouts-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 10px 12px;
-  background: var(--color-bg-tertiary);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--button-border-radius);
-  cursor: pointer;
-  font-size: 0.9rem;
-  color: var(--color-text-secondary);
-  text-align: left;
-}
-
-.my-layouts-toggle:hover {
-  background: var(--color-border-subtle);
-  color: var(--color-text-secondary);
-}
-
-.my-layouts-toggle svg:first-of-type {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-}
-
-.my-layouts-toggle .my-layouts-chevron {
-  width: 14px;
-  height: 14px;
-  margin-left: auto;
-  transition: transform 0.2s var(--ease-out);
-}
-
-.my-layouts-toggle .my-layouts-chevron.rotated {
-  transform: rotate(-180deg);
-}
-
-.my-layouts-modal .modal-content {
-  max-width: 640px;
-}
-
-.my-layouts-empty {
-  margin: 0;
-  font-size: 0.875rem;
-  color: var(--color-text-tertiary);
-  padding: 8px 0;
-}
-
-.my-layouts-item {
-  display: grid;
-  grid-template-columns: 96px minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--space-4);
-  padding: var(--space-3) 0;
-  border-top: 1px solid var(--color-border-subtle);
-  font-size: 0.875rem;
-}
-
-.my-layouts-item:first-child { border-top: 0; }
-
-.my-layouts-item-top {
-  display: contents;
-}
-
-.my-layouts-item-name-cell {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.my-layouts-item-name {
-  font-size: 1rem;
-  font-weight: 500;
-  color: var(--color-text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.my-layouts-item-meta {
-  font-size: 0.875rem;
-  color: var(--color-text-tertiary);
-}
-
-.my-layouts-item-preview-cell {
-  order: -1;
-  width: 96px;
-  height: 72px;
-  border-radius: var(--border-radius-md);
-  overflow: hidden;
-  background: var(--color-bg-tertiary);
-}
-
-.my-layouts-item-preview {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  display: block;
-}
-
-.my-layouts-item-actions {
-  display: flex;
-  gap: var(--space-2);
-}
-
-.my-layouts-load-btn,
-.my-layouts-delete-btn {
-  min-height: 36px;
-  padding: 0 0.875rem;
-  border-radius: var(--button-border-radius);
-  font-size: 0.875rem;
-  font-weight: 500;
-  cursor: pointer;
-  border: 1px solid var(--color-border-primary);
-  background: var(--color-bg-primary);
-  color: var(--color-text-primary);
-}
-@media (max-width: 520px) {
-  .my-layouts-item { grid-template-columns: 72px minmax(0, 1fr); }
-  .my-layouts-item-preview-cell { width: 72px; height: 54px; }
-  .my-layouts-item-actions { grid-column: 2; }
-}
-
-.my-layouts-load-btn:hover {
-  background: var(--primary-color);
-  color: var(--color-text-inverse);
-  border-color: var(--primary-color);
-}
-
-.my-layouts-delete-btn:hover {
-  background: var(--error-500);
-  color: var(--color-text-inverse);
-  border-color: var(--error-500);
 }
 
 /* My Designs gallery (subscription) */
@@ -3885,178 +3260,9 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   color: var(--error-600);
 }
 
-.tool-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.floor-tool {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 12px;
-  background: none;
-  border: none;
-  border-radius: var(--button-border-radius);
-  cursor: pointer;
-  transition: all 0.15s var(--ease-out);
-  color: var(--color-text-secondary);
-  font-size: 0.9rem;
-  text-align: left;
-}
-
-.floor-tool:hover {
-  background: var(--color-bg-tertiary);
-  color: var(--color-text-secondary);
-}
-
-.floor-tool.active {
-  background: rgba(20, 88, 63, 0.1);
-  color: var(--primary-color);
-}
-
-.floor-tool svg {
-  width: 18px;
-  height: 18px;
-  flex-shrink: 0;
-}
-
-/* Tool Options */
-.layout-options-toggle { display: none; }
-.whole-plan { display: flex; gap: 6px; }
-.whole-plan .secondary-btn { flex: 1; min-width: 0; min-height: 36px; padding: 0 6px; font-size: 0.8125rem; white-space: nowrap; }
-@media (pointer: coarse) { .whole-plan .secondary-btn { min-height: 44px; } }
-
-.option-group {
-  margin-bottom: 12px;
-}
-
-.option-group:last-child {
-  margin-bottom: 0;
-}
-
-.option-group label:not(.checkbox-label) {
-  display: block;
+#wall-thickness-value {
   font-size: 0.875rem;
   color: var(--color-text-tertiary);
-  margin-bottom: 6px;
-}
-
-.checkbox-label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  font-size: 0.875rem;
-  color: var(--color-text-secondary);
-}
-
-.checkbox-label input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--primary-color);
-}
-
-.option-group input[type="range"] {
-  width: 100%;
-  accent-color: var(--primary-color);
-}
-
-.option-group input[type="text"] {
-  width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 4px;
-  font-size: 0.875rem;
-}
-@media (pointer: coarse) { .option-group input[type="text"] { min-height: 44px; font-size: 1rem; } }
-
-#wall-thickness-value,
-#snap-threshold-value {
-  font-size: 0.875rem;
-  color: var(--color-text-tertiary);
-}
-
-.snap-threshold-row label {
-  display: block;
-  font-size: 0.875rem;
-  color: var(--color-text-tertiary);
-  margin-bottom: 6px;
-}
-
-/* Canvas Container */
-.layout-canvas-container {
-  position: relative;
-  z-index: 1;
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  background: var(--color-border-subtle);
-  overflow: hidden;
-  min-width: 0;
-}
-
-.canvas-status {
-  position: relative;
-  z-index: 2;
-  overflow: visible;
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-  align-items: center;
-  gap: 16px 24px;
-  padding: 8px 16px;
-  background: var(--color-bg-primary);
-  border-top: 1px solid var(--color-border-subtle);
-  font-size: 0.875rem;
-  color: var(--color-text-tertiary);
-  /* Keep the bar from collapsing so far that buttons inside it wrap. The
-     canvas viewport above is the part that scrolls / resizes — the status
-     bar should hold its row height regardless of viewport width. */
-  min-width: 560px;
-}
-
-.canvas-status-start,
-.canvas-status-end {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  min-width: 0;
-}
-
-.canvas-status-start {
-  grid-column: 2;
-  justify-self: center;
-}
-
-.canvas-status-end {
-  grid-column: 3;
-  justify-self: end;
-  gap: 16px;
-}
-
-.canvas-status .my-layouts-toggle {
-  width: auto;
-  padding: 4px 10px;
-  font-size: 0.8125rem;
-  gap: 6px;
-  /* Button labels in the status bar must stay on a single line — otherwise
-     "My layouts" wraps to two lines when the bar gets squeezed. */
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.canvas-status .my-layouts-toggle svg:first-of-type {
-  width: 14px;
-  height: 14px;
-}
-
-.canvas-status-left {
-  grid-column: 1;
-  justify-self: start;
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .dropped-image-choice-content {
@@ -4187,47 +3393,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 #layout-svg .grid-line-major { stroke: var(--canvas-grid-major); }
 #layout-svg .grid-line-bold  { stroke: var(--canvas-grid-bold); }
 
-.canvas-zoom-controls {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.canvas-zoom-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 28px;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--border-subtle, var(--color-border-subtle));
-  border-radius: 6px;
-  background: var(--color-bg-primary);
-  color: var(--color-text-secondary);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.canvas-zoom-btn:hover {
-  background: var(--color-bg-tertiary);
-  border-color: var(--color-border-primary);
-}
-
-.canvas-zoom-fit {
-  font-size: 14px;
-  font-weight: 500;
-  padding: 0 10px;
-}
-
-#zoom-level {
-  display: block;
-  min-width: 3rem;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-}
-
 .room-area-label {
   font-family: var(--font-sans);
   font-size: 14px;
@@ -4259,145 +3424,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   stroke: var(--primary-color);
   stroke-width: 3;
   vector-effect: non-scaling-stroke;
-}
-
-.tool-hint-popover {
-  position: relative;
-  flex-shrink: 0;
-}
-
-.tool-hint-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid var(--border-subtle, var(--color-border-subtle));
-  border-radius: 6px;
-  background: var(--color-bg-primary);
-  color: var(--color-text-tertiary);
-  cursor: pointer;
-  transition: background 0.15s var(--ease-out), border-color 0.15s var(--ease-out), color 0.15s var(--ease-out);
-}
-
-.tool-hint-btn:hover,
-.tool-hint-popover.is-open .tool-hint-btn {
-  background: var(--color-bg-tertiary);
-  border-color: var(--color-border-primary);
-  color: var(--color-text-secondary);
-}
-
-.tool-hint-btn-icon {
-  width: 14px;
-  height: 14px;
-}
-
-.tool-hint-menu {
-  position: absolute;
-  bottom: calc(100% + 10px);
-  right: 0;
-  left: auto;
-  z-index: 10070;
-  filter: drop-shadow(0 8px 24px rgba(19, 32, 26, 0.14));
-}
-
-.tool-hint-menu-panel {
-  width: min(22rem, calc(100vw - 2rem));
-  max-height: min(24rem, calc(100vh - 12rem));
-  overflow-y: auto;
-  padding: 12px 14px;
-  background: var(--color-bg-primary);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 10px;
-}
-
-.tool-hint-menu-arrow {
-  position: absolute;
-  right: 8px;
-  left: auto;
-  bottom: -5px;
-  width: 12px;
-  height: 12px;
-  background: var(--color-bg-primary);
-  border-right: 1px solid var(--color-border-subtle);
-  border-bottom: 1px solid var(--color-border-subtle);
-  transform: rotate(45deg);
-}
-
-.tool-hint-section + .tool-hint-section {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--color-bg-tertiary);
-}
-
-.tool-hint-section-title {
-  margin: 0 0 8px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-
-.tool-hint-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.tool-hint-item {
-  display: grid;
-  grid-template-columns: minmax(5.5rem, auto) 1fr;
-  gap: 10px;
-  align-items: start;
-  padding: 6px 8px;
-  border-radius: 6px;
-}
-
-.tool-hint-keys {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.tool-hint-desc {
-  font-size: 14px;
-  color: var(--color-text-tertiary);
-  line-height: 1.35;
-}
-
-.selection-actions-panel {
-  padding: 12px 16px;
-  border-top: 1px solid var(--color-bg-tertiary);
-}
-
-.selection-actions-panel h4 {
-  margin: 0 0 10px;
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-
-.selection-action-buttons {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.selection-action-buttons .secondary-btn {
-  width: 100%;
-  justify-content: center;
-  gap: 8px;
-}
-
-.canvas-status span {
-  display: flex;
-  align-items: center;
-  gap: 4px;
 }
 
 /* A length typed while drawing a wall */
@@ -4432,7 +3458,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 .wall-length input:focus { outline: 2px solid var(--color-border-focus); outline-offset: 0; }
 .wall-length input[aria-invalid="true"] { border-color: var(--color-status-error); outline-color: var(--color-status-error); }
 .wall-length-hint { font-size: 0.75rem; line-height: 1.35; color: var(--color-text-tertiary); }
-.canvas-status #selection-info { white-space: nowrap; }
 
 /* Marking a known length on a traced image, and saying how long it is */
 .image-scale { width: 248px; padding: 12px; gap: 8px; pointer-events: auto; }
@@ -4464,8 +3489,7 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   #measure-bar-cancel { flex: none; width: auto; min-width: 0; min-height: 44px; margin: 0; }
   .layout-canvas-wrapper:has(#image-scale:not([hidden])) .measure-bar { display: none; }  /* the question has its own Cancel */
   .image-scale-actions button { min-height: 44px; }
-  .image-scale input { font-size: 16px; min-height: 44px; }  /* smaller, and an iPhone zooms the page in */
-  .canvas-status #selection-info { display: none; }
+  .image-scale input { font-size: 16px; min-height: 44px; }
 }
 /* With the Door tool: which kind it places. At the top, as the bottom is for other bars and, on a phone, the floors */
 .door-bar:not([hidden]) {
@@ -4535,8 +3559,7 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 #flatten-frame circle { fill: var(--color-bg-primary); fill-opacity: 0.35; stroke: var(--primary-color); cursor: grab; }
 #flatten-frame circle:focus-visible { outline: none; stroke: var(--color-text-primary); }
 #flatten-frame.is-wrong :is(polygon, circle) { stroke: var(--color-status-error); }
-.layout-canvas-wrapper:is(.is-flattening, .is-suggesting) svg { cursor: default; }
-.layout-canvas-container:has(.is-flattening, .is-suggesting) .floors { visibility: hidden; }  /* on a phone it's where the bar goes */
+.layout-canvas-wrapper:is(.is-flattening, .is-suggesting) svg { cursor: default; }  /* on a phone it's where the bar goes */
 .layout-canvas-wrapper .touch-loupe {
   position: absolute;
   top: 0;
@@ -4556,73 +3579,9 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 .measure-line { stroke: var(--primary-color); stroke-linecap: round; pointer-events: none; }
 .ref-image-controls .ref-turn-row { flex-direction: column; }
 .ref-scale-note { display: block; font-size: 0.75rem; line-height: 1.4; color: var(--color-text-secondary); margin: -4px 0 12px; }
-
-/* A plan's floors */
-.floors { position: relative; }
-.floors-menu {
-  position: absolute;
-  bottom: calc(100% + 10px);
-  left: 0;
-  z-index: 10070;
-  width: 270px;
-  max-width: calc(100vw - 32px);
-  max-height: min(60vh, 420px);
-  overflow-y: auto;
-  padding: 10px;
-  background: var(--color-bg-primary);
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 10px;
-  box-shadow: 0 8px 24px rgba(19, 32, 26, 0.14);
-}
-.floors-menu [hidden], .floors-menu[hidden] { display: none; }
-.floors-list { margin: 0 0 8px; padding: 0; list-style: none; max-height: 40vh; overflow-y: auto; }
-.floors-list li { display: flex; align-items: center; gap: 2px; }
-.floors-list button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 32px;
-  min-height: 32px;
-  border: 0;
-  border-radius: 6px;
-  background: none;
-  color: var(--color-text-secondary);
-  font: inherit;
-  cursor: pointer;
-}
-.floors-list button:hover { background: var(--color-bg-tertiary); }
-.floors-list button svg { width: 14px; height: 14px; }
-.floors-list [data-floor-action="show"] {
-  flex: 1;
-  min-width: 0;
-  justify-content: flex-start;
-  padding: 4px 8px;
-  text-align: left;
-  overflow-wrap: anywhere;
-}
-.floors-list [aria-current] { background: var(--color-bg-tertiary); color: var(--color-text-primary); font-weight: 600; }
-.floors-add { display: flex; gap: 6px; margin-bottom: 8px; }
-.floors-add .secondary-btn { flex: 1; width: auto; padding: 6px 8px; font-size: 0.8125rem; white-space: nowrap; }
-.floors-menu .checkbox-label { display: flex; align-items: center; gap: 8px; padding: 4px 8px; font-size: 0.8125rem; }
-.canvas-status #floors-current { max-width: 9em; overflow: hidden; text-overflow: ellipsis; }
 #guide-layer { pointer-events: none; opacity: 0.22; }
 #guide-layer > * { fill: none; stroke: var(--canvas-ink); stroke-linecap: square; }
 #guide-layer rect { stroke-width: 2; stroke-dasharray: 8 6; }
-/* No room in the bar: over the corner of the plan instead */
-@media (max-width: 767px), (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
-  .canvas-status #new-layout-btn { display: none; } /* it's in My layouts */
-  .floors { position: absolute; left: 44px; bottom: calc(100% + 16px); } /* clear of the ruler */
-  .canvas-status #plan-check-btn { position: absolute; right: 16px; bottom: calc(100% + 16px); background: var(--color-bg-primary); box-shadow: 0 1px 4px rgba(19, 32, 26, 0.18); }
-  .canvas-status #plan-check-btn::after { display: none; } /* its tip would run off the edge */
-  .canvas-status .floors .my-layouts-toggle { background: var(--color-bg-primary); box-shadow: 0 1px 4px rgba(19, 32, 26, 0.18); }
-  .canvas-status .floors .has-floors span { display: inline; }
-}
-@media (max-height: 500px) {
-  .floors-menu { max-height: calc(100dvh - 228px); } /* between the ruler and its button */
-}
-@media (pointer: coarse) {
-  .floors-list button, .floors-add .secondary-btn, .floors-menu .checkbox-label { min-width: 44px; min-height: 44px; }
-}
 
 /* What's wrong with the plan (src/planCheckPanel.js) */
 .plan-check { position: absolute; top: 12px; right: 12px; z-index: 200; display: flex; flex-direction: column; width: 320px; max-height: calc(100% - 80px); overflow: hidden; background: var(--color-bg-primary); border: 1px solid var(--color-border-subtle); border-radius: 12px; box-shadow: 0 4px 24px rgba(19, 32, 26, 0.14); }
@@ -4644,44 +3603,11 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 .check-marks { pointer-events: none; }
 .check-marks circle { fill: #b3261e; stroke: #fff; stroke-width: 2; }
 .check-marks text { fill: #fff; font: 600 12px var(--font-body, sans-serif); }
-
-/* The plan in 3D, beside it */
-.layout-canvas-container { container: plan-area / inline-size; }
-@container plan-area (max-width: 1000px) { .canvas-status #floors-current { max-width: 5em; } }
-@container plan-area (max-width: 960px) { .canvas-status #new-layout-btn span { display: none; } }
-@container plan-area (max-width: 900px) { .canvas-status #plan-check-btn span { display: none; } }
-@container plan-area (max-width: 870px) { .canvas-status .my-layouts-toggle span:not(#floors-current) { display: none; } }
-@container plan-area (max-width: 720px) { .canvas-status #mouse-coords { display: none; } }
-@container plan-area (max-width: 460px) { .canvas-status #zoom-level { display: none; } }
-@container plan-area (max-width: 800px) {
-  .canvas-status #plan-check-btn { position: absolute; right: 16px; bottom: calc(100% + 16px); background: var(--color-bg-primary); box-shadow: 0 1px 4px rgba(19, 32, 26, 0.18); }
-  .canvas-status #plan-check-btn::after { display: none; } /* its tip would run off the edge */
-}
 @container plan-area (max-width: 680px) {
-  .canvas-status { min-width: 0; gap: 8px; padding: 8px; }
-  .canvas-status #mouse-coords,
-  .canvas-status #selection-info,
-  .canvas-status .my-layouts-toggle span { display: none; }
   .plan-check { top: auto; left: 8px; right: 8px; bottom: 72px; width: auto; max-height: 45%; }
-}
-@container plan-area (max-width: 400px) {
-  .canvas-status { grid-template-columns: auto auto auto; justify-content: space-between; gap: 6px; }
-  .canvas-status-left,
-  .canvas-status .canvas-zoom-controls { gap: 4px; }
-  .canvas-status-start,
-  .canvas-status-end { gap: 0; }
-  .canvas-status #zoom-level { display: none; }
-  .floors { position: absolute; left: 44px; bottom: calc(100% + 16px); } /* clear of the ruler */
-  .canvas-status .floors .my-layouts-toggle { background: var(--color-bg-primary); box-shadow: 0 1px 4px rgba(19, 32, 26, 0.18); }
-  .canvas-status .floors .has-floors span { display: inline; }
-}
-@container plan-area (max-width: 360px) { .canvas-status #new-layout-btn { display: none; } } /* it's in My layouts */
-@media (pointer: coarse) {
-  @container plan-area (max-width: 560px) { .canvas-status #new-layout-btn { display: none; } }
-  .canvas-status #mouse-coords { display: none; } /* no pointer to follow */
+} /* it's in My layouts */
+@media (pointer: coarse) { /* no pointer to follow */
   .plan-check-close { width: 44px; height: 44px; }
-  .canvas-status .my-layouts-toggle,
-  .plan-3d-bar .canvas-zoom-btn { min-width: 44px; min-height: 44px; justify-content: center; }
 }
 .plan-3d {
   position: relative;
@@ -4694,28 +3620,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   background: linear-gradient(#e9edf1, #f8f6f2);
 }
 .plan-3d[hidden] { display: none; }
-.plan-3d-bar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
-  background: var(--color-bg-primary);
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-.plan-3d-bar [hidden] { display: none; }
-.plan-3d-bar h3 {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin: 0;
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--color-text-primary);
-  white-space: nowrap;
-}
-.plan-3d-bar .canvas-zoom-btn { font-size: 13px; white-space: nowrap; }
-.plan-3d-bar svg { width: 16px; height: 16px; }
 .plan-3d-stage { flex: 1; min-height: 0; position: relative; overflow: hidden; }
 .plan-3d-stage canvas {
   position: absolute;
@@ -4727,35 +3631,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 }
 .plan-3d-stage canvas:active { cursor: grabbing; }
 .plan-3d-stage canvas:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: -2px; }
-/* Along the top, clear of the floor to tap */
-.plan-3d-walk {
-  position: absolute;
-  z-index: 1;
-  inset: 12px 12px auto;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  pointer-events: none;
-}
-.plan-3d-walk[hidden], .plan-3d-walk [hidden] { display: none; }
-.plan-3d-walk > :is(select, button) {
-  pointer-events: auto;
-  min-height: 36px;
-  padding: 4px 12px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 6px;
-  background: var(--color-bg-primary);
-  color: var(--color-text-primary);
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  box-shadow: 0 1px 4px rgba(19, 32, 26, 0.18);
-}
-.plan-3d-walk #plan-3d-marked { border-color: var(--primary-color); background: var(--primary-color); color: #fff; }
-.plan-3d-walk select { max-width: 160px; }
-.plan-3d-hint { margin: 0; padding: 4px 10px; border-radius: 6px; text-align: center; font-size: 13px; color: #fff; background: rgba(19, 32, 26, 0.72); }
-@media (pointer: coarse) { .plan-3d-walk > :is(select, button) { min-height: 44px; font-size: 1rem; } }
 /* Where someone walking through stands on the plan, and which way they look */
 .walk-marker { pointer-events: none; }
 .walk-marker path { fill: var(--primary-color); opacity: 0.3; }
@@ -4770,27 +3645,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 #layout-svg.is-over-marked, #layout-svg.is-over-marked * { cursor: pointer !important; }
 #layout-svg.is-over-marker, #layout-svg.is-over-marker * { cursor: grab !important; }
 #layout-svg.is-moving-marker, #layout-svg.is-moving-marker * { cursor: grabbing !important; }
-.stand-bar:not([hidden]) {
-  position: absolute;
-  bottom: 8px;
-  left: 8px;
-  z-index: 5;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  max-width: calc(100% - 64px); /* the check is in the other corner */
-  pointer-events: none;
-}
-.stand-bar button { flex: none; width: auto; min-height: 36px; margin: 0; padding: 0 14px; font-size: 0.875rem; pointer-events: auto; }
-@media (pointer: coarse) { .stand-bar button { min-height: 44px; } }
-.stand-bar p { margin: 0; padding: 4px 10px; border-radius: 6px; font-size: 0.8125rem; line-height: 1.35; color: var(--color-text-primary); background: color-mix(in srgb, var(--color-bg-primary) 90%, transparent); }
-@media (max-width: 768px) {
-  /* Between the floors and the check, what to do above it */
-  .stand-bar:not([hidden]) { inset-inline: 60px; bottom: 7px; flex-direction: column-reverse; max-width: none; }
-  .stand-bar p { text-align: center; }
-}
-.stand-bar p[hidden], .layout-canvas-wrapper:is(.is-measuring, .is-flattening, .is-suggesting) .stand-bar { display: none; }
 .plan-3d-note {
   position: absolute;
   inset: 50% 24px auto;
@@ -4799,364 +3653,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
   font-size: 0.875rem;
   color: var(--color-text-secondary);
   pointer-events: none;
-}
-.canvas-zoom-btn[aria-pressed="true"] {
-  border-color: var(--primary-color);
-  color: var(--primary-color);
-}
-
-/* Right Panel - Furniture Library */
-.furniture-panel {
-  width: 260px;
-  background: var(--color-bg-primary);
-  border-left: 1px solid var(--color-border-subtle);
-}
-
-.furniture-panel.is-collapsed {
-  width: 72px;
-}
-
-.furniture-panel.is-collapsed .panel-header,
-.furniture-panel.is-collapsed .selection-actions-panel,
-.furniture-panel.is-collapsed .properties-panel {
-  display: none !important;
-}
-
-.furniture-panel.is-collapsed .furniture-categories {
-  flex-direction: column;
-  align-items: center;
-  flex-wrap: nowrap;
-  padding: 8px 0;
-  gap: 4px;
-  border-bottom: none;
-}
-
-.furniture-panel.is-collapsed .category-btn {
-  width: 40px;
-  height: 40px;
-  padding: 0;
-  justify-content: center;
-}
-
-.furniture-panel.is-collapsed .category-btn span {
-  display: none;
-}
-
-.furniture-panel.is-collapsed .category-btn svg {
-  width: 16px;
-  height: 16px;
-}
-
-.furniture-panel.is-collapsed .furniture-grid {
-  grid-template-columns: 1fr;
-  padding: 8px;
-  justify-items: center;
-}
-
-.furniture-panel.is-collapsed .furniture-item {
-  width: 48px;
-  padding: 8px 4px;
-}
-
-.furniture-panel.is-collapsed .furniture-item span {
-  display: none;
-}
-
-.furniture-panel .layout-sidebar-body {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-}
-
-.panel-header {
-  padding: 16px;
-  border-bottom: 1px solid var(--color-bg-tertiary);
-}
-
-.panel-header h4 {
-  margin: 0 0 12px 0;
-  font-size: 0.9rem;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-
-#furniture-search {
-  width: 100%;
-  padding: 8px 12px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 6px;
-  font-size: 0.875rem;
-}
-
-#furniture-search:focus {
-  outline: none;
-  border-color: var(--primary-color);
-  box-shadow: var(--shadow-focus);
-}
-
-.furniture-categories {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--color-bg-tertiary);
-}
-
-.category-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 10px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--button-border-radius);
-  background: var(--color-bg-primary);
-  font-size: 0.875rem;
-  cursor: pointer;
-  transition: all 0.15s var(--ease-out);
-  color: var(--color-text-secondary);
-}
-
-.category-btn svg {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
-}
-
-.category-btn:hover {
-  border-color: var(--primary-color);
-  color: var(--primary-color);
-}
-
-.category-btn.active {
-  background: var(--primary-color);
-  border-color: var(--primary-color);
-  color: var(--color-text-inverse);
-}
-
-/* A search looks in every room, so none of them is the one shown */
-.furniture-categories.is-searching .category-btn.active:not(:hover) {
-  background: var(--color-bg-primary);
-  border-color: var(--color-border-subtle);
-  color: var(--color-text-secondary);
-}
-
-.furniture-categories.is-searching .category-btn.active:hover {
-  background: var(--color-bg-primary);
-  color: var(--primary-color);
-}
-
-.furniture-grid {
-  flex: 1;
-  overflow-y: auto;
-  padding: 12px;
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  gap: 10px;
-  align-content: start;
-}
-
-.furniture-item {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 12px 8px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 8px;
-  cursor: grab;
-  transition: all 0.15s var(--ease-out);
-  background: var(--color-bg-secondary);
-}
-
-.furniture-item:hover {
-  border-color: var(--primary-color);
-  background: var(--color-bg-primary);
-  box-shadow: 0 2px 8px rgba(20, 88, 63, 0.15);
-}
-
-.furniture-item:active {
-  cursor: grabbing;
-}
-
-.furniture-item svg,
-.furniture-item .furniture-preview {
-  width: 44px;
-  height: 44px;
-  margin-bottom: 6px;
-  color: var(--color-text-tertiary);
-}
-
-.furniture-item .furniture-preview {
-  background: var(--color-bg-tertiary);
-  border-radius: 6px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid var(--color-border-subtle);
-}
-
-.furniture-item .furniture-preview svg,
-.furniture-item .furniture-preview img {
-  width: 44px;
-  height: 44px;
-  object-fit: contain;
-}
-
-/* Furniture sets: a bigger picture, with every piece in it */
-.furniture-grid-title {
-  grid-column: 1 / -1;
-  margin: 4px 0 -2px;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-.furniture-item.is-set .furniture-preview { width: 100%; height: 72px; }
-.furniture-item.is-set .furniture-preview svg { width: 100%; height: 100%; margin: 0; padding: 6px; box-sizing: border-box; }
-.furniture-item.is-set span { text-align: center; }
-.furniture-panel.is-collapsed .furniture-grid-title { display: none; }
-.furniture-panel.is-collapsed .furniture-item.is-set .furniture-preview { height: 44px; }
-.furniture-panel.is-collapsed .furniture-item.is-set .furniture-preview svg { padding: 2px; }
-
-.furniture-item span {
-  font-size: 0.875rem;
-  color: var(--color-text-secondary);
-  text-align: center;
-}
-
-/* A room's floor and walls */
-.room-panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
-.room-panel .room-panel-head h4 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
-.room-panel .room-panel-head .secondary-btn { flex: none; width: auto; min-height: 32px; margin: 0; padding: 0 12px; font-size: 0.8125rem; }
-.room-panel #stand-here[hidden] { display: none; }
-@media (pointer: coarse) { .room-panel .room-panel-head .secondary-btn { min-height: 44px; } }
-/* Furnish this room (src/furnishRoom.js) */
-.furnish-row { display: flex; flex-wrap: wrap; gap: 8px; }
-.furnish-row select { flex: 1 1 110px; min-width: 0; min-height: 36px; padding: 6px 8px; border: 1px solid var(--color-border-primary); border-radius: 6px; background: var(--color-bg-primary); color: var(--color-text-primary); font: inherit; }
-.furnish-row .secondary-btn { flex: 1 1 140px; justify-content: center; }
-.whole-home { display: flex; flex-wrap: wrap; gap: 6px; }
-.whole-home .secondary-btn { flex: 1 1 100px; justify-content: center; min-height: 36px; padding: 0 8px; font-size: 0.8125rem; white-space: nowrap; }
-@media (pointer: coarse) { .whole-home .secondary-btn { min-height: 44px; } }
-.furnish-said { margin: 6px 0 12px; font-size: 0.8125rem; color: var(--color-text-secondary); }
-.furnish-said:empty { margin: 0 0 12px; }
-
-.finish-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 6px;
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-.finish-picked { font-weight: 400; color: var(--color-text-tertiary); }
-.finish-swatches {
-  display: grid;
-  grid-template-columns: repeat(7, 1fr);
-  gap: 6px;
-  margin-bottom: 14px;
-}
-.finish-swatch {
-  aspect-ratio: 1;
-  min-width: 0;
-  padding: 0;
-  border: 1px solid var(--color-border-primary);
-  border-radius: 6px;
-  background-size: cover;
-  cursor: pointer;
-}
-.finish-swatch--none { background: linear-gradient(to top right, transparent 47%, var(--color-status-error) 47% 53%, transparent 53%) var(--color-bg-primary); }
-.finish-swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--color-bg-secondary), 0 0 0 4px var(--primary-color); }
-.finish-swatch:focus-visible { outline: 2px solid var(--color-border-focus); outline-offset: 3px; }
-.finish-custom {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 14px;
-  font-size: 0.8125rem;
-  color: var(--color-text-secondary);
-}
-.finish-custom input { width: 44px; height: 28px; padding: 2px; border: 1px solid var(--color-border-primary); border-radius: 6px; background: none; cursor: pointer; }
-.finish-everywhere { width: 100%; justify-content: center; }
-@media (pointer: coarse) {
-  .finish-swatches { grid-template-columns: repeat(auto-fill, minmax(44px, 1fr)); }
-  .finish-custom input { height: 44px; }
-  .furnish-row select, .furnish-row .secondary-btn { min-height: 44px; }
-}
-
-/* Properties Panel */
-.properties-panel {
-  padding: 16px;
-  border-top: 1px solid var(--color-bg-tertiary);
-  background: var(--color-bg-secondary);
-}
-
-.properties-panel.hidden {
-  display: none;
-}
-
-.properties-panel h4 {
-  margin: 0 0 12px 0;
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--color-text-secondary);
-}
-
-.property-item-name {
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--color-text-primary);
-  margin-bottom: 10px;
-}
-
-.property-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.property-row label {
-  width: 60px;
-  font-size: 0.875rem;
-  color: var(--color-text-tertiary);
-}
-
-.property-row input[type="number"],
-.property-row input[type="text"] {
-  flex: 1;
-  padding: 6px 8px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: 4px;
-  font-size: 0.875rem;
-  width: 60px;
-}
-
-.property-row input[type="number"]:focus,
-.property-row input[type="text"]:focus {
-  outline: none;
-  border-color: var(--primary-color);
-}
-
-.property-row .unit-label {
-  font-size: 0.875rem;
-  color: var(--color-text-tertiary);
-  width: 20px;
-}
-
-.property-row.door-swing-actions {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 8px;
-}
-
-.property-row .door-swing-btn[hidden] { display: none; }
-.property-row select { flex: 1; min-width: 0; min-height: 32px; padding: 4px 8px; border: 1px solid var(--color-border-subtle); border-radius: 4px; font: inherit; font-size: 0.875rem; }
-@media (pointer: coarse) { .property-row :is(select, input[type="number"], input[type="text"]) { min-height: 44px; font-size: 1rem; } .property-row .door-swing-btn { min-height: 44px; } }
-.property-row.door-swing-actions .door-swing-btn {
-  width: 100%;
-  justify-content: center;
 }
 
 .delete-btn {
@@ -5182,36 +3678,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 .delete-btn svg {
   width: 14px;
   height: 14px;
-}
-
-/* Rotate Buttons */
-.rotate-buttons {
-  justify-content: center;
-  gap: 12px;
-}
-
-.rotate-btn {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 44px;
-  height: 36px;
-  background: var(--color-accent-primary-subtle);
-  border: 1px solid var(--green-200);
-  border-radius: var(--button-border-radius);
-  color: var(--green-500);
-  cursor: pointer;
-  transition: all 0.15s var(--ease-out);
-}
-
-.rotate-btn:hover {
-  background: var(--green-100);
-  border-color: var(--green-300);
-}
-
-.rotate-btn svg {
-  width: 18px;
-  height: 18px;
 }
 
 /* Rotation Handle */
@@ -5323,24 +3789,6 @@ body.layout-editor-active:has(.modal.show) .layout-editor-screen .layout-sidebar
 
 .selection-action-btn svg {
   flex-shrink: 0;
-}
-
-/* Feng Shui Button */
-.feng-shui-btn {
-  color: var(--color-status-success) !important;
-}
-
-.feng-shui-btn:hover {
-  background: rgba(22, 163, 74, 0.1) !important;
-}
-
-.feng-shui-btn-tooltip-wrap {
-  display: inline-flex;
-  cursor: not-allowed;
-}
-
-.feng-shui-btn-tooltip-wrap .feng-shui-btn:disabled {
-  pointer-events: none;
 }
 
 /* Feng Shui Panel */
@@ -6050,83 +4498,8 @@ svg.furniture-in-hand { width: 96px; height: 64px; }
   stroke-width: 2;
 }
 
-/* Mobile Responsiveness */
-@media (max-width: 1024px) {
-  .furniture-panel {
-    width: 200px;
-  }
-  
-  .furniture-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
 @media (max-width: 768px) {
   .layout-editor-btn {
-    display: none;
-  }
-  
-  .layout-editor-header {
-    flex-wrap: wrap;
-    gap: 10px;
-    padding: 10px 12px;
-  }
-  
-  .layout-editor-controls {
-    order: 3;
-    width: 100%;
-    justify-content: center;
-  }
-  
-  .layout-editor-title h2 {
-    font-size: 1rem;
-  }
-  
-  .export-dropdown .primary-btn span {
-    display: none;
-  }
-  
-  .layout-editor-content {
-    flex-direction: column;
-  }
-  
-  .layout-toolbar {
-    width: 100%;
-    flex-direction: row;
-    overflow-x: auto;
-    border-right: none;
-    border-bottom: 1px solid var(--color-border-subtle);
-  }
-
-  .layout-toolbar.is-collapsed {
-    width: 100%;
-  }
-
-  .layout-sidebar-toggle {
-    display: none;
-  }
-
-  .layout-toolbar .layout-sidebar-body {
-    flex-direction: row;
-    overflow-x: auto;
-    overflow-y: hidden;
-  }
-  
-  .tool-section {
-    flex-shrink: 0;
-    border-bottom: none;
-    border-right: 1px solid var(--color-bg-tertiary);
-  }
-  
-  .tool-list {
-    flex-direction: row;
-  }
-  
-  .floor-tool span {
-    display: none;
-  }
-  
-  .furniture-panel {
     display: none;
   }
 }
@@ -6135,58 +4508,7 @@ svg.furniture-in-hand { width: 96px; height: 64px; }
 .layout-canvas-wrapper.drag-over {
   background: rgba(20, 88, 63, 0.1);
   border: 2px dashed var(--primary-color);
-}
-
-/* Empty canvas: point people at drag-and-drop / Import. Clicks pass through to the canvas. */
-.layout-empty-hint {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: min(360px, calc(100% - 32px));
-  padding: 20px 24px;
-  text-align: center;
-  color: var(--color-text-secondary);
-  background: color-mix(in srgb, var(--color-bg-primary) 88%, transparent);
-  border: 1px dashed var(--color-border-strong);
-  border-radius: 12px;
-  pointer-events: none;
-  user-select: none;
-  z-index: 5;
-}
-.layout-empty-hint[hidden],
-.layout-canvas-wrapper.drag-over .layout-empty-hint,
-.layout-canvas-wrapper.plan-importing .layout-empty-hint {
-  display: none;
-}
-.layout-empty-hint-icon {
-  width: 24px;
-  height: 24px;
-  margin-bottom: 8px;
-  color: var(--color-text-tertiary);
-}
-.layout-empty-hint-title {
-  margin: 0 0 6px;
-  font-size: var(--font-size-base);
-  font-weight: 600;
-  color: var(--color-text-primary);
-}
-.layout-empty-hint-body {
-  margin: 0;
-  font-size: var(--font-size-sm);
-  line-height: 1.5;
-}
-
-.layout-empty-hint .secondary-btn { display: flex; width: fit-content; min-height: 40px; margin: 12px auto 0; pointer-events: auto; } /* the rest lets clicks through to draw */
-@media (pointer: coarse) { .layout-empty-hint .secondary-btn { min-height: 44px; } }
-@media (max-width: 767px), (max-height: 500px) {
-  /* Clear of the buttons over the plan's lower corners */
-  .layout-empty-hint { top: 8px; transform: translateX(-50%); padding: 10px 12px; }
-  .layout-empty-hint-icon { display: none; }
-  .layout-empty-hint-title { font-size: 0.875rem; }
-  .layout-empty-hint .secondary-btn { margin-top: 2px; }
-}
-@media (max-width: 767px) and (max-height: 600px) { .layout-empty-hint-title { display: none; } } /* room for the button only */
+} /* room for the button only */
 
 .layout-canvas-wrapper.drag-over::after {
   content: 'Drop to import';
@@ -7499,14 +5821,16 @@ a.dropdown-item {
   transform: translateX(-50%) translateY(20px);
   background: var(--color-text-primary);
   color: var(--color-text-inverse);
-  padding: 12px 20px;
-  border-radius: 8px;
-  font-size: 14px;
-  box-shadow: 0 4px 16px rgba(19, 32, 26,0.3);
+  padding: 11px 18px;
+  border-radius: 14px;
+  font-size: 15px;
+  box-shadow: 0 8px 28px rgba(19, 32, 26, 0.3);
   opacity: 0;
   transition: opacity 0.25s var(--ease-out), transform 0.25s var(--ease-out);
   z-index: 9999;
-  max-width: 360px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(420px, calc(100vw - 24px));
   text-align: center;
 }
 
@@ -7515,10 +5839,7 @@ a.dropdown-item {
   transform: translateX(-50%) translateY(0);
 }
 
-.toast-success { border-left: 4px solid var(--success-500); }
-.toast-error   { border-left: 4px solid var(--error-500); }
-
-.toast-info    { border-left: 4px solid var(--green-500); }
+.toast-error { background: var(--error-600); }
 
 /* Every toast can be closed, and lays its text out left-aligned beside the
    close button (src/toast.js adds both). */
@@ -8190,18 +6511,6 @@ body.woodworking-active .configure-actionbar,
 body.layout-editor-active .feedback-fab,
 body.woodworking-active .feedback-fab {
   display: none;
-}
-
-/* The coordinate readout wrapped to a second line once values got long
-   (`123' 11" × 45' 7"` measured 42px tall vs 21px), which grew the status bar
-   and shifted its neighbours as the pointer moved. Fixed width + nowrap, with
-   the tabular figures already applied by the type system, keeps it dead still. */
-#mouse-coords {
-  flex: 0 0 12rem;
-  width: 12rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* ────────────────────────────────────────────────────────────────
@@ -9671,7 +7980,7 @@ body:has(.region-menu.is-docked:not(.hidden)) .feedback-fab { visibility: hidden
 .plan-review-svg path { fill: none; stroke-width: 1; stroke-linecap: round; }
 .plan-review-svg text { fill: #6b7280; text-anchor: middle; dominant-baseline: middle; font-family: sans-serif; cursor: pointer; }
 .plan-review-svg text:hover { fill: #2f2b27; }
-.plan-review-svg text.is-room { fill: #7c3aed; font-weight: 600; }
+.plan-review-svg text.is-room { fill: #13201a; font-weight: 600; }
 .plan-review-svg text.is-noise-text { fill: #b9bdc4; }
 .plan-review-svg .pr-cat-wall > path { stroke: #2f2b27; stroke-width: 1.6; }
 .plan-review-svg .pr-cat-door > path { stroke: #1f9d55; stroke-width: 1.4; }
@@ -11389,7 +9698,6 @@ img.img-pending {
 .library-empty--compact .library-empty-actions {
   margin-top: 0.375rem;
 }
-.furniture-grid > .library-empty,
 .use-saved-grid > .library-empty {
   grid-column: 1 / -1;
 }
@@ -11441,127 +9749,9 @@ img.img-pending {
    properties in a sheet along the bottom. Two fingers pinch and pan
    (floorPlanEditor.js).
    ============================================================ */
-.furniture-sheet-toggle {
-  display: none;
-}
+
 
 @media (max-width: 768px) {
-  /* Header: back, name, Save, Export; then undo … feng shui and units. */
-  .layout-editor-header {
-    position: relative;
-    z-index: 100;  /* the Export menu over the plan */
-    gap: 6px;
-    padding: 8px 12px;
-    padding-top: max(8px, env(safe-area-inset-top));
-  }
-  .layout-editor-actions { display: contents; }
-  .layout-editor-title { order: 1; flex: 1 1 62%; min-width: 0; gap: 8px; }
-  .layout-editor-title-text { min-width: 0; }
-  .layout-editor-title h2 { display: none; }
-  .layout-name-display {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  #layout-save-btn { order: 2; }
-  .export-dropdown { order: 3; position: static; }  /* its menu hangs from the header: the button can wrap to either side */
-  .export-menu { right: 8px; margin-top: 0; max-width: calc(100vw - 16px); }
-  #layout-undo-btn { order: 4; }
-  #layout-redo-btn { order: 5; }
-  #layout-select-all-btn { order: 6; }
-  #layout-clear-btn { order: 7; }
-  #feng-shui-btn, .feng-shui-btn-tooltip-wrap { order: 8; }
-  .layout-editor-controls {
-    order: 9;
-    width: auto;
-    margin-left: auto;
-  }
-  .unit-control label { display: none; }
-  .layout-editor-title .back-btn,
-  .layout-editor-header .tool-btn,
-  .layout-save-primary-btn,
-  .export-dropdown .primary-btn {
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-  }
-  .export-dropdown .primary-btn { width: auto; padding: 0 10px; }
-  .unit-control select { min-height: 44px; }
-
-  /* The plan area: the content box holds the sheet, so it's the anchor. */
-  .layout-editor-content {
-    position: relative;
-    overflow: hidden;
-  }
-
-  /* Tools: one scrolling strip, icons only, 44px targets. Options (grid,
-     snap, wall thickness) stay on larger screens. */
-  .layout-toolbar,
-  .layout-toolbar.is-collapsed {
-    flex: none;
-    height: auto;
-    width: 100%;
-  }
-  .layout-toolbar .tool-section h4,
-  .layout-toolbar .tool-section--options,
-  .layout-toolbar .ref-image-controls {
-    display: none;
-  }
-
-  /* Options: a button at the end of the strip opens them as a panel over
-     the top of the plan. */
-  .layout-toolbar { position: relative; z-index: 30; overflow: visible; }
-  .layout-options-toggle {
-    display: inline-flex;
-    flex: none;
-    align-items: center;
-    justify-content: center;
-    align-self: center;
-    width: 44px;
-    height: 44px;
-    margin: 0 8px 0 auto;
-    border: 1px solid var(--color-border-subtle);
-    border-radius: var(--radius-sm);
-    background: var(--color-bg-primary);
-    color: var(--color-text-secondary);
-    cursor: pointer;
-  }
-  .layout-options-toggle svg { width: 18px; height: 18px; }
-  .image-tools-toggle { display: none; margin: 0 6px 0 auto; }
-  .image-tools-toggle + .layout-options-toggle { margin-left: 0; }
-  .layout-editor-screen:has(#image-layer .reference-image) .image-tools-toggle { display: inline-flex; }
-  .layout-options-toggle[aria-expanded="true"] {
-    background: var(--color-accent-primary-subtle);
-    border-color: var(--green-200);
-    color: var(--color-accent-primary-hover);
-  }
-  .layout-toolbar.is-options-open .tool-section--options {
-    display: block;
-    position: absolute;
-    top: calc(100% + 4px);
-    right: 8px;
-    width: min(20rem, calc(100vw - 16px));
-    padding: var(--space-3) var(--space-4);
-    background: var(--color-bg-primary);
-    border: 1px solid var(--color-border-subtle);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-md);
-  }
-  .layout-toolbar.is-image-open .ref-image-controls {
-    display: block;
-    position: absolute;
-    top: calc(100% + 4px);
-    right: 8px;
-    width: min(22rem, calc(100vw - 16px));
-    max-height: calc(100dvh - 290px);  /* down to the closed sheet, under the tallest header */
-    overflow-y: auto;
-    padding: var(--space-3) var(--space-4);
-    background: var(--color-bg-primary);
-    border: 1px solid var(--color-border-subtle);
-    border-radius: var(--radius-lg);
-    box-shadow: var(--shadow-md);
-  }
   /* Two buttons to a row; everything else the full width */
   .ref-controls-content { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .ref-controls-content > :is(h4, .ref-image-tips, .ref-scale-note, .control-row:has(label)) { grid-column: 1 / -1; margin: 0; }
@@ -11571,142 +9761,16 @@ img.img-pending {
   .ref-image-controls .control-row :is(.secondary-btn, .delete-btn) { min-height: 44px; padding: 4px 8px; white-space: normal; line-height: 1.25; }
   .ref-image-controls .control-row input[type="range"] { min-height: 44px; }
   .ref-image-tips-toggle { width: 44px; height: 44px; margin: -10px -8px -10px 0; }
-  .layout-toolbar.is-options-open .tool-section--options h4 {
-    display: block;
-    margin-bottom: var(--space-2);
-  }
-  .tool-section--options .checkbox-label {
-    min-height: 44px;
-    display: flex;
-    align-items: center;
-    gap: var(--space-3);
-  }
-  .tool-section--options .checkbox-label input { width: 20px; height: 20px; margin: 0; }
-  .tool-section--options .option-group { margin-bottom: var(--space-2); }
-  .tool-section--options input[type="range"] { width: 100%; min-height: 44px; margin: 0; }
-  /* A slider row: its label and value on one line, the slider under them. */
-  .tool-section--options .option-group:has(input[type="range"]) {
-    display: grid;
-    grid-template-columns: 1fr auto;
-    align-items: center;
-    column-gap: var(--space-2);
-  }
-  .tool-section--options .option-group:has(input[type="range"]) > label { margin: 0; }
-  .tool-section--options .option-group:has(input[type="range"]) > input { grid-column: 1 / -1; grid-row: 2; }
-  .tool-section--options .option-group:has(input[type="range"]) > span { grid-column: 2; grid-row: 1; }
-  .layout-toolbar .tool-section {
-    padding: 4px 8px;
-    border-right: 0;
-  }
-  .layout-toolbar .tool-list { gap: 2px; }
-  .layout-toolbar .floor-tool {
-    min-width: 44px;
-    min-height: 44px;
-    justify-content: center;
-    padding: 0;
-  }
-
-  /* The plan takes what's left, above the closed sheet's bar. */
-  .layout-canvas-container {
-    flex: 1 1 auto;
-    min-height: 0;
-    margin-bottom: 56px;
-  }
   .layout-canvas-wrapper {
     margin: 8px;
     margin-left: 33px;
     margin-top: 33px;
   }
-  .canvas-status {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    gap: 6px 12px;
-    min-width: 0;
-    padding: 6px 8px;
-  }
-  .canvas-status-start,
-  .canvas-status-end { gap: 12px; }
-  #mouse-coords { display: none; }          /* no pointer to follow */
-  .canvas-status .my-layouts-toggle span { display: none; }
-  .canvas-status .my-layouts-toggle,
-  .canvas-zoom-btn {
-    min-width: 44px;
-    min-height: 44px;
-    justify-content: center;
-  }
-  .canvas-status #zoom-level { display: none; }  /* so the bar stays one row */
-  .layout-empty-hint-body { display: none; }  /* drag-and-drop is a desktop thing */
-
-  /* 3D: under the plan, and it clears the sheet's bar in the plan's place. */
-  .layout-canvas-container:has(+ .plan-3d:not([hidden])) { flex-basis: 0; margin-bottom: 0; }
   .plan-3d {
     margin-bottom: 56px;
     border-left: 0;
     border-top: 1px solid var(--color-border-subtle);
   }
-  .plan-3d-bar { padding: 4px 8px; }
-  .plan-3d-bar:has(#plan-3d-all:not([hidden])) h3 { visibility: hidden; }  /* no room for it as well */
-
-  /* Furniture: a sheet, closed to a bar, opened to most of the plan. */
-  .furniture-panel,
-  .furniture-panel.is-collapsed {
-    display: flex;
-    position: absolute;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    width: auto;
-    height: auto;
-    max-height: 56px;
-    z-index: 20;
-    border-left: 0;
-    border-top: 1px solid var(--color-border-subtle);
-    border-radius: 16px 16px 0 0;
-    box-shadow: 0 -6px 24px rgba(19, 32, 26, 0.12);
-    padding-bottom: env(safe-area-inset-bottom);
-    transition: max-height 0.25s var(--ease-out);
-  }
-  .furniture-panel.is-sheet-open { max-height: 65%; }
-  .furniture-panel:not(.is-sheet-open) .layout-sidebar-body { display: none; }
-  .furniture-panel .layout-sidebar-toggle { display: none; }
-  .furniture-sheet-toggle {
-    position: relative;
-    flex: none;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    width: 100%;
-    min-height: 56px;
-    padding: 12px 16px 8px;
-    border: 0;
-    background: none;
-    color: var(--color-text-primary);
-    font: inherit;
-    font-weight: 600;
-    cursor: pointer;
-  }
-  .furniture-sheet-grabber {
-    position: absolute;
-    top: 6px;
-    left: 50%;
-    width: 36px;
-    height: 4px;
-    margin-left: -18px;
-    border-radius: 999px;
-    background: var(--color-border-primary, var(--color-border-subtle));
-  }
-  .furniture-sheet-toggle svg { transition: transform 0.2s var(--ease-out); }
-  .furniture-panel.is-sheet-open .furniture-sheet-toggle svg { transform: rotate(180deg); }
-  .furniture-panel .layout-sidebar-body {
-    overflow-y: auto;
-    padding-bottom: 12px;
-  }
-  .furniture-panel .furniture-grid {
-    grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
-  }
-  .furniture-panel .category-btn { min-height: 40px; }
 
   /* Hover tooltips stick after a tap on touch screens; the buttons have labels. */
   .layout-editor-screen [data-tooltip]::after { display: none; }
@@ -11743,24 +9807,18 @@ img.img-pending {
 
   .feedback-fab,
   .close-modal-btn,
-  .tool-hint-btn,
-  .layout-save-primary-btn,
   #results-section .design-history-thumb {
     min-width: var(--tap-target-min);
     min-height: var(--tap-target-min);
   }
 
-  .close-modal-btn,
-  .tool-hint-btn {
+  .close-modal-btn {
     align-items: center;
     justify-content: center;
   }
 
   /* Screens that size their own buttons more specifically. */
-  .layout-editor-actions > .tool-btn,
-  .layout-editor-actions > .layout-save-primary-btn,
-  .layout-editor-actions > .export-dropdown .primary-btn,
-  #results-section .primary-btn,
+    #results-section .primary-btn,
   #results-section .secondary-btn,
   #results-section .results-header-actions > .secondary-btn,
   #results-section #regenerate-btn,
@@ -11792,59 +9850,6 @@ img.img-pending {
 /* A landscape phone: little height, so the header gives some back. */
 @media (max-height: 500px) and (orientation: landscape) {
   main { padding-top: var(--space-3); }
-}
-
-/* A landscape phone in the floor plan: the desktop layout, with a slimmer
-   header so the plan keeps most of the little height there is. */
-@media (min-width: 769px) and (max-height: 500px) and (pointer: coarse) {
-  .layout-editor-header {
-    padding: 6px 16px;
-    padding-left: max(16px, env(safe-area-inset-left, 0px));
-  }
-  .layout-editor-title h2 { display: none; }
-  .layout-editor-header { gap: 8px; }
-  .layout-editor-actions { gap: 4px; }
-  .unit-control label { display: none; }
-}
-
-/* The floor plan's panel edge buttons show on hover. A touch screen has no
-   hover, so there they're always shown, and big enough for a finger. */
-@media (hover: none) and (min-width: 769px) {
-  .layout-sidebar-toggle {
-    opacity: 1;
-    visibility: visible;
-    pointer-events: auto;
-    width: var(--tap-target-min);
-    height: var(--tap-target-min);
-  }
-  /* Just outside the panel, so they don't cover its tools. */
-  .layout-sidebar-toggle--left { transform: translateX(100%); }
-  .layout-sidebar-toggle--right { transform: translateX(-100%); }
-}
-
-/* The floor plan's desktop layout on a touch screen (a tablet, or a phone on
-   its side): the same 44px minimum as everywhere else. */
-@media (pointer: coarse) {
-  .layout-editor-title .back-btn,
-  .layout-editor-header .tool-btn,
-  .canvas-zoom-btn,
-  .category-btn {
-    min-width: var(--tap-target-min);
-    min-height: var(--tap-target-min);
-  }
-  .unit-control select,
-  .floor-tool,
-  .my-layouts-toggle,
-  .tool-section--options .checkbox-label,
-  .tool-section--options input[type="range"] {
-    min-height: var(--tap-target-min);
-  }
-  .layout-editor-title .back-btn,
-  .canvas-zoom-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
 }
 
 /* Woodworking's desktop layout on a touch screen. */
@@ -12421,7 +10426,7 @@ img.img-pending {
   padding-top: 22px;
   box-sizing: border-box;
   background:
-    radial-gradient(closest-side, var(--color-bg-primary) 80%, transparent 81%),
+    radial-gradient(closest-side, var(--fsr-hole, var(--color-bg-primary)) 80%, transparent 81%),
     conic-gradient(var(--fsr-color) calc(var(--fsr-pct) * 1%), var(--color-border-subtle) 0);
 }
 .fsr-ring-num {
@@ -13555,7 +11560,7 @@ html.combined-composer #results-section.has-selection .results-live-hint { displ
 }
 
 /* ── Options of a plan, and comparing them (src/planCompareDialog.js) ────── */
-.my-layouts-options { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-bottom: var(--space-3); }
+
 .my-layouts-try { flex-basis: 100%; }
 .my-layouts-try p { margin: var(--space-1) 0 0; font-size: 0.875rem; color: var(--color-text-tertiary); }
 .modal .plan-compare-content { width: min(100%, 1120px); max-width: 1120px; }

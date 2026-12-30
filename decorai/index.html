@@ -15,6 +15,8 @@
     <link rel="stylesheet" href="/src/shell.css">
     <link rel="stylesheet" href="/src/home.css">
     <link rel="stylesheet" href="/src/options.css">
+    <link rel="stylesheet" href="/src/editor.css">
+    <link rel="stylesheet" href="/src/dialogs.css">
     <!-- Opened on another screen: home stays out of sight until that one is up
          (main.js, finishStarting). The timer is for a server that never answers. -->
     <script>
@@ -797,193 +799,170 @@
 
     <!-- Layout Editor Screen -->
     <div class="layout-editor-screen hidden" id="layout-editor-screen" data-density="tool">
-        <div class="layout-editor-header">
+        <div class="editor-scrim" id="editor-scrim"></div>
+        <header class="layout-editor-header">
             <div class="layout-editor-title">
-                <button type="button" id="layout-editor-back-btn" class="back-btn" data-tooltip="Back to DecorAIt" aria-label="Back to DecorAIt (close floor plan editor)">
-                    <i data-feather="arrow-left"></i>
+                <button type="button" id="layout-editor-back-btn" class="editor-icon-btn" data-tooltip="Back to DecorAIt" aria-label="Back to DecorAIt (close floor plan editor)">
+                    <i data-feather="chevron-left"></i>
                 </button>
-                <div class="layout-editor-title-text">
-                    <h2>Floor Plan Editor</h2>
-                    <span id="layout-name-display" class="layout-name-display" contenteditable="true" title="Click to edit layout name"></span>
+                <!-- The plan's name opens what can be done with the whole plan. Rename makes the name itself editable. -->
+                <div class="plan-title" id="plan-title">
+                    <div class="plan-title-text">
+                        <span id="layout-name-display" class="layout-name-display" role="textbox" aria-label="Layout name" spellcheck="false"></span>
+                        <span id="plan-status" class="plan-status" role="status"></span>
+                    </div>
+                    <i data-feather="chevron-down" aria-hidden="true"></i>
+                    <button type="button" id="plan-menu-btn" class="plan-title-btn" aria-expanded="false" aria-controls="plan-menu" aria-label="Plan menu: open, start, rename or clear a layout"></button>
                 </div>
+                <div class="editor-menu" id="plan-menu" role="group" aria-label="Plan" hidden>
+                    <div class="menu-group">
+                        <button type="button" id="my-layouts-toggle" class="menu-row" aria-label="Open My layouts: load or manage floor plans saved to your account"><i data-feather="folder" aria-hidden="true"></i><span>My layouts</span></button>
+                        <button type="button" id="new-layout-btn" class="menu-row"><i data-feather="file-plus" aria-hidden="true"></i><span>New layout</span></button>
+                        <button type="button" id="menu-starters-btn" class="menu-row"><i data-feather="home" aria-hidden="true"></i><span>Start from a ready-made plan</span></button>
+                        <button type="button" id="import-floor-plan-btn" class="menu-row"><i data-feather="upload" aria-hidden="true"></i><span>Import a plan<small>PDF, CAD or a picture</small></span></button>
+                    </div>
+                    <div class="menu-group">
+                        <button type="button" id="plan-rename-btn" class="menu-row"><i data-feather="edit-2" aria-hidden="true"></i><span>Rename</span></button>
+                        <button type="button" id="plan-option-btn" class="menu-row"><i data-feather="copy" aria-hidden="true"></i><span>Try another version<small>Makes a copy to change</small></span></button>
+                        <button type="button" id="layout-select-all-btn" class="menu-row"><i data-feather="check-square" aria-hidden="true"></i><span>Select everything</span><kbd>⌘A</kbd></button>
+                    </div>
+                    <div class="menu-group">
+                        <button type="button" id="layout-clear-btn" class="menu-row is-danger"><i data-feather="trash-2" aria-hidden="true"></i><span><span id="layout-clear-text">Clear the plan</span></span></button>
+                    </div>
+                </div>
+                <input type="file" id="import-floor-plan-input" accept=".dxf,.dwg,.pdf,application/pdf,image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg" hidden>
             </div>
-            <div class="layout-editor-controls">
-                <div class="unit-control">
-                    <label>Units:</label>
-                    <select id="unit-select">
-                        <option value="ft" selected>Feet</option>
-                        <option value="m">Meters</option>
-                    </select>
-                </div>
+            <div class="editor-seg view-seg" role="group" aria-label="View">
+                <button type="button" id="plan-only-btn" aria-pressed="true">Plan</button>
+                <button type="button" id="plan-3d-btn" aria-pressed="false" aria-label="Plan and 3D"><span class="wide">Plan and </span>3D</button>
             </div>
             <div class="layout-editor-actions">
-                <button type="button" id="layout-undo-btn" class="tool-btn" data-tooltip="Undo" aria-label="Undo last change (Ctrl+Z or ⌘Z)">
-                    <i data-feather="rotate-ccw"></i>
-                </button>
-                <button type="button" id="layout-redo-btn" class="tool-btn" data-tooltip="Redo" aria-label="Redo (Ctrl+Y or ⌘⇧Z)">
-                    <i data-feather="rotate-cw"></i>
-                </button>
-                <button type="button" id="layout-select-all-btn" class="tool-btn" data-tooltip="Select all" aria-label="Select all walls, furniture, and labels (Ctrl+A)">
-                    <i data-feather="check-square"></i>
-                </button>
-                <button type="button" id="layout-clear-btn" class="tool-btn" data-tooltip="Clear layout" aria-label="Clear the entire floor plan (walls, furniture, labels)">
-                    <i data-feather="trash-2"></i>
-                </button>
-                <button type="button" id="feng-shui-btn" class="tool-btn feng-shui-btn" data-tooltip="Feng Shui" aria-label="Analyze drawn layout with Feng Shui (walls and furniture)">
-                    <i data-feather="compass"></i>
-                </button>
-                <button type="button" id="layout-save-btn" class="layout-save-primary-btn" data-tooltip="Save" aria-label="Save layout to your account">
-                    <i data-feather="save"></i>
-                </button>
-                <div class="export-dropdown">
-                    <button type="button" id="layout-export-btn" class="primary-btn" data-tooltip="Export" aria-label="Export a PDF, PNG or SVG, or save layout as a file">
-                        <i data-feather="download"></i>
-                        <span>Export</span>
-                        <i data-feather="chevron-down" class="dropdown-arrow"></i>
-                    </button>
-                    <div class="export-menu" id="export-menu">
-                        <!-- Shown only when the server offers plan links (/api/config). -->
-                        <div class="export-buttons" id="share-plan-row" hidden>
-                            <button type="button" id="share-plan-btn" data-tooltip="A page anyone can open to look around the plan" aria-label="Share a view-only link to this floor plan">Share a link</button>
-                        </div>
-                        <div class="export-option">
-                            <label for="export-paper">Paper
-                                <select id="export-paper">
-                                    <option value="letter">Letter</option>
-                                    <option value="tabloid">Tabloid (11 × 17 in)</option>
-                                    <option value="a4">A4</option>
-                                    <option value="a3">A3</option>
-                                </select>
-                            </label>
-                        </div>
-                        <div class="export-option">
-                            <label>
-                                <input type="checkbox" id="export-opening-sizes" checked>
-                                List door and window sizes
-                            </label>
-                        </div>
-                        <div class="export-buttons export-pdf">
-                            <button type="button" id="materials-btn" data-tooltip="How much flooring, paint and trim to buy" aria-label="List how much flooring, paint and trim each room needs">Materials list</button>
-                            <button type="button" id="export-pdf-btn" data-tooltip="Every floor, drawn to scale to print" aria-label="Export every floor as a PDF drawn to scale">PDF to scale</button>
-                            <button type="button" id="export-presentation-btn" data-tooltip="A cover, the plans and your renders, to show someone" aria-label="Export a presentation as a PDF: a cover, the floor plans, and your renders with their floors and wall colors">Presentation PDF</button>
-                        </div>
-                        <div class="export-option">
-                            <label>
-                                <input type="checkbox" id="export-include-dimensions">
-                                Include dimensions
-                            </label>
-                        </div>
-                        <div class="export-buttons">
-                            <button type="button" id="export-png-btn" data-tooltip="Export as PNG image" aria-label="Export the current view as a PNG image">Export as PNG</button>
-                            <button type="button" id="export-svg-btn" data-tooltip="Export as SVG" aria-label="Export the floor plan as SVG">Export as SVG</button>
-                            <button type="button" id="export-layout-file-btn" data-tooltip="Save layout file" aria-label="Download layout as a .decorait-layout.json file">Save layout as file</button>
-                            <button type="button" id="generate-3d-room-btn" data-tooltip="Photoreal render of one room, built from the whole floor plan" aria-label="Render a room: a photoreal view of one room built from the floor plan">Render a room</button>
-                            <button type="button" id="render-all-btn" data-tooltip="Photoreal renders of the whole home, in one style" aria-label="Render every room: photoreal views of the whole home in one style">Render every room</button>
-                            <button type="button" id="compare-styles-btn" data-tooltip="One room in several styles, side by side" aria-label="Compare styles: photoreal views of one room in several styles, side by side">Compare styles</button>
-                        </div>
+                <button type="button" id="layout-undo-btn" class="editor-icon-btn" data-tooltip="Undo" aria-label="Undo" aria-disabled="true"><i data-feather="corner-up-left"></i></button>
+                <button type="button" id="layout-redo-btn" class="editor-icon-btn" data-tooltip="Redo" aria-label="Redo" aria-disabled="true"><i data-feather="corner-up-right"></i></button>
+                <button type="button" id="layout-render-btn" class="editor-btn" aria-expanded="false" aria-controls="render-menu">Render<i data-feather="chevron-down" aria-hidden="true"></i></button>
+                <div class="editor-menu editor-menu--end" id="render-menu" role="group" aria-label="Render" hidden>
+                    <div class="menu-group">
+                        <button type="button" id="generate-3d-room-btn" class="menu-row"><span>Render a room<small>A photoreal view of one room</small></span></button>
+                        <button type="button" id="render-all-btn" class="menu-row"><span>Render every room<small>The whole home in one style</small></span></button>
+                        <button type="button" id="compare-styles-btn" class="menu-row"><span>Compare styles<small>One room, side by side</small></span></button>
                     </div>
                 </div>
+                <button type="button" id="layout-export-btn" class="editor-btn" aria-expanded="false" aria-controls="export-menu">Export<i data-feather="chevron-down" aria-hidden="true"></i></button>
+                <div class="editor-menu editor-menu--end" id="export-menu" role="group" aria-label="Export" hidden>
+                    <!-- Shown only when the server offers plan links (/api/config). -->
+                    <div class="menu-group" id="share-plan-row" hidden>
+                        <button type="button" id="share-plan-btn" class="menu-row"><i data-feather="link" aria-hidden="true"></i><span>Share a link<small>Anyone can look around, not edit</small></span></button>
+                    </div>
+                    <h3 class="menu-title">Print</h3>
+                    <div class="menu-group">
+                        <button type="button" id="export-pdf-btn" class="menu-row"><span>PDF to scale<small>Every floor, ready to print</small></span></button>
+                        <button type="button" id="export-presentation-btn" class="menu-row"><span>Presentation<small>A cover, the plans and your renders</small></span></button>
+                        <button type="button" id="materials-btn" class="menu-row"><span>Materials list<small>Flooring, paint and trim to buy</small></span></button>
+                        <label class="menu-row" for="export-paper"><span>Paper</span>
+                            <select id="export-paper">
+                                <option value="letter">Letter</option>
+                                <option value="tabloid">Tabloid (11 × 17 in)</option>
+                                <option value="a4">A4</option>
+                                <option value="a3">A3</option>
+                            </select>
+                        </label>
+                        <label class="menu-row"><span>List door and window sizes</span><input type="checkbox" class="switch" id="export-opening-sizes" checked></label>
+                    </div>
+                    <h3 class="menu-title">Save a file</h3>
+                    <div class="menu-group">
+                        <button type="button" id="export-png-btn" class="menu-row"><span>Picture (PNG)</span></button>
+                        <button type="button" id="export-svg-btn" class="menu-row"><span>Drawing (SVG)</span></button>
+                        <label class="menu-row"><span>Include wall lengths</span><input type="checkbox" class="switch" id="export-include-dimensions"></label>
+                        <button type="button" id="export-layout-file-btn" class="menu-row"><span>DecorAIt layout file<small>To open again later</small></span></button>
+                    </div>
+                </div>
+                <button type="button" id="layout-save-btn" class="editor-btn editor-btn--main" data-tooltip="Save to your account (⌘S)">Save</button>
             </div>
-        </div>
+        </header>
         
         <div class="layout-editor-content">
-            <!-- Left Toolbar -->
+            <!-- Left: the tools, and the settings that open in their place. On a phone, a row along the bottom. -->
             <div class="layout-toolbar layout-sidebar" id="layout-toolbar">
                 <div class="layout-sidebar-body" id="layout-toolbar-body">
-                <div class="tool-section tool-section--tools">
-                    <h4>Tools</h4>
+                <div class="tool-section tool-section--tools" role="group" aria-label="Tools">
                     <div class="tool-list">
-                        <button type="button" class="floor-tool active" data-tool="select" data-tooltip="Select &amp; move (V)" aria-label="Select and move items (V)">
-                            <i data-feather="mouse-pointer"></i>
-                            <span>Select</span>
-                        </button>
-                        <button type="button" class="floor-tool" data-tool="wall" data-tooltip="Draw walls (W)" aria-label="Draw walls by clicking two points (W)">
-                            <i data-feather="edit-3"></i>
-                            <span>Draw Walls</span>
-                        </button>
-                        <button type="button" class="floor-tool" data-tool="room" data-tooltip="Draw room (R)" aria-label="Draw a rectangular room (R)">
-                            <i data-feather="square"></i>
-                            <span>Draw Room</span>
-                        </button>
-                        <button type="button" class="floor-tool" data-tool="door" data-tooltip="Add door (D)" aria-label="Place a door—click a wall, or drag along it to set the width. Off the walls, click two points (D)">
-                            <i data-feather="log-in"></i>
-                            <span>Door</span>
-                        </button>
-                        <button type="button" class="floor-tool" data-tool="window" data-tooltip="Add window" aria-label="Place a window—click a wall, or drag along it to set the width. Off the walls, click two points">
-                            <i data-feather="columns"></i>
-                            <span>Window</span>
-                        </button>
-                        <button type="button" class="floor-tool" data-tool="garage" data-tooltip="Add garage door" aria-label="Place a garage door—click a wall, or drag along it to set the width. Off the walls, click two points">
-                            <i data-feather="grid"></i>
-                            <span>Garage</span>
-                        </button>
-                        <button type="button" class="floor-tool" data-tool="curve" data-tooltip="Curve wall" aria-label="Curve a corner between two walls by clicking the corner and dragging">
-                            <i data-feather="git-pull-request"></i>
-                            <span>Curve</span>
-                        </button>
-                        <button type="button" class="floor-tool" data-tool="stairs" data-tooltip="Add stairs (S)" aria-label="Draw stairs by dragging a rectangle (S)">
-                            <i data-feather="trending-up"></i>
-                            <span>Stairs</span>
-                        </button>
-                        <button type="button" class="floor-tool" data-tool="label" data-tooltip="Add label (L)" aria-label="Add a text label on the plan (L)">
-                            <i data-feather="type"></i>
-                            <span>Label</span>
-                        </button>
+                        <button type="button" class="floor-tool active" data-tool="select" data-tooltip="Select" aria-label="Select and move items (V)"><i data-feather="mouse-pointer" aria-hidden="true"></i><span>Select</span><kbd>V</kbd></button>
+                    </div>
+                    <div class="tool-list">
+                        <button type="button" class="floor-tool" data-tool="wall" data-tooltip="Wall" aria-label="Draw walls by clicking two points (W)"><i data-feather="edit-3" aria-hidden="true"></i><span>Wall</span><kbd>W</kbd></button>
+                        <button type="button" class="floor-tool" data-tool="room" data-tooltip="Room" aria-label="Draw a rectangular room (R)"><i data-feather="square" aria-hidden="true"></i><span>Room</span><kbd>R</kbd></button>
+                        <button type="button" class="floor-tool" data-tool="curve" data-tooltip="Curve a corner" aria-label="Curve a corner between two walls by clicking the corner and dragging (C)"><i data-feather="git-pull-request" aria-hidden="true"></i><span>Curve<span class="wide"> a corner</span></span><kbd>C</kbd></button>
+                    </div>
+                    <div class="tool-list">
+                        <button type="button" class="floor-tool" data-tool="door" data-tooltip="Door" aria-label="Place a door: click a wall, or drag along it to set the width. Off the walls, click two points (D)"><i data-feather="log-in" aria-hidden="true"></i><span>Door</span><kbd>D</kbd></button>
+                        <button type="button" class="floor-tool" data-tool="window" data-tooltip="Window" aria-label="Place a window: click a wall, or drag along it to set the width. Off the walls, click two points (N)"><i data-feather="columns" aria-hidden="true"></i><span>Window</span><kbd>N</kbd></button>
+                        <button type="button" class="floor-tool" data-tool="garage" data-tooltip="Garage door" aria-label="Place a garage door: click a wall, or drag along it to set the width. Off the walls, click two points (G)"><i data-feather="grid" aria-hidden="true"></i><span>Garage<span class="wide"> door</span></span><kbd>G</kbd></button>
+                        <button type="button" class="floor-tool" data-tool="stairs" data-tooltip="Stairs" aria-label="Draw stairs by dragging a rectangle (S)"><i data-feather="trending-up" aria-hidden="true"></i><span>Stairs</span><kbd>S</kbd></button>
+                        <button type="button" class="floor-tool" data-tool="label" data-tooltip="Label" aria-label="Add a text label on the plan (L)"><i data-feather="type" aria-hidden="true"></i><span>Label</span><kbd>L</kbd></button>
                     </div>
                 </div>
-                
-                <!-- Phones only: the strip has no room for Options, so this opens
-                     them as a panel over the plan (floorPlanEditor.js, initOptionsPanel). -->
-                <button type="button" id="image-tools-toggle" class="layout-options-toggle image-tools-toggle" aria-expanded="false" aria-label="Image: scale, straighten, snapping and opacity">
-                    <i data-feather="image" aria-hidden="true"></i>
-                </button>
-                <button type="button" id="layout-options-toggle" class="layout-options-toggle" aria-expanded="false" aria-controls="layout-options-panel" aria-label="Options: grid, snapping, dimensions, wall thickness and ceiling height">
-                    <i data-feather="sliders" aria-hidden="true"></i>
-                </button>
-                <div class="tool-section tool-section--options" id="layout-options-panel">
-                    <h4>Options</h4>
-                    <div class="option-group whole-plan" role="group" aria-label="The whole plan, on every floor">
-                        <button type="button" id="plan-flip-btn" class="secondary-btn" data-tooltip="Mirror the whole plan" aria-label="Flip the whole plan left to right">Flip plan</button>
-                        <button type="button" id="plan-turn-btn" class="secondary-btn" data-tooltip="Turn the whole plan" aria-label="Turn the whole plan a quarter clockwise">Turn plan</button>
+                <div class="tool-list tool-list--plan" id="plan-tools">
+                    <button type="button" id="furnish-all-btn" class="menu-row" data-tooltip="Furnish every room"><i data-feather="archive" aria-hidden="true"></i><span>Furnish every room</span></button>
+                        <button type="button" id="home-style-btn" class="menu-row" data-tooltip="Home style"><i data-feather="droplet" aria-hidden="true"></i><span>Home style</span></button>
+                        <button type="button" id="feng-shui-btn" class="menu-row" data-tooltip="Feng Shui"><i data-feather="compass" aria-hidden="true"></i><span>Feng Shui</span></button>
+                    <button type="button" id="layout-options-toggle" class="menu-row" data-tooltip="View and settings" aria-expanded="false" aria-controls="layout-options-panel"><i data-feather="sliders" aria-hidden="true"></i><span>View and settings</span><i data-feather="chevron-right" class="row-chevron" aria-hidden="true"></i></button>
+                </div>
+                <div class="layout-options" id="layout-options-panel" role="group" aria-labelledby="layout-options-title" hidden>
+                    <div class="editor-panel-head">
+                        <button type="button" id="layout-options-back" class="panel-back" aria-label="Back to the tools"><i data-feather="chevron-left" aria-hidden="true"></i></button>
+                        <h2 id="layout-options-title">View and settings</h2>
                     </div>
-                    <div class="option-group whole-home">
-                        <button type="button" id="furnish-all-btn" class="secondary-btn" data-tooltip="Fill the empty rooms on this floor">Furnish every room</button>
-                        <button type="button" id="home-style-btn" class="secondary-btn" data-tooltip="Floors and wall colors for the whole home">Home style</button>
+                    <div class="editor-list">
+                        <label class="menu-row"><span>Grid</span><input type="checkbox" class="switch" id="show-grid" checked></label>
+                        <label class="menu-row"><span>Wall lengths</span><input type="checkbox" class="switch" id="show-dimensions" checked></label>
+                        <label class="menu-row"><span>Rulers</span><input type="checkbox" class="switch" id="show-rulers"></label>
                     </div>
-                    <div class="option-group">
-                        <label class="checkbox-label">
-                            <input type="checkbox" id="show-grid" checked>
-                            <span>Show Grid</span>
+                    <div class="editor-list">
+                        <label class="menu-row"><span>Snap to grid</span><input type="checkbox" class="switch" id="snap-to-grid" checked></label>
+                        <div class="menu-row menu-row--range" id="snap-threshold-row">
+                            <label for="snap-threshold">Snap from</label><span id="snap-threshold-value">10px</span>
+                            <input type="range" id="snap-threshold" min="4" max="24" value="10">
+                        </div>
+                    </div>
+                    <div class="editor-list">
+                        <label class="menu-row" for="unit-select"><span>Units</span>
+                            <select id="unit-select">
+                                <option value="ft" selected>Feet</option>
+                                <option value="m">Meters</option>
+                            </select>
                         </label>
+                        <div class="menu-row menu-row--range">
+                            <label for="wall-thickness">Wall thickness</label><span id="wall-thickness-value">4.5"</span>
+                            <input type="range" id="wall-thickness" min="3" max="12" step="0.5" value="4.5">
+                        </div>
+                        <!-- How high this floor's ceiling is; empty is the usual -->
+                        <label class="menu-row" for="ceiling-height"><span id="ceiling-height-label">Ceiling height</span><input type="text" id="ceiling-height" placeholder="8' 6&quot;" autocomplete="off" spellcheck="false"></label>
                     </div>
-                    <div class="option-group">
-                        <label class="checkbox-label">
-                            <input type="checkbox" id="snap-to-grid" checked>
-                            <span>Snap to Grid</span>
-                        </label>
-                    </div>
-                    <div class="option-group snap-threshold-row" id="snap-threshold-row">
-                        <label>Snap threshold</label>
-                        <input type="range" id="snap-threshold" min="4" max="24" value="10">
-                        <span id="snap-threshold-value">10px</span>
-                    </div>
-                    <div class="option-group">
-                        <label class="checkbox-label">
-                            <input type="checkbox" id="show-dimensions" checked>
-                            <span>Show Dimensions</span>
-                        </label>
-                    </div>
-                    <div class="option-group">
-                        <label>Wall Thickness</label>
-                        <input type="range" id="wall-thickness" min="3" max="12" step="0.5" value="4.5">
-                        <span id="wall-thickness-value">4.5"</span>
-                    </div>
-                    <!-- How high this floor's ceiling is; empty is the usual -->
-                    <div class="option-group">
-                        <label for="ceiling-height" id="ceiling-height-label">Ceiling Height</label>
-                        <input type="text" id="ceiling-height" placeholder="8' 6&quot;" autocomplete="off" spellcheck="false">
+                    <div class="editor-list" role="group" aria-label="The whole plan, on every floor">
+                        <button type="button" id="plan-flip-btn" class="menu-row"><i data-feather="repeat" aria-hidden="true"></i><span>Flip the whole plan</span></button>
+                        <button type="button" id="plan-turn-btn" class="menu-row"><i data-feather="rotate-cw" aria-hidden="true"></i><span>Turn the whole plan</span></button>
                     </div>
                 </div>
+                </div>
+                <!-- Phones: under the tools -->
+                <div class="dock-actions">
+                    <button type="button" id="furniture-sheet-toggle" class="editor-btn" aria-expanded="false" aria-controls="furniture-panel-body"><i data-feather="archive" aria-hidden="true"></i>Furniture</button>
+                    <button type="button" id="image-tools-toggle" class="editor-btn image-tools-toggle" aria-expanded="false" aria-label="Image: scale, straighten, snapping and opacity"><i data-feather="image" aria-hidden="true"></i>Image</button>
+                    <button type="button" id="more-menu-btn" class="editor-btn" aria-expanded="false" aria-controls="more-menu"><i data-feather="more-horizontal" aria-hidden="true"></i>More</button>
+                </div>
+                <div class="editor-menu" id="more-menu" role="group" aria-label="More" hidden>
+                    <div class="menu-group">
+                        <button type="button" class="menu-row" data-press="furnish-all-btn"><i data-feather="archive" aria-hidden="true"></i><span>Furnish every room</span></button>
+                        <button type="button" class="menu-row" data-press="home-style-btn"><i data-feather="droplet" aria-hidden="true"></i><span>Home style</span></button>
+                        <button type="button" class="menu-row" data-press="feng-shui-btn"><i data-feather="compass" aria-hidden="true"></i><span>Feng Shui</span></button>
+                    </div>
+                    <div class="menu-group">
+                        <button type="button" class="menu-row" data-press="layout-render-btn"><i data-feather="camera" aria-hidden="true"></i><span>Render</span></button>
+                        <button type="button" class="menu-row" data-press="layout-export-btn"><i data-feather="share" aria-hidden="true"></i><span>Export and share</span></button>
+                    </div>
+                    <div class="menu-group">
+                        <button type="button" class="menu-row" data-press="layout-options-toggle"><i data-feather="sliders" aria-hidden="true"></i><span>View and settings</span></button>
+                    </div>
                 </div>
                 <button type="button" id="layout-toolbar-toggle" class="layout-sidebar-toggle layout-sidebar-toggle--left" aria-expanded="true" aria-controls="layout-toolbar-body" aria-label="Collapse tools panel">
                     <i data-feather="chevron-left" class="layout-sidebar-toggle-icon" aria-hidden="true"></i>
@@ -1074,64 +1053,49 @@
                     <div class="layout-empty-hint" id="layout-empty-hint" role="note">
                         <i data-feather="upload" class="layout-empty-hint-icon" aria-hidden="true"></i>
                         <p class="layout-empty-hint-title">Start drawing, or bring in a floor plan</p>
-                        <p class="layout-empty-hint-body">Drag a PDF, a CAD (DXF) file or a picture (PNG or JPG) onto the canvas, or use <strong>Import</strong> below, and we’ll try to convert it into an editable layout.</p>
-                        <button type="button" id="empty-starters-btn" class="secondary-btn">Start from a ready-made plan</button>
+                        <p class="layout-empty-hint-body">Drop a PDF, a CAD (DXF) file or a picture here and we’ll turn it into a layout you can edit.</p>
+                        <div class="layout-empty-hint-actions">
+                            <button type="button" id="empty-starters-btn" class="secondary-btn">Start from a ready-made plan</button>
+                            <button type="button" id="empty-import-btn" class="secondary-btn">Import a plan</button>
+                        </div>
                     </div>
                 </div>
+                <!-- Over the plan's bottom corners -->
                 <div class="canvas-status">
-                    <div class="canvas-status-left">
-                        <button type="button" id="my-layouts-toggle" class="my-layouts-toggle" aria-label="Open My layouts—load or manage floor plans saved to your account">
-                            <i data-feather="folder"></i>
-                            <span>My layouts</span>
-                        </button>
-                        <button type="button" id="new-layout-btn" class="my-layouts-toggle" aria-label="New layout" data-tooltip="Start a new, empty layout">
-                            <i data-feather="file-plus" aria-hidden="true"></i>
-                            <span>New layout</span>
-                        </button>
-                        <button type="button" id="import-floor-plan-btn" class="my-layouts-toggle" aria-label="Import a floor plan: DXF, PDF, PNG or JPG converts to an editable layout; SVG adds a reference image">
-                            <i data-feather="upload"></i>
-                            <span>Import</span>
-                        </button>
-                        <input type="file" id="import-floor-plan-input" accept=".dxf,.dwg,.pdf,application/pdf,image/png,image/jpeg,image/webp,image/svg+xml,.png,.jpg,.jpeg,.webp,.svg" hidden>
+                    <div class="plan-pill canvas-status-left">
                         <div class="floors" id="floors">
-                            <button type="button" id="floors-btn" class="my-layouts-toggle" aria-expanded="false" aria-controls="floors-menu" aria-label="Floors">
+                            <button type="button" id="floors-btn" class="pill-btn" aria-expanded="false" aria-controls="floors-menu" aria-label="Floors">
                                 <i data-feather="layers" aria-hidden="true"></i>
                                 <span id="floors-current">Floors</span>
                             </button>
                             <div class="floors-menu" id="floors-menu" role="group" aria-label="Floors" hidden>
                                 <ul class="floors-list" id="floors-list"></ul>
                                 <div class="floors-add">
-                                    <button type="button" class="secondary-btn" id="floor-add-above" aria-label="Add a floor above">+ Floor above</button>
-                                    <button type="button" class="secondary-btn" id="floor-add-below" aria-label="Add a basement">+ Basement</button>
+                                    <button type="button" class="secondary-btn" id="floor-add-above" aria-label="Add a floor above">Floor above</button>
+                                    <button type="button" class="secondary-btn" id="floor-add-below" aria-label="Add a basement">Basement</button>
                                 </div>
-                                <label class="checkbox-label"><input type="checkbox" id="floor-copy-outer" checked><span>Start with the outside walls</span></label>
-                                <label class="checkbox-label" id="floor-guide-row" hidden><input type="checkbox" id="floor-guide" checked><span id="floor-guide-text">Show the floor below faintly</span></label>
+                                <label class="menu-row"><span>Start with the outside walls</span><input type="checkbox" class="switch" id="floor-copy-outer" checked></label>
+                                <label class="menu-row" id="floor-guide-row" hidden><span id="floor-guide-text">Show the floor below faintly</span><input type="checkbox" class="switch" id="floor-guide" checked></label>
                             </div>
                         </div>
-                        <button type="button" id="plan-check-btn" class="my-layouts-toggle" aria-expanded="false" aria-label="Check the plan for problems, such as blocked doors and furniture in walls" data-tooltip="Check the plan for problems">
+                        <button type="button" id="plan-check-btn" class="pill-btn" aria-expanded="false" aria-label="Check the plan for problems, such as blocked doors and furniture in walls" data-tooltip="Find blocked doors and other problems">
                             <i data-feather="check-circle" aria-hidden="true"></i>
                             <span>Check</span>
                         </button>
                     </div>
-                    <div class="canvas-status-start">
-                        <div class="canvas-zoom-controls">
-                            <button type="button" id="zoom-out-btn" class="canvas-zoom-btn" aria-label="Zoom out" data-tooltip="Zoom out">−</button>
-                            <span id="zoom-level">100%</span>
-                            <button type="button" id="zoom-in-btn" class="canvas-zoom-btn" aria-label="Zoom in" data-tooltip="Zoom in">+</button>
-                            <button type="button" id="zoom-fit-btn" class="canvas-zoom-btn canvas-zoom-fit" aria-label="Fit to screen" data-tooltip="Fit to screen">Fit</button>
-                            <button type="button" id="plan-3d-btn" class="canvas-zoom-btn canvas-zoom-fit" aria-pressed="false" aria-label="3D view beside the plan" data-tooltip="3D view">3D</button>
-                        </div>
-                        <span id="mouse-coords">0' 0" × 0' 0"</span>
-                    </div>
-                    <div class="canvas-status-end">
-                        <span id="selection-info"></span>
+                    <span id="selection-info" role="status"></span>
+                    <div class="plan-pill canvas-zoom-controls">
+                        <button type="button" id="zoom-out-btn" class="pill-btn" aria-label="Zoom out" data-tooltip="Zoom out"><i data-feather="minus" aria-hidden="true"></i></button>
+                        <span id="zoom-level">100%</span>
+                        <button type="button" id="zoom-in-btn" class="pill-btn" aria-label="Zoom in" data-tooltip="Zoom in"><i data-feather="plus" aria-hidden="true"></i></button>
+                        <button type="button" id="zoom-fit-btn" class="pill-btn" aria-label="Fit to screen" data-tooltip="Fit to screen"><i data-feather="maximize" aria-hidden="true"></i></button>
+                        <button type="button" id="pill-3d-btn" class="pill-btn" aria-pressed="false" aria-label="3D view">3D</button>
                         <div class="tool-hint-popover" id="tool-hint-popover">
-                            <button type="button" id="tool-hint-btn" class="tool-hint-btn" aria-expanded="false" aria-controls="tool-hint-menu" aria-haspopup="dialog" aria-label="Editor hints">
-                                <i data-feather="info" class="tool-hint-btn-icon" aria-hidden="true"></i>
+                            <button type="button" id="tool-hint-btn" class="pill-btn" aria-expanded="false" aria-controls="tool-hint-menu" aria-haspopup="dialog" aria-label="Editor hints">
+                                <i data-feather="help-circle" aria-hidden="true"></i>
                             </button>
                             <div id="tool-hint-menu" class="tool-hint-menu hidden" role="dialog" aria-label="Layout editor hints">
                                 <div class="tool-hint-menu-panel" id="tool-hint-menu-panel"></div>
-                                <div class="tool-hint-menu-arrow" aria-hidden="true"></div>
                             </div>
                         </div>
                     </div>
@@ -1140,40 +1104,38 @@
             
             <!-- The plan in 3D, beside it (src/room3d/live.js) -->
             <section class="plan-3d" id="plan-3d" aria-label="3D view" hidden>
-                <div class="plan-3d-bar">
-                    <h3>3D view</h3>
-                    <button type="button" id="plan-3d-all" class="canvas-zoom-btn" aria-pressed="true" hidden>All floors</button>
-                    <button type="button" id="plan-3d-reset" class="canvas-zoom-btn">Reset view</button>
-                    <button type="button" id="plan-3d-render" class="canvas-zoom-btn">Render a room</button>
-                    <button type="button" id="plan-3d-close" class="canvas-zoom-btn" aria-label="Close 3D view"><i data-feather="x" aria-hidden="true"></i></button>
+                <h2 class="visually-hidden">3D view</h2>
+                <div class="plan-3d-bar plan-pill">
+                    <button type="button" id="plan-3d-all" class="pill-btn" aria-pressed="true" hidden>All floors</button>
+                    <button type="button" id="plan-3d-reset" class="pill-btn">Reset view</button>
+                    <button type="button" id="plan-3d-render" class="pill-btn">Render a room</button>
+                    <button type="button" id="plan-3d-close" class="pill-btn" aria-label="Close 3D view"><i data-feather="x" aria-hidden="true"></i></button>
                 </div>
                 <div class="plan-3d-stage" id="plan-3d-stage">
                     <!-- At eye level: which room to stand in, the way back out, and how to get about -->
                     <div class="plan-3d-walk" id="plan-3d-walk" hidden>
                         <select id="plan-3d-room" aria-label="Room to stand in" hidden></select>
-                        <button type="button" id="plan-3d-walk-btn" class="canvas-zoom-btn">Walk through</button>
-                        <button type="button" id="plan-3d-mark" class="canvas-zoom-btn" hidden>Mark this view</button>
-                        <button type="button" id="plan-3d-marked" class="canvas-zoom-btn" hidden></button>
+                        <button type="button" id="plan-3d-walk-btn" class="editor-btn">Walk through</button>
+                        <button type="button" id="plan-3d-mark" class="editor-btn" hidden>Mark this view</button>
+                        <button type="button" id="plan-3d-marked" class="editor-btn" hidden></button>
                         <p class="plan-3d-hint" id="plan-3d-hint" role="status" hidden></p>
                     </div>
                 </div>
                 <p class="plan-3d-note" id="plan-3d-note" role="status" hidden></p>
             </section>
 
-            <!-- Right Panel - Furniture Library -->
+            <!-- Right: the furniture to add or, once something is picked on the plan, that thing. On a phone, a sheet. -->
             <div class="furniture-panel layout-sidebar" id="furniture-panel">
-                <!-- Phones: the panel is a sheet along the bottom; this opens and closes it. -->
-                <button type="button" class="furniture-sheet-toggle" id="furniture-sheet-toggle" aria-expanded="false" aria-controls="furniture-panel-body">
-                    <span class="furniture-sheet-grabber" aria-hidden="true"></span>
-                    <span class="furniture-sheet-label">Furniture and properties</span>
-                    <i data-feather="chevron-up" aria-hidden="true"></i>
-                </button>
                 <div class="layout-sidebar-body" id="furniture-panel-body">
-                <div class="panel-header">
-                    <h4>Furniture</h4>
-                    <input type="text" id="furniture-search" placeholder="Search all furniture..." aria-label="Search all furniture by name" title="Search all furniture by name">
-                </div>
-                <div class="furniture-categories">
+                <div class="catalog" id="furniture-catalog">
+                    <div class="editor-panel-head">
+                        <h2>Furniture</h2>
+                        <button type="button" class="panel-done" id="furniture-sheet-close">Done</button>
+                    </div>
+                    <!-- Just added: it's picked on the plan, but the list stays for the next piece -->
+                    <button type="button" class="menu-row added-piece" id="added-piece" hidden><span id="added-piece-text"></span><i data-feather="chevron-right" class="row-chevron" aria-hidden="true"></i></button>
+                    <div class="catalog-search"><i data-feather="search" aria-hidden="true"></i><input type="text" id="furniture-search" placeholder="Search furniture" aria-label="Search all furniture by name"></div>
+                    <div class="furniture-categories">
                     <button type="button" class="category-btn active" data-category="living" data-tooltip="Living room" aria-label="Show living room furniture">
                         <i data-feather="home" aria-hidden="true"></i>
                         <span>Living</span>
@@ -1203,124 +1165,80 @@
                         <span>Office</span>
                     </button>
                 </div>
-                <div class="furniture-grid" id="furniture-grid">
-                    <!-- Furniture items will be populated by JavaScript -->
+                    <div class="furniture-grid" id="furniture-grid">
+                        <!-- Furniture items will be populated by JavaScript -->
+                    </div>
                 </div>
 
-                <div class="selection-actions-panel hidden" id="selection-actions-panel">
-                    <h4>Selection</h4>
-                    <div class="selection-action-buttons">
-                        <button type="button" id="duplicate-selection-btn" class="secondary-btn" data-tooltip="Duplicate (⌘D)" aria-label="Duplicate what’s selected">
-                            <i data-feather="copy"></i>
-                            <span>Duplicate</span>
-                        </button>
-                        <button type="button" id="mirror-selection-btn" class="secondary-btn" data-tooltip="Mirror horizontally" aria-label="Mirror selected furniture and labels horizontally">
-                            <i data-feather="columns"></i>
-                            <span>Mirror</span>
-                        </button>
+                <!-- What's picked on the plan -->
+                <div class="inspector hidden" id="selection-actions-panel" role="group" aria-labelledby="property-item-name">
+                    <div class="editor-panel-head">
+                        <h2 id="property-item-name"></h2>
+                        <button type="button" class="panel-done" data-inspector-done>Done</button>
                     </div>
-                </div>
-                
-                <!-- A room's floor and walls (shown when a room is clicked) -->
-                <div class="properties-panel room-panel hidden" id="room-panel" role="group" aria-labelledby="room-panel-name">
-                    <div class="room-panel-head">
-                        <h4 id="room-panel-name">Room</h4>
-                        <button type="button" class="secondary-btn" id="stand-here">Stand here</button>
+                    <div class="inspector-acts">
+                        <button type="button" id="rotate-right-btn" class="act" aria-label="Turn a quarter clockwise"><i data-feather="rotate-cw" aria-hidden="true"></i>Turn</button>
+                        <button type="button" id="duplicate-selection-btn" class="act" data-tooltip="⌘D" aria-label="Copy what’s selected"><i data-feather="copy" aria-hidden="true"></i>Copy</button>
+                        <button type="button" id="mirror-selection-btn" class="act" aria-label="Mirror left to right"><i data-feather="code" aria-hidden="true"></i>Mirror</button>
+                        <button type="button" class="act act--edit" data-inspector-edit aria-expanded="false"><i data-feather="sliders" aria-hidden="true"></i>Edit</button>
+                        <button type="button" id="delete-selected-btn" class="act act--danger" aria-label="Delete what’s selected"><i data-feather="trash-2" aria-hidden="true"></i>Delete</button>
                     </div>
-                    <div class="furnish-row">
-                        <select id="furnish-kind" aria-label="What the room is for"></select>
-                        <button type="button" class="secondary-btn" id="furnish-btn">Furnish this room</button>
-                    </div>
-                    <p class="furnish-said" id="furnish-said" role="status"></p>
-                    <div class="finish-head"><span id="finish-floor-label">Floor</span><span class="finish-picked" id="finish-floor-picked"></span></div>
-                    <div class="finish-swatches" id="finish-floors" role="group" aria-labelledby="finish-floor-label"></div>
-                    <div class="finish-head"><span id="finish-wall-label">Walls</span><span class="finish-picked" id="finish-wall-picked"></span></div>
-                    <div class="finish-swatches" id="finish-walls" role="group" aria-labelledby="finish-wall-label"></div>
-                    <label class="finish-custom">Your own color <input type="color" id="finish-wall-custom" value="#a3b18f"></label>
-                    <button type="button" class="secondary-btn finish-everywhere" id="finish-everywhere">Use in every room</button>
-                </div>
-
-                <!-- Properties Panel (shown when item selected) -->
-                <div class="properties-panel hidden" id="properties-panel">
-                    <h4>Properties</h4>
-                    <div class="property-item-name" id="property-item-name"></div>
-                    <div class="property-row" id="property-row-length" style="display: none;">
-                        <label for="prop-length">Length:</label>
-                        <input type="text" id="prop-length" autocomplete="off" spellcheck="false">
-                    </div>
-                    <div class="property-row" id="property-row-depth" style="display: none;">
-                        <label for="prop-depth">Depth:</label>
-                        <input type="text" id="prop-depth" autocomplete="off" spellcheck="false" title="How far it bows from the straight line between its ends. 0 makes it straight">
-                    </div>
-                    <div class="property-row" id="property-row-width">
-                        <label>Width:</label>
-                        <input type="number" id="prop-width" step="0.5">
-                        <span class="unit-label">ft</span>
-                    </div>
-                    <div class="property-row" id="property-row-height">
-                        <label>Height:</label>
-                        <input type="number" id="prop-height" step="0.5">
-                        <span class="unit-label">ft</span>
-                    </div>
-                    <!-- How tall a door or window stands; empty is the usual -->
-                    <div class="property-row" id="property-row-tall" style="display: none;">
-                        <label for="prop-tall">Height:</label>
-                        <input type="text" id="prop-tall" autocomplete="off" spellcheck="false">
-                    </div>
-                    <div class="property-row" id="property-row-sill" style="display: none;">
-                        <label for="prop-sill">Off floor:</label>
-                        <input type="text" id="prop-sill" autocomplete="off" spellcheck="false">
-                    </div>
-                    <div class="property-row door-swing-actions" id="property-row-same-heights" style="display: none;">
-                        <button type="button" id="same-heights-btn" class="secondary-btn door-swing-btn"></button>
-                    </div>
-                    <div class="property-row" id="property-row-rotation">
-                        <label>Rotation:</label>
-                        <input type="number" id="prop-rotation" step="15" min="0" max="360">
-                        <span class="unit-label">°</span>
-                    </div>
-                    <div class="property-row rotate-buttons" id="property-row-rotate-buttons">
-                        <button type="button" id="rotate-left-btn" class="rotate-btn" data-tooltip="Rotate 90° left" aria-label="Rotate selected furniture 90° counterclockwise">
-                            <i data-feather="rotate-ccw"></i>
-                        </button>
-                        <button type="button" id="rotate-right-btn" class="rotate-btn" data-tooltip="Rotate 90° right" aria-label="Rotate selected furniture 90° clockwise">
-                            <i data-feather="rotate-cw"></i>
-                        </button>
-                    </div>
-                    <div class="property-row" id="property-row-stairs-way" style="display: none;">
-                        <label for="prop-stairs-way">Goes:</label>
-                        <select id="prop-stairs-way">
-                            <option value="up">Up</option>
-                            <option value="down">Down</option>
-                        </select>
-                    </div>
-                    <div class="property-row" id="property-row-door-kind" style="display: none;">
-                        <label for="prop-door-kind">Type:</label>
-                        <select id="prop-door-kind">
+                    <div class="inspector-body hidden" id="properties-panel">
+                        <div class="editor-list">
+                        <div class="menu-row" id="property-row-door-kind" hidden><label for="prop-door-kind">Type</label><select id="prop-door-kind">
                             <option value="swing">Swinging</option>
                             <option value="double">Double</option>
                             <option value="sliding">Sliding</option>
                             <option value="pocket">Pocket</option>
                             <option value="bifold">Bifold</option>
                             <option value="open">Opening, no door</option>
-                        </select>
+                        </select></div>
+                        <div class="menu-row" id="property-row-length" hidden><label for="prop-length">Length</label><input type="text" id="prop-length" autocomplete="off" spellcheck="false"></div>
+                        <div class="menu-row" id="property-row-depth" hidden><label for="prop-depth">Bow</label><input type="text" id="prop-depth" autocomplete="off" spellcheck="false" title="How far it bows from the straight line between its ends. 0 makes it straight"></div>
+                        <div class="menu-row" id="property-row-width" hidden><label for="prop-width">Width</label><input type="text" id="prop-width" autocomplete="off" spellcheck="false"></div>
+                        <div class="menu-row" id="property-row-height" hidden><label for="prop-height">Depth</label><input type="text" id="prop-height" autocomplete="off" spellcheck="false"></div>
+                        <!-- How tall a door or window stands; empty is the usual -->
+                        <div class="menu-row" id="property-row-tall" hidden><label for="prop-tall">Height</label><input type="text" id="prop-tall" autocomplete="off" spellcheck="false"></div>
+                        <div class="menu-row" id="property-row-sill" hidden><label for="prop-sill">Off the floor</label><input type="text" id="prop-sill" autocomplete="off" spellcheck="false"></div>
+                        <div class="menu-row" id="property-row-rotation" hidden><label for="prop-rotation">Turned</label><input type="text" inputmode="numeric" id="prop-rotation" autocomplete="off"></div>
+                        <div class="menu-row" id="property-row-stairs-way" hidden><label for="prop-stairs-way">Goes</label><select id="prop-stairs-way"><option value="up">Up</option><option value="down">Down</option></select></div>
+                        </div>
+                        <div class="editor-list">
+                            <button type="button" id="door-reverse-swing-btn" class="menu-row" aria-label="Move the hinge to the other side (F)"><span>Reverse swing</span><kbd>F</kbd></button>
+                            <button type="button" id="door-invert-direction-btn" class="menu-row" aria-label="Swing into the other room (I)"><span>Open the other way</span><kbd>I</kbd></button>
+                            <button type="button" id="same-heights-btn" class="menu-row"></button>
+                            <button type="button" id="select-wall-btn" class="menu-row">Select its wall</button>
+                        </div>
                     </div>
-                    <div class="property-row door-swing-actions" id="property-row-door-swing" style="display: none;">
-                        <button type="button" id="door-reverse-swing-btn" class="secondary-btn door-swing-btn" data-tooltip="Reverse hinge (F)" aria-label="Move hinge to the other jamb (keyboard: F)">
-                            Reverse swing
-                        </button>
-                        <button type="button" id="door-invert-direction-btn" class="secondary-btn door-swing-btn" data-tooltip="Invert swing side (I)" aria-label="Swing into the other room / flip side of wall (keyboard: I)">
-                            Invert direction
-                        </button>
+                </div>
+
+                <!-- A room's floor and walls (shown when a room is clicked) -->
+                <div class="inspector room-panel hidden" id="room-panel" role="group" aria-labelledby="room-panel-name">
+                    <div class="editor-panel-head">
+                        <h2 id="room-panel-name">Room</h2>
+                        <span class="room-panel-area" id="room-panel-area"></span>
+                        <button type="button" class="panel-done" data-inspector-done>Done</button>
                     </div>
-                    <div class="property-row door-swing-actions" id="property-row-select-wall" style="display: none;">
-                        <button type="button" id="select-wall-btn" class="secondary-btn door-swing-btn">Select its wall</button>
+                    <div class="inspector-acts">
+                        <button type="button" class="act" id="room-rename-btn"><i data-feather="edit-2" aria-hidden="true"></i>Rename</button>
+                        <button type="button" class="act" id="room-furniture-btn" aria-label="Add furniture to this room"><i data-feather="plus" aria-hidden="true"></i>Add</button>
+                        <button type="button" class="act" id="stand-here" aria-label="Stand here"><i data-feather="user" aria-hidden="true"></i>Stand here</button>
+                        <button type="button" class="act act--edit" data-inspector-edit aria-expanded="false"><i data-feather="sliders" aria-hidden="true"></i>Edit</button>
                     </div>
-                    <div class="property-row">
-                        <button type="button" id="delete-selected-btn" class="delete-btn" data-tooltip="Delete" aria-label="Delete selected items (Delete or Backspace)">
-                            <i data-feather="trash-2"></i>
-                            Delete
-                        </button>
+                    <div class="inspector-body">
+                        <div class="editor-list">
+                            <label class="menu-row" for="furnish-kind"><span>Room type</span><select id="furnish-kind"></select></label>
+                            <button type="button" class="menu-row menu-row--link" id="furnish-btn">Furnish this room</button>
+                        </div>
+                        <p class="furnish-said" id="furnish-said" role="status"></p>
+                        <div class="finish-head"><span id="finish-floor-label">Floor</span><span class="finish-picked" id="finish-floor-picked"></span></div>
+                        <div class="editor-list finish-swatches" id="finish-floors" role="group" aria-labelledby="finish-floor-label"></div>
+                        <div class="finish-head"><span id="finish-wall-label">Walls</span><span class="finish-picked" id="finish-wall-picked"></span></div>
+                        <div class="editor-list">
+                            <div class="finish-swatches" id="finish-walls" role="group" aria-labelledby="finish-wall-label"></div>
+                            <label class="menu-row finish-custom"><span>Your own color</span><input type="color" id="finish-wall-custom" value="#a3b18f"></label>
+                        </div>
+                        <div class="editor-list"><button type="button" class="menu-row menu-row--link" id="finish-everywhere">Use in every room</button></div>
                     </div>
                 </div>
                 </div>
@@ -1339,16 +1257,13 @@
                     </button>
                 </div>
                 <div class="modal-body">
-                    <div class="my-layouts-options">
-                        <button type="button" id="my-layouts-new-btn" class="secondary-btn" aria-label="Start a new, empty layout">New layout</button>
-                        <button type="button" id="plan-starters-btn" class="secondary-btn" aria-label="Start from a ready-made plan, such as a studio or a house">Start from a ready-made plan</button>
-                        <button type="button" id="plan-compare-btn" class="secondary-btn" aria-label="Compare two of your plans side by side">Compare plans</button>
-                        <div class="my-layouts-try">
-                            <button type="button" id="plan-option-btn" class="secondary-btn" aria-describedby="plan-option-note">Try another version</button>
-                            <p id="plan-option-note">Makes a copy to change. Your original stays as it is.</p>
-                        </div>
+                    <div class="inspector-acts">
+                        <button type="button" id="my-layouts-new-btn" class="act" aria-label="Start a new, empty layout"><i data-feather="file-plus" aria-hidden="true"></i>New</button>
+                        <button type="button" id="plan-starters-btn" class="act" aria-label="Start from a ready-made plan, such as a studio or a house"><i data-feather="home" aria-hidden="true"></i>Ready-made</button>
+                        <button type="button" id="my-layouts-import-btn" class="act" aria-label="Import a floor plan: PDF, CAD or a picture"><i data-feather="upload" aria-hidden="true"></i>Import</button>
                     </div>
                     <div id="my-layouts-list" class="my-layouts-list"></div>
+                    <div class="editor-list"><button type="button" id="plan-compare-btn" class="menu-row"><i data-feather="columns" aria-hidden="true"></i><span>Compare two plans</span><i data-feather="chevron-right" class="row-chevron" aria-hidden="true"></i></button></div>
                 </div>
             </div>
         </div>
@@ -1789,7 +1704,7 @@
                 <form id="feedback-form">
                     <div class="form-group">
                         <label for="feedback-message">What's on your mind?</label>
-                        <textarea id="feedback-message" rows="5" maxlength="5000" placeholder="Ideas, issues, or anything else — we read every message." required></textarea>
+                        <textarea id="feedback-message" rows="5" maxlength="5000" placeholder="Ideas, problems or anything else. We read every message." required></textarea>
                     </div>
                     <div class="form-group">
                         <label for="feedback-email">Email <span class="feedback-optional">(optional, if you'd like a reply)</span></label>

@@ -3433,24 +3433,6 @@ async function fetchLayouts(bustCache = false) {
     }
 }
 
-/** Small gray placeholder image as data URL when layout has no preview. */
-function getLayoutPreviewPlaceholder() {
-    const w = 56;
-    const h = 42;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#e5e7eb';
-    ctx.fillRect(0, 0, w, h);
-    ctx.fillStyle = '#9ca3af';
-    ctx.font = '14px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('Preview', w / 2, h / 2);
-    return canvas.toDataURL('image/jpeg', 0.8);
-}
-
 function formatLayoutDate(iso) {
     if (!iso) return '';
     const d = new Date(iso);
@@ -3472,74 +3454,81 @@ function refreshLayoutsList(bustCache = false) {
     Promise.all([fetchLayouts(bustCache), links]).then(([layouts, shared]) => {
         if (currentUser?.id !== userId) return; // signed out meanwhile
         layoutsLastCount = layouts.length;
+        const openId = FloorPlanEditor?.getPlan().plan.id ?? null;
         listEl.innerHTML = '';
         if (layouts.length === 0) {
             listEl.innerHTML = '<p class="my-layouts-empty">No saved layouts yet. Use Save to create one.</p>';
             return;
         }
         layouts.forEach(layout => {
+            const layoutName = layout.name || 'Unnamed', isOpen = openId && String(layout.id) === String(openId);
+            const share = shared.get(layout.id);
             const row = document.createElement('div');
             row.className = 'my-layouts-item';
             row.dataset.layoutId = layout.id;
-            const topRow = document.createElement('div');
-            topRow.className = 'my-layouts-item-top';
-            const nameCell = document.createElement('div');
-            nameCell.className = 'my-layouts-item-name-cell';
-            const name = document.createElement('span');
-            name.className = 'my-layouts-item-name';
-            name.textContent = layout.name || 'Unnamed';
-            const meta = document.createElement('span');
-            meta.className = 'my-layouts-item-meta';
-            meta.textContent = formatLayoutDate(layout.updated_at);
-            nameCell.append(name, meta);
-            const previewCell = document.createElement('div');
-            previewCell.className = 'my-layouts-item-preview-cell';
-            const img = document.createElement('img');
-            img.className = 'my-layouts-item-preview';
-            img.alt = '';
-            img.loading = 'lazy';
-            if (layout.preview_data_url && layout.preview_data_url.startsWith('data:')) {
-                img.src = layout.preview_data_url;
-            } else {
-                img.src = getLayoutPreviewPlaceholder();
-            }
-            img.onerror = function () {
-                this.src = getLayoutPreviewPlaceholder();
-            };
-            previewCell.appendChild(img);
-            topRow.append(nameCell, previewCell);
-            const actions = document.createElement('div');
-            actions.className = 'my-layouts-item-actions';
             const loadBtn = document.createElement('button');
             loadBtn.type = 'button';
             loadBtn.className = 'my-layouts-load-btn';
-            loadBtn.textContent = 'Load';
-            loadBtn.setAttribute('aria-label', 'Load this floor plan into the editor');
+            const picture = document.createElement('span');
+            picture.className = 'my-layouts-item-preview';
+            const noPicture = () => { picture.innerHTML = '<i data-feather="layout" aria-hidden="true"></i>'; if (typeof feather !== 'undefined') feather.replace(); };
+            if (layout.preview_data_url?.startsWith('data:')) {
+                const img = document.createElement('img');
+                img.alt = '';
+                img.loading = 'lazy';
+                img.onerror = noPicture;
+                img.src = layout.preview_data_url;
+                picture.append(img);
+            } else {
+                noPicture();
+            }
+            const text = document.createElement('span');
+            const name = document.createElement('span');
+            name.className = 'my-layouts-item-name';
+            name.textContent = layoutName;
+            const meta = document.createElement('small');
+            meta.className = 'my-layouts-item-meta';
+            meta.textContent = [isOpen && 'Open now', formatLayoutDate(layout.updated_at), share && `Shared, ${share.views} view${share.views === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
+            text.append(name, meta);
+            loadBtn.append(picture, text);
             loadBtn.addEventListener('click', () => loadLayoutById(layout.id));
-            const delBtn = document.createElement('button');
-            delBtn.type = 'button';
-            delBtn.className = 'my-layouts-delete-btn';
-            delBtn.textContent = 'Delete';
-            delBtn.setAttribute('aria-label', 'Remove this layout from your saved layouts');
-            delBtn.addEventListener('click', () => deleteLayoutById(layout.id));
-            actions.append(loadBtn, delBtn);
-            const share = shared.get(layout.id);
+
+            // What else can be done with it, under it
+            const actions = document.createElement('div');
+            actions.className = 'my-layouts-item-actions';
+            actions.id = `my-layouts-more-${layout.id}`;
+            actions.hidden = true;
+            const moreBtn = document.createElement('button');
+            moreBtn.type = 'button';
+            moreBtn.className = 'my-layouts-more-btn';
+            moreBtn.innerHTML = '<i data-feather="more-horizontal" aria-hidden="true"></i>';
+            moreBtn.setAttribute('aria-label', `More for ${layoutName}`);
+            moreBtn.setAttribute('aria-expanded', 'false');
+            moreBtn.setAttribute('aria-controls', actions.id);
+            moreBtn.addEventListener('click', () => {
+                actions.hidden = !actions.hidden;
+                moreBtn.setAttribute('aria-expanded', String(!actions.hidden));
+            });
             if (share) {
-                const line = document.createElement('div');
-                line.append(`Shared, ${share.views} view${share.views === 1 ? '' : 's'} · `);
                 const stopBtn = document.createElement('button');
                 stopBtn.type = 'button';
-                stopBtn.className = 'text-btn share-stop-btn';
+                stopBtn.className = 'share-stop-btn';
                 stopBtn.textContent = 'Stop sharing';
-                stopBtn.setAttribute('aria-label', `Turn off the link to ${layout.name || 'this layout'}`);
+                stopBtn.setAttribute('aria-label', `Turn off the link to ${layoutName}`);
                 stopBtn.addEventListener('click', async () => {
                     stopBtn.disabled = true;
                     try { await stopPlanLink(share.id); refreshLayoutsList(); } catch (err) { stopBtn.disabled = false; showLayoutSaveToast(err.message, true); }
                 });
-                line.append(stopBtn);
-                meta.append(line);
+                actions.append(stopBtn);
             }
-            row.append(topRow, actions);
+            const delBtn = document.createElement('button');
+            delBtn.type = 'button';
+            delBtn.className = 'my-layouts-delete-btn';
+            delBtn.textContent = 'Delete';
+            delBtn.setAttribute('aria-label', `Delete ${layoutName}`);
+            delBtn.addEventListener('click', () => deleteLayoutById(layout.id));
+            actions.append(delBtn);
+            row.append(loadBtn, moreBtn, actions);
             listEl.appendChild(row);
         });
         if (typeof feather !== 'undefined') feather.replace();
@@ -5315,7 +5304,7 @@ function showConfirmDialog(message, title = 'Confirm', confirmLabel = 'OK', canc
     confirmModalMessage.textContent = message;
     if (confirmModalConfirmBtn) {
         confirmModalConfirmBtn.textContent = confirmLabel;
-        confirmModalConfirmBtn.classList.toggle('is-danger', /^(delete|remove)\b/i.test(confirmLabel));
+        confirmModalConfirmBtn.classList.toggle('is-danger', /^(delete|remove|clear|overwrite)\b/i.test(confirmLabel));
     }
     if (confirmModalCancelBtn) confirmModalCancelBtn.textContent = cancelLabel;
     confirmModal.classList.add('show');
@@ -5456,6 +5445,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('plan-option-btn').addEventListener('click', copyPlanAsOption);
     document.getElementById('plan-compare-btn').addEventListener('click', () => comparePlans());
     for (const id of ['new-layout-btn', 'my-layouts-new-btn']) document.getElementById(id).addEventListener('click', startNewLayout);
+    document.getElementById('my-layouts-import-btn').addEventListener('click', closeMyLayouts);
     document.getElementById('plan-starters-btn').addEventListener('click', async () => { await loadFloorPlanEditor(); closeMyLayouts(); FloorPlanEditor.showStarters(); });
     // Settings arrive after the page does, so whether links are offered is looked up as the menu opens
     document.getElementById('layout-export-btn').addEventListener('click', () => {
@@ -11724,7 +11714,7 @@ function fengShuiScoreFor(target) {
 function showRoomFengShuiModal(label) {
     if (!roomFengShuiModal) return;
     if (roomFengShuiTitle) {
-        roomFengShuiTitle.textContent = label ? `Feng Shui — ${label}` : 'Feng Shui Analysis';
+        roomFengShuiTitle.textContent = label ? `Feng Shui, ${label}` : 'Feng Shui Analysis';
     }
     roomFengShuiModal.classList.add('show');
     roomFengShuiModal.style.opacity = '1';

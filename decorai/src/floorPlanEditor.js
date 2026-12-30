@@ -1,5 +1,6 @@
 import { arrangeRoom, belongTogether, gapToPartner, moveRugs, tucksUnder } from './arrangeRoom.js';
 import feather from 'feather-icons';
+import { askText } from './textDialog.js';
 import { showToast } from './toast.js';
 import { furnitureEmpty, emptyStateElement } from './emptyStates.js';
 import { searchFurniture } from './furnitureSearch.js';
@@ -389,7 +390,7 @@ const FloorPlanEditor = (() => {
         });
         
         // Action buttons
-        document.getElementById('layout-undo-btn')?.addEventListener('click', undo);
+        document.getElementById('layout-undo-btn').addEventListener('click', undo);
         document.getElementById('layout-redo-btn')?.addEventListener('click', redo);
         document.getElementById('layout-select-all-btn')?.addEventListener('click', selectAll);
         document.getElementById('layout-clear-btn')?.addEventListener('click', clearAll);
@@ -398,14 +399,10 @@ const FloorPlanEditor = (() => {
         document.getElementById('feng-shui-btn')?.addEventListener('click', startFengShuiAnalysis);
         updateFengShuiButtonState();
 
+        initMenus();
+        initPlanTitle();
+
         // Export
-        document.getElementById('layout-export-btn')?.addEventListener('click', () => {
-            if (document.getElementById('layout-export-btn').getAttribute('data-subscription-locked') === '1') {
-                if (typeof window.__decoraitShowSubscribeModal === 'function') window.__decoraitShowSubscribeModal();
-                return;
-            }
-            toggleExportMenu();
-        });
         document.getElementById('export-pdf-btn')?.addEventListener('click', () => exportAs('pdf'));
         document.getElementById('export-presentation-btn')?.addEventListener('click', () => exportAs('presentation'));
         document.getElementById('plan-check-btn')?.addEventListener('click', toggleCheck);
@@ -413,24 +410,16 @@ const FloorPlanEditor = (() => {
         document.getElementById('plan-turn-btn')?.addEventListener('click', () => turnWholePlan('turn'));
         document.getElementById('furnish-all-btn')?.addEventListener('click', furnishEveryRoom);
         document.getElementById('home-style-btn')?.addEventListener('click', showHomeStyles);
-        document.getElementById('empty-starters-btn')?.addEventListener('click', showStarters);
-        document.getElementById('materials-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); showMaterials(); });
+        for (const id of ['empty-starters-btn', 'menu-starters-btn']) document.getElementById(id).addEventListener('click', showStarters);
+        document.getElementById('materials-btn')?.addEventListener('click', () => { showMaterials(); });
         document.getElementById('export-paper')?.addEventListener('change', (e) => { e.target.dataset.chosen = '1'; });
         document.getElementById('export-png-btn')?.addEventListener('click', () => exportAs('png'));
         document.getElementById('export-svg-btn')?.addEventListener('click', () => exportAs('svg'));
-        document.getElementById('export-layout-file-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); downloadLayoutFile(); });
-        document.getElementById('generate-3d-room-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); openRoom3DModal(); });
-        document.getElementById('render-all-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); openRenderAll(); });
-        document.getElementById('compare-styles-btn')?.addEventListener('click', () => { document.getElementById('export-menu')?.classList.remove('show'); openCompareStyles(); });
+        document.getElementById('export-layout-file-btn')?.addEventListener('click', () => { downloadLayoutFile(); });
+        document.getElementById('generate-3d-room-btn')?.addEventListener('click', () => { openRoom3DModal(); });
+        document.getElementById('render-all-btn')?.addEventListener('click', () => { openRenderAll(); });
+        document.getElementById('compare-styles-btn')?.addEventListener('click', () => { openCompareStyles(); });
 
-        // Close export menu when clicking outside
-        document.addEventListener('click', (e) => {
-            const exportDropdown = document.querySelector('.export-dropdown');
-            if (exportDropdown && !exportDropdown.contains(e.target)) {
-                document.getElementById('export-menu')?.classList.remove('show');
-            }
-        });
-        
         // Settings
         document.getElementById('unit-select')?.addEventListener('change', (e) => {
             setUnit(e.target.value);
@@ -446,8 +435,7 @@ const FloorPlanEditor = (() => {
         
         document.getElementById('snap-to-grid')?.addEventListener('change', (e) => {
             snapToGrid = e.target.checked;
-            const row = document.getElementById('snap-threshold-row');
-            if (row) row.style.display = snapToGrid ? '' : 'none';
+            document.getElementById('snap-threshold-row').hidden = !snapToGrid;
         });
         
         const snapThresholdEl = document.getElementById('snap-threshold');
@@ -459,8 +447,17 @@ const FloorPlanEditor = (() => {
             });
         }
         
-        document.getElementById('snap-threshold-row').style.display = snapToGrid ? '' : 'none';
+        document.getElementById('snap-threshold-row').hidden = !snapToGrid;
         
+        const rulers = document.getElementById('show-rulers'), area = document.querySelector('.layout-canvas-container');
+        try { rulers.checked = localStorage.getItem(RULERS_KEY) === '1'; } catch { /* storage is off */ }
+        area.classList.toggle('has-rulers', rulers.checked);
+        rulers.addEventListener('change', () => {
+            area.classList.toggle('has-rulers', rulers.checked);
+            try { localStorage.setItem(RULERS_KEY, rulers.checked ? '1' : '0'); } catch { /* only for this visit, then */ }
+            updateRulers();
+        });
+
         document.getElementById('show-dimensions')?.addEventListener('change', (e) => {
             showDimensions = e.target.checked;
             redrawDimensions();
@@ -481,10 +478,12 @@ const FloorPlanEditor = (() => {
         document.getElementById('zoom-in-btn')?.addEventListener('click', () => setZoom(zoom + 0.1));
         document.getElementById('zoom-out-btn')?.addEventListener('click', () => setZoom(zoom - 0.1));
         document.getElementById('zoom-fit-btn')?.addEventListener('click', () => fitToContent());
-        document.getElementById('plan-3d-btn')?.addEventListener('click', () => toggleLive3D());
+        document.getElementById('plan-3d-btn').addEventListener('click', () => toggleLive3D(true));
+        document.getElementById('plan-only-btn').addEventListener('click', () => toggleLive3D(false));
+        document.getElementById('pill-3d-btn').addEventListener('click', () => toggleLive3D());
         document.getElementById('plan-3d-close')?.addEventListener('click', () => {
             toggleLive3D(false);
-            document.getElementById('plan-3d-btn').focus();
+            document.getElementById(isPhoneLayout() ? 'pill-3d-btn' : 'plan-only-btn').focus();
         });
         document.getElementById('plan-3d-all')?.addEventListener('click', (e) => {
             const all = e.currentTarget;
@@ -513,7 +512,7 @@ const FloorPlanEditor = (() => {
         const importBtn = document.getElementById('import-floor-plan-btn');
         const importInput = document.getElementById('import-floor-plan-input');
         if (importBtn && importInput) {
-            importBtn.addEventListener('click', () => importInput.click());
+            for (const id of ['import-floor-plan-btn', 'empty-import-btn', 'my-layouts-import-btn']) document.getElementById(id).addEventListener('click', () => importInput.click());
             importInput.addEventListener('change', () => {
                 const file = importInput.files && importInput.files[0];
                 importInput.value = '';
@@ -581,7 +580,7 @@ const FloorPlanEditor = (() => {
             });
         });
 
-        initFurnitureSheet();
+        initFurniturePanel();
         initOptionsPanel();
 
         // Search furniture
@@ -621,7 +620,6 @@ const FloorPlanEditor = (() => {
         newKind.value = newDoorKind;
         newKind.addEventListener('change', () => { newDoorKind = newKind.value; });
         document.getElementById('door-invert-direction-btn')?.addEventListener('click', invertSelectedDoorDirection);
-        document.getElementById('rotate-left-btn')?.addEventListener('click', () => rotateSelectedBy(-90));
         document.getElementById('rotate-right-btn')?.addEventListener('click', () => rotateSelectedBy(90));
         document.getElementById('duplicate-selection-btn')?.addEventListener('click', duplicateSelected);
         document.getElementById('mirror-selection-btn')?.addEventListener('click', mirrorSelectionHorizontal);
@@ -634,6 +632,7 @@ const FloorPlanEditor = (() => {
         if (typeof feather !== 'undefined') feather.replace();
     }
 
+    const RULERS_KEY = 'decorait-show-rulers';
     const LAYOUT_SIDEBAR_STORAGE_KEY = 'decorait-layout-sidebar-state';
 
     function initSidebarCollapse() {
@@ -658,7 +657,7 @@ const FloorPlanEditor = (() => {
             leftBar.classList.add('is-collapsed');
             rightBar.classList.add('is-collapsed');
         } else if (!isPhoneLayout()) {
-            if (saved.leftCollapsed) leftBar.classList.add('is-collapsed');
+            if (saved.leftCollapsed ?? window.innerWidth <= 960) leftBar.classList.add('is-collapsed');
             if (saved.rightCollapsed) rightBar.classList.add('is-collapsed');
         }
         syncSidebarToggleState();
@@ -667,7 +666,7 @@ const FloorPlanEditor = (() => {
         leftToggle.addEventListener('click', () => toggleLayoutSidebar('left'));
         rightToggle.addEventListener('click', () => toggleLayoutSidebar('right'));
 
-        initSidebarTooltips(leftBar, 'right');
+        initSidebarTooltips(leftBar, 'right', { onlyWhenCollapsed: true });
         initSidebarTooltips(rightBar, 'left', { onlyWhenCollapsed: true });
     }
 
@@ -714,7 +713,7 @@ const FloorPlanEditor = (() => {
         const show = (target) => {
             if (onlyWhenCollapsed && !sidebar.classList.contains('is-collapsed')) return;
             const text = target.getAttribute('data-tooltip');
-            if (!text || target.disabled) return;
+            if (!text || target.disabled || !matchMedia('(hover: hover)').matches) return;
             currentTarget = target;
             ensureTip();
             tip.textContent = text;
@@ -826,6 +825,7 @@ const FloorPlanEditor = (() => {
         { keys: '12\' 6" Enter', desc: 'Exact length, while drawing a wall' },
         { keys: 'Click a room', desc: 'Pick its floor and wall color' },
         { keys: '3D', desc: 'See the plan in 3D beside it; drag to turn it' },
+        { keys: '⌘S', desc: 'Save' },
         { keys: '⌘Z', desc: 'Undo' },
         { keys: '⌘⇧Z / ⌘Y', desc: 'Redo' },
         { keys: 'Arrow keys', desc: 'Move selection; with Shift, further' },
@@ -845,8 +845,11 @@ const FloorPlanEditor = (() => {
         { keys: 'W', tool: 'wall' },
         { keys: 'R', tool: 'room' },
         { keys: 'D', tool: 'door' },
-        { keys: 'L', tool: 'label' },
+        { keys: 'N', tool: 'window' },
+        { keys: 'G', tool: 'garage' },
+        { keys: 'C', tool: 'curve' },
         { keys: 'S', tool: 'stairs' },
+        { keys: 'L', tool: 'label' },
     ];
 
     const TOOL_HINTS = {
@@ -865,7 +868,7 @@ const FloorPlanEditor = (() => {
     const TOUCH_NAV_HINTS = [
         { keys: 'Two fingers, pinch', desc: 'Zoom' },
         { keys: 'Two fingers, drag', desc: 'Pan' },
-        { keys: '− + Fit', desc: 'Zoom buttons under the plan' },
+        { keys: 'Corner button', desc: 'Fit the whole plan on the screen' },
         { keys: 'Tap a room', desc: 'Pick its floor and wall color' },
         { keys: '3D', desc: 'See the plan in 3D beside it; drag to turn it' },
     ];
@@ -975,11 +978,15 @@ const FloorPlanEditor = (() => {
         const panel = document.getElementById('selection-actions-panel');
         if (!panel) return;
         const has = (...types) => selectedElements.some((sel) => types.includes(sel.type));
-        const canTransform = has('furniture', 'label', 'wall', 'opening');
+        const canTransform = has('furniture', 'label', 'wall', 'opening'), many = selectedElements.length;
+        const name = document.getElementById('property-item-name');
+        if (many > 1) name.textContent = `${many} things picked`;
+        else if (has('label')) name.textContent = 'Label';
+        document.getElementById('rotate-right-btn').hidden = many !== 1 || !has('furniture');
         // Mirroring turns furniture and labels only
         document.getElementById('mirror-selection-btn')?.classList.toggle('hidden', !has('furniture', 'label') || has('wall', 'opening'));
         panel.classList.toggle('hidden', !canTransform);
-        if (canTransform && typeof feather !== 'undefined') feather.replace();
+        showPicked();
     }
     
     function show() {
@@ -1008,6 +1015,8 @@ const FloorPlanEditor = (() => {
         showWhole();
         applySubscriptionRestrictions();
         updateRoomFillInteraction();
+        showPlanStatus();
+        showHistory();
         if (firstOpen) draftChecked = restoreDraft(layoutName);
     }
 
@@ -1045,17 +1054,18 @@ const FloorPlanEditor = (() => {
 
         // ── Save and export buttons ──────────────────────────────────────────────
         const saveBtn = document.getElementById('layout-save-btn');
-        const exportBtn = document.getElementById('layout-export-btn');
-        [saveBtn, exportBtn].forEach(btn => {
+        const exportBtn = document.getElementById('layout-export-btn'), renderBtn = document.getElementById('layout-render-btn');
+        [saveBtn, exportBtn, renderBtn].forEach(btn => {
             if (!btn) return;
             if (!hasSubscription) {
                 btn.setAttribute('data-subscription-locked', '1');
                 btn.setAttribute('data-original-tooltip', btn.getAttribute('data-tooltip') || '');
-                btn.setAttribute('data-tooltip', 'Subscribe to save & export');
+                btn.setAttribute('data-tooltip', 'Subscribe to save, export and render');
             } else {
                 btn.removeAttribute('data-subscription-locked');
                 const orig = btn.getAttribute('data-original-tooltip');
                 if (orig) btn.setAttribute('data-tooltip', orig);
+                else if (orig === '') btn.removeAttribute('data-tooltip');
             }
         });
 
@@ -1068,7 +1078,7 @@ const FloorPlanEditor = (() => {
                     const banner = document.createElement('div');
                     banner.id = 'subscription-upsell-banner';
                     banner.className = 'layout-subscription-banner';
-                    banner.innerHTML = '<i data-feather="zap"></i><span>Subscribe for full access — $19.99/mo</span>';
+                    banner.innerHTML = '<i data-feather="zap"></i><span>Subscribe for full access, $19.99 a month</span>';
                     banner.addEventListener('click', () => {
                         if (typeof window.__decoraitShowSubscribeModal === 'function') {
                             window.__decoraitShowSubscribeModal();
@@ -1136,6 +1146,7 @@ const FloorPlanEditor = (() => {
         currentTool = tool;
         document.querySelectorAll('.floor-tool').forEach(btn => {
             btn.classList.toggle('active', btn.dataset.tool === tool);
+            btn.setAttribute('aria-pressed', String(btn.dataset.tool === tool));
         });
         document.getElementById('door-bar').hidden = tool !== 'door';
         
@@ -1606,10 +1617,7 @@ const FloorPlanEditor = (() => {
 
         } else if (currentTool === 'label') {
             // Create label at click position
-            const text = prompt('Enter room label:');
-            if (text) {
-                createLabel(pos, text);
-            }
+            askText({ title: 'Add a label', placeholder: 'Such as Pantry', action: 'Add' }).then(text => { if (text) createLabel(pos, text); });
         }
     }
     
@@ -1676,14 +1684,6 @@ const FloorPlanEditor = (() => {
             
             rotateFurniture(rotationTarget, angle);
             return;
-        }
-        
-        // Update mouse coordinates display
-        const coordsDisplay = document.getElementById('mouse-coords');
-        if (coordsDisplay) {
-            const realX = pos.x / scale;
-            const realY = pos.y / scale;
-            coordsDisplay.textContent = formatDimension(realX) + ' × ' + formatDimension(realY);
         }
         
         // Handle marquee selection
@@ -2372,6 +2372,7 @@ const FloorPlanEditor = (() => {
             roomNames: {}
         });
         if (floors.length < 2) plan = unsaved();
+        showPlanStatus();
 
         // Room names: a name that sits inside an enclosed room names that room; the rest stay as labels
         const faces = findEnclosedRoomFaces();
@@ -2432,6 +2433,7 @@ const FloorPlanEditor = (() => {
         points.forEach(p => addPt(p.x, p.y));
         wallsLayer.querySelectorAll('.door-element').forEach(addDrawn);
         const bare = [minX, minY, maxX, maxY], limits = getZoomLimits();
+        const tall = wrapper.clientHeight - Math.min(64, wrapper.clientHeight / 5); // clear of the controls over the bottom corners
         // Wall lengths keep their distance on screen, so where they are depends on the zoom: a few turns settle it
         for (let turn = 0; turn < 4; turn++) {
             if (turn) {
@@ -2443,10 +2445,10 @@ const FloorPlanEditor = (() => {
                 addPt(b.x + b.width, b.y + b.height);
             }
             const w = Math.max(maxX - minX, feet * scale), h = Math.max(maxY - minY, feet * scale);
-            zoom = Math.max(limits.min, Math.min(limits.max, Math.min(wrapper.clientWidth / w, wrapper.clientHeight / h) * (turn ? 0.94 : 0.85)));
+            zoom = Math.max(limits.min, Math.min(limits.max, Math.min(wrapper.clientWidth / w, tall / h) * (turn ? 0.94 : 0.85)));
             panOffset = {
                 x: wrapper.clientWidth / 2 - (minX + maxX) / 2 * zoom,
-                y: wrapper.clientHeight / 2 - (minY + maxY) / 2 * zoom
+                y: tall / 2 - (minY + maxY) / 2 * zoom
             };
             applyTransform();
         }
@@ -2778,7 +2780,7 @@ const FloorPlanEditor = (() => {
     function updateRulers() {
         const hCanvas = document.getElementById('ruler-top');
         const vCanvas = document.getElementById('ruler-left');
-        if (!hCanvas || !vCanvas) return;
+        if (!hCanvas || !vCanvas || !document.getElementById('show-rulers').checked) return;
         
         const wrapper = document.getElementById('layout-canvas-wrapper');
         if (!wrapper) return;
@@ -3266,8 +3268,8 @@ const FloorPlanEditor = (() => {
 
     /** All of an image in view, above the bar over the bottom of the plan. */
     function fitAboveBar({ x, y, width, height }, bar) {
-        const { clientWidth, clientHeight } = document.getElementById('layout-canvas-wrapper');
-        const high = clientHeight - document.getElementById(bar).offsetHeight - 16;
+        const { clientWidth } = document.getElementById('layout-canvas-wrapper');
+        const high = document.getElementById(bar).offsetTop - 12;
         const left = x * zoom + panOffset.x, top = y * zoom + panOffset.y;
         if (left >= 0 && top >= 0 && left + width * zoom <= clientWidth && top + height * zoom <= high) return;
         const limits = getZoomLimits();
@@ -4162,7 +4164,7 @@ const FloorPlanEditor = (() => {
                 setToolHintMenuOpen(false);
                 return;
             }
-            if (setFloorsOpen(false)) return;
+            if (closeMenus() || setFloorsOpen(false)) return;
             cancelDrawing();
             deselectAll();
         } else if ((e.key === 'Delete' || e.key === 'Backspace') && !isTyping) {
@@ -4188,6 +4190,11 @@ const FloorPlanEditor = (() => {
             } else if (e.key.toLowerCase() === 'a') {
                 e.preventDefault();
                 selectAll();
+            } else if (e.key.toLowerCase() === 's' && !e.shiftKey) {
+                e.preventDefault(); // or the browser saves the page
+                if (windowOpen()) return;
+                if (isTyping) document.activeElement.blur(); // what's being typed counts
+                document.getElementById('layout-save-btn').click();
             } else if (e.key.toLowerCase() === 'd') {
                 e.preventDefault();
                 duplicateSelected();
@@ -4220,6 +4227,8 @@ const FloorPlanEditor = (() => {
             } else if (e.key.toLowerCase() === 'i' && selectedElement?.type === 'opening' && selectedElement.element.opening?.type === 'door') {
                 e.preventDefault();
                 invertSelectedDoorDirection();
+            } else if (windowOpen() || e.altKey) {
+                // not for the plan
             } else if (e.key === 'v') {
                 selectTool('select');
             } else if (e.key === 'w') {
@@ -4232,6 +4241,12 @@ const FloorPlanEditor = (() => {
                 selectTool('label');
             } else if (e.key === 's') {
                 selectTool('stairs');
+            } else if (e.key === 'n') {
+                selectTool('window');
+            } else if (e.key === 'g') {
+                selectTool('garage');
+            } else if (e.key === 'c') {
+                selectTool('curve');
             }
         }
     }
@@ -6434,8 +6449,16 @@ const FloorPlanEditor = (() => {
                 <div class="furniture-preview">${getFurnitureIcon(item)}</div>
                 <span>${item.name}</span>
             `;
-            div.dataset.tooltip = 'Click or drag';
-            div.setAttribute('aria-label', `Add ${item.name} to the plan—click to place it in the room, or drag onto the canvas`);
+            div.dataset.tooltip = item.name;
+            div.tabIndex = 0;
+            div.setAttribute('role', 'button');
+            div.addEventListener('keydown', (e) => {
+                if (e.key !== 'Enter' && e.key !== ' ') return;
+                e.preventDefault();
+                e.stopPropagation();
+                div.click();
+            });
+            div.setAttribute('aria-label', `Add ${item.name} to the plan: click, or drag it where it goes`);
             
             div.addEventListener('dragstart', (e) => {
                 if (window.__decoraitHasSubscription !== true) {
@@ -6447,7 +6470,7 @@ const FloorPlanEditor = (() => {
                 e.dataTransfer.setDragImage(NO_PICTURE, 0, 0); // it's drawn at its real size on the plan instead
                 carryNewPiece(item, div.querySelector('img, svg'), e);
             });
-            div.addEventListener('dragend', letGoOfNewPiece);
+            div.addEventListener('dragend', () => { letGoOfNewPiece(); if (!isPhoneLayout() && selectedElements.length) browseFurniture(); });
 
             div.addEventListener('click', (e) => {
                 if (window.__decoraitHasSubscription !== true) {
@@ -6464,6 +6487,7 @@ const FloorPlanEditor = (() => {
                 // On a phone the sheet covers the middle of the plan: close it
                 // so the new piece is in view.
                 if (isPhoneLayout()) setFurnitureSheetOpen(false);
+                else browseFurniture(); // the list stays, for the next one
             });
             
             grid.appendChild(div);
@@ -6481,25 +6505,160 @@ const FloorPlanEditor = (() => {
         return window.matchMedia?.('(max-width: 768px)').matches === true;
     }
 
-    /**
-     * Phones: the furniture panel (with the selected item's properties) is a
-     * sheet along the bottom of the plan, closed to a bar until tapped.
-     */
-    function initFurnitureSheet() {
-        const panel = document.getElementById('furniture-panel');
-        const toggle = document.getElementById('furniture-sheet-toggle');
-        if (!panel || !toggle) return;
-        toggle.addEventListener('click', () => setFurnitureSheetOpen(!panel.classList.contains('is-sheet-open')));
+    /** The list of furniture is up though something is picked on the plan: it was just added, or more is wanted for the room. */
+    let browsing = false;
+
+    /** The panel on the right: what's picked on the plan or, if nothing is, the furniture to add. On a phone, what's picked is in place of the tools. */
+    function showPicked() {
+        const panel = document.getElementById('furniture-panel'), picked = panel.querySelector('.inspector:not(.hidden)');
+        if (!picked) browsing = false;
+        const on = !!picked && !browsing;
+        if (on !== panel.classList.contains('is-inspecting')) document.getElementById('furniture-panel-body').scrollTop = 0;
+        panel.classList.toggle('is-inspecting', on);
+        if (!on) setEditing(false);
+        document.getElementById('added-piece').hidden = !picked || !browsing;
+        if (picked && browsing) document.getElementById('added-piece-text').textContent = chosenRoom ? `Adding to ${roomNames[chosenRoom] || 'this room'}` : `Edit ${document.getElementById('property-item-name').textContent}`;
     }
 
-    /**
-     * Phones: Options (grid, snap, dimensions, wall thickness) open as a panel
-     * under the tool strip. A tap anywhere else, Escape, or picking a tool
-     * closes it.
-     */
+    function browseFurniture() {
+        browsing = true;
+        showPicked();
+    }
+
+    /** Phones: the rest of what can be changed about what's picked, under its buttons. */
+    function setEditing(open) {
+        document.getElementById('furniture-panel').classList.toggle('is-editing', open);
+        document.querySelectorAll('[data-inspector-edit]').forEach(b => b.setAttribute('aria-expanded', String(open)));
+    }
+
+    function initFurniturePanel() {
+        const panel = document.getElementById('furniture-panel');
+        document.getElementById('furniture-sheet-toggle').addEventListener('click', () => setFurnitureSheetOpen(!panel.classList.contains('is-sheet-open')));
+        document.getElementById('furniture-sheet-close').addEventListener('click', () => setFurnitureSheetOpen(false));
+        document.getElementById('added-piece').addEventListener('click', () => { browsing = false; showPicked(); });
+        panel.querySelectorAll('[data-inspector-done]').forEach(b => b.addEventListener('click', deselectAll));
+        panel.querySelectorAll('[data-inspector-edit]').forEach(b => b.addEventListener('click', () => setEditing(!panel.classList.contains('is-editing'))));
+        // Pressing on the plan is about what's there
+        const canvasWrapper = document.getElementById('layout-canvas-wrapper');
+        for (const press of ['mousedown', 'touchstart']) {
+            canvasWrapper.addEventListener(press, (e) => {
+                if (!e.target.closest('#layout-svg')) return;
+                setEditing(false);
+                if (browsing) { browsing = false; showPicked(); }
+            }, { capture: true, passive: true });
+        }
+    }
+
+    // ── Menus: the plan's, Render, Export and, on a phone, More ──
+    const MENUS = [['plan-menu-btn', 'plan-menu'], ['layout-render-btn', 'render-menu'], ['layout-export-btn', 'export-menu'], ['more-menu-btn', 'more-menu']];
+
+    /** Close whatever is open over the editor. @returns {boolean} whether anything was */
+    function closeMenus() {
+        const open = MENUS.filter(([, id]) => !document.getElementById(id).hidden);
+        for (const [button, id] of open) {
+            document.getElementById(id).hidden = true;
+            document.getElementById(button).setAttribute('aria-expanded', 'false');
+        }
+        layoutEditorScreen.classList.remove('is-menu-open');
+        return open.length > 0;
+    }
+
+    function initMenus() {
+        for (const [buttonId, id] of MENUS) {
+            const button = document.getElementById(buttonId), menu = document.getElementById(id);
+            button.addEventListener('click', () => {
+                if (button.getAttribute('data-subscription-locked') === '1') { window.__decoraitShowSubscribeModal?.(); return; }
+                const open = menu.hidden;
+                closeMenus();
+                if (!open) return;
+                setFloorsOpen(false);
+                if (id === 'export-menu') showPaper();
+                const bar = menu.parentElement;
+                menu.style.setProperty('--end', `${bar.getBoundingClientRect().right - button.getBoundingClientRect().right}px`);
+                menu.hidden = false;
+                menu.scrollTop = 0;
+                button.setAttribute('aria-expanded', 'true');
+                layoutEditorScreen.classList.add('is-menu-open');
+            });
+            menu.addEventListener('click', (e) => {
+                const row = e.target.closest('button');
+                if (!row) return;
+                closeMenus();
+                // More has the buttons a phone has no room for
+                if (row.dataset.press) { e.stopPropagation(); document.getElementById(row.dataset.press).click(); }
+            });
+            menu.addEventListener('keydown', (e) => {
+                if (e.key !== 'Escape') return;
+                e.stopPropagation();
+                closeMenus();
+                button.focus();
+            });
+        }
+        document.addEventListener('click', (e) => {
+            if (!e.target.closest?.(MENUS.flat().map(id => `#${id}`).join(','))) closeMenus();
+        });
+        document.getElementById('editor-scrim').addEventListener('click', () => {
+            closeMenus();
+            setFurnitureSheetOpen(false);
+            if (isPhoneLayout()) setOptionsOpen(false);
+        });
+    }
+
+    /** The plan's name, which is changed in place. */
+    function initPlanTitle() {
+        const title = document.getElementById('plan-title'), name = document.getElementById('layout-name-display');
+        let before = '';
+        document.getElementById('plan-rename-btn').addEventListener('click', () => {
+            before = name.textContent;
+            title.classList.add('is-renaming');
+            name.contentEditable = 'true';
+            name.focus();
+            getSelection().selectAllChildren(name);
+        });
+        name.addEventListener('keydown', (e) => {
+            e.stopPropagation();
+            if (e.key !== 'Escape') return;
+            name.textContent = before;
+            name.blur();
+        });
+        name.addEventListener('blur', () => {
+            title.classList.remove('is-renaming');
+            name.contentEditable = 'false';
+            name.scrollLeft = 0;
+            if (name.textContent.trim() !== before.trim()) markChanged();
+        });
+    }
+
+    /** Whether the plan is in the account as it is, under its name. */
+    function showPlanStatus() {
+        const status = document.getElementById('plan-status');
+        const text = !hasUnsavedChanges && isBlank() ? 'New layout' : !plan.id ? 'Not saved yet' : hasUnsavedChanges ? 'Unsaved changes' : 'Saved';
+        if (status.textContent !== text) status.textContent = text;
+    }
+
+    /** Undo and Redo are dim when there's nothing for them to do. */
+    function showHistory() {
+        document.getElementById('layout-undo-btn').setAttribute('aria-disabled', String(!undoStack.length));
+        document.getElementById('layout-redo-btn').setAttribute('aria-disabled', String(!redoStack.length));
+    }
+
+    /** View and settings, in place of the tools. On a phone, a sheet. */
+    function setOptionsOpen(open) {
+        const bar = document.getElementById('layout-toolbar'), panel = document.getElementById('layout-options-panel');
+        if (panel.hidden === !open) return;
+        if (open && bar.classList.contains('is-collapsed')) toggleLayoutSidebar('left');
+        panel.hidden = !open;
+        bar.classList.toggle('is-options-open', open);
+        document.getElementById('layout-options-toggle').setAttribute('aria-expanded', String(open));
+        document.getElementById('layout-toolbar-body').scrollTop = 0;
+    }
+
     function initOptionsPanel() {
-        initStripPanel('is-options-open', 'layout-options-toggle', () => document.getElementById('layout-options-panel'));
-        // An image's tools open the same way. The ones that work on the plan get out of its way.
+        document.getElementById('layout-options-toggle').addEventListener('click', () => { setOptionsOpen(true); document.getElementById('layout-options-back').focus(); });
+        const back = () => { setOptionsOpen(false); (isPhoneLayout() ? document.getElementById('more-menu-btn') : document.getElementById('layout-options-toggle')).focus(); };
+        document.getElementById('layout-options-back').addEventListener('click', back);
+        document.getElementById('layout-options-panel').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); back(); } });
+        // Phones: an image's tools open over the plan. The ones that work on the plan get out of its way.
         const closeImageTools = initStripPanel('is-image-open', 'image-tools-toggle', () => {
             const image = selectedElement?.type === 'referenceImage' ? selectedElement.element : referenceImages.at(-1);
             if (!document.querySelector('.ref-image-controls') && image) showReferenceImageControls(image);
@@ -6544,12 +6703,14 @@ const FloorPlanEditor = (() => {
         return () => setOpen(false);
     }
 
+    /** Phones: the furniture to add, as a sheet over the plan. */
     function setFurnitureSheetOpen(open) {
         const panel = document.getElementById('furniture-panel');
-        const toggle = document.getElementById('furniture-sheet-toggle');
-        if (!panel || !toggle) return;
         panel.classList.toggle('is-sheet-open', open);
-        toggle.setAttribute('aria-expanded', String(open));
+        document.getElementById('furniture-sheet-toggle').setAttribute('aria-expanded', String(open));
+        if (open) browsing = true;
+        else if (isPhoneLayout()) browsing = false;
+        showPicked();
     }
 
     function onFurnitureEmptyAction(id) {
@@ -6652,8 +6813,7 @@ const FloorPlanEditor = (() => {
 
     /** On a phone the options are over the plan: put them away to show what one of them did. */
     function closeOptions() {
-        const options = document.getElementById('layout-options-toggle');
-        if (options?.getAttribute('aria-expanded') === 'true') options.click();
+        if (isPhoneLayout()) setOptionsOpen(false);
     }
 
     /** Styles for the whole home to pick from (see homeStylesDialog.js). */
@@ -6725,7 +6885,7 @@ const FloorPlanEditor = (() => {
             document.getElementById('furnish-said').textContent = text;
             // On a phone the panel is over the plan: put it away, with the next step in the message
             if (isPhoneLayout()) {
-                setFurnitureSheetOpen(false);
+                setEditing(false);
                 showToast(text, 'info', made ? { actionLabel: 'Try another', onAction: () => furnishChosenRoom(key) } : {});
             }
         };
@@ -6734,7 +6894,7 @@ const FloorPlanEditor = (() => {
             return;
         }
         // Another go takes the place of the last one, if nothing's been done since
-        if (last && undoStack.at(-1) === last.before) { redoStack = []; markChanged(); } else addToHistory();
+        if (last && undoStack.at(-1) === last.before) { redoStack = []; showHistory(); markChanged(); } else addToHistory();
         last?.pieces.forEach(p => furnitureLayer.querySelector(`[data-furniture-id="${p.id}"]`)?.remove());
         furniture = others;
         const pieces = putInRoom(key, kind, made, undoStack.at(-1));
@@ -8515,28 +8675,26 @@ const FloorPlanEditor = (() => {
         markChanged();
     }
     
-    /** Open the properties panel with just these rows ('length', 'width', 'height', 'rotation', 'rotate-buttons', 'door-kind', 'door-swing'). */
+    /** Show what's picked with just these of its properties. */
     function openProperties(name, rows) {
         const panel = document.getElementById('properties-panel');
         if (!panel) return;
         panel.classList.remove('hidden');
         document.getElementById('property-item-name').textContent = name;
-        for (const row of ['length', 'depth', 'width', 'height', 'tall', 'sill', 'same-heights', 'rotation', 'rotate-buttons', 'stairs-way', 'door-kind', 'door-swing', 'select-wall']) {
-            document.getElementById(`property-row-${row}`).style.display = rows.includes(row) ? '' : 'none';
+        for (const row of ['length', 'depth', 'width', 'height', 'tall', 'sill', 'rotation', 'stairs-way', 'door-kind']) {
+            document.getElementById(`property-row-${row}`).hidden = !rows.includes(row);
         }
-        for (const row of ['width', 'height']) {
-            document.querySelector(`#property-row-${row} .unit-label`).textContent = unit;
-        }
+        for (const id of ['door-reverse-swing-btn', 'door-invert-direction-btn', 'same-heights-btn', 'select-wall-btn']) document.getElementById(id).hidden = true;
     }
 
-    const sizeValue = (px) => String(+fromFeet(px / scale, unit).toFixed(2));
+    const sizeValue = (px) => formatLength(px / scale, unit, 1);
 
     function showProperties(item) {
-        openProperties(item.name || '', ['width', 'height', 'rotation', 'rotate-buttons', ...(item.typeId === 'stairs' ? ['stairs-way'] : [])]);
+        openProperties(item.name || '', ['width', 'height', 'rotation', ...(item.typeId === 'stairs' ? ['stairs-way'] : [])]);
         document.getElementById('prop-stairs-way').value = isDownStairs(item) ? 'down' : 'up';
         document.getElementById('prop-width').value = sizeValue(item.width);
         document.getElementById('prop-height').value = sizeValue(item.height);
-        document.getElementById('prop-rotation').value = Math.round(item.rotation);
+        document.getElementById('prop-rotation').value = `${Math.round(item.rotation)}°`;
     }
 
     const wallLengthOf = (wall) => alongWall(wall).long;
@@ -8553,16 +8711,16 @@ const FloorPlanEditor = (() => {
     function showPropertiesForOpening({ opening, wall }) {
         const { type } = opening;
         const kind = type === 'door' && doorKind(opening);
-        openProperties(kind ? DOOR_KINDS[kind].name : type ? type.charAt(0).toUpperCase() + type.slice(1) : '', kind ? ['width', 'tall', 'door-kind', 'door-swing'] : type === 'window' ? ['width', 'tall', 'sill'] : ['width', 'tall']);
+        openProperties(kind ? DOOR_KINDS[kind].name : type ? type.charAt(0).toUpperCase() + type.slice(1) : '', kind ? ['width', 'tall', 'door-kind'] : type === 'window' ? ['width', 'tall', 'sill'] : ['width', 'tall']);
         if (kind) {
             const shape = doorShape(opening, openingWidth(opening), wallThickness, scale), reverse = document.getElementById('door-reverse-swing-btn');
             document.getElementById('prop-door-kind').value = kind;
             // Only what makes a difference to this kind
             reverse.hidden = !shape.sides;
-            reverse.textContent = kind === 'pocket' ? 'Slide the other way' : 'Reverse swing';
+            reverse.querySelector('span').textContent = kind === 'pocket' ? 'Slide the other way' : 'Reverse swing';
             document.getElementById('door-invert-direction-btn').hidden = !shape.out;
         }
-        document.getElementById('property-row-select-wall').style.display = wall ? '' : 'none';
+        document.getElementById('select-wall-btn').hidden = !wall;
         document.getElementById('prop-width').value = sizeValue(openingWidth(opening));
         // What's usual shows faintly until there's something set
         const heights = openingHeights(inFeet(opening), ceilingFt());
@@ -8572,7 +8730,7 @@ const FloorPlanEditor = (() => {
             field.placeholder = shown;
         }
         if (othersUnlike(opening).length) {
-            document.getElementById('property-row-same-heights').style.display = '';
+            document.getElementById('same-heights-btn').hidden = false;
             document.getElementById('same-heights-btn').textContent = `Use ${type === 'window' ? 'heights' : 'height'} for all ${sortOf(opening)}s`;
         }
     }
@@ -8700,19 +8858,21 @@ const FloorPlanEditor = (() => {
         const { type, element } = selectedElement;
         const field = e.target.id;
         const typed = parseFloat(e.target.value);
-        const px = toFeet(typed, unit) * scale;
+        const px = (parseLength(e.target.value, unit) ?? NaN) * scale;
 
         if (type === 'furniture') {
             const key = { 'prop-width': 'width', 'prop-height': 'height', 'prop-rotation': 'rotation' }[field];
             const value = key === 'rotation' ? ((typed % 360) + 360) % 360 : px;
-            if (Number.isFinite(value) && (key === 'rotation' || value >= 1) && value !== element[key]) {
+            // Just as it was shown: rounded, so it may not be quite what it is
+            const same = key === 'rotation' ? value === Math.round(element.rotation) : e.target.value.trim() === sizeValue(element[key]);
+            if (Number.isFinite(value) && (key === 'rotation' || value >= 1) && !same) {
                 addToHistory();
                 element[key] = value;
                 redrawFurniture();
             }
         } else if (type === 'opening' && field !== 'prop-width') {
             setOpeningHeight(element.opening, field === 'prop-sill' ? 'sill' : 'height', e.target.value);
-        } else if (type === 'opening' && px > 0) {
+        } else if (type === 'opening' && px > 0 && e.target.value.trim() !== sizeValue(openingWidth(element.opening))) {
             const { wall, opening } = element;
             const wanted = Math.max(1 * scale, px), to = wall && widenOpening(wall, opening, wanted, scale), width = to ? to.width : wanted;
             if (width < wanted - 1) showToast('That’s as wide as fits here.', 'info');
@@ -9304,6 +9464,7 @@ const FloorPlanEditor = (() => {
         if (floors.some(f => f.id === changedOn.get(step))) changedOn.set(now, changedOn.get(step));
         to.push(now);
         backTo(step);
+        showHistory();
     }
 
     /** Record the plan as it is now, before changing it. */
@@ -9319,6 +9480,7 @@ const FloorPlanEditor = (() => {
         if (undoStack.length > 50) {
             undoStack.shift();
         }
+        showHistory();
         markChanged();
     }
 
@@ -9409,6 +9571,8 @@ const FloorPlanEditor = (() => {
         undoStack = [];
         redoStack = [];
         hasUnsavedChanges = false;
+        showHistory();
+        showPlanStatus();
     }
 
     // ── Unsaved work, kept on this device (drafts.js) ──
@@ -9421,6 +9585,7 @@ const FloorPlanEditor = (() => {
 
     function markChanged() {
         hasUnsavedChanges = true;
+        showPlanStatus();
         clearTimeout(draftTimer);
         draftTimer = setTimeout(saveDraft, DRAFT_DELAY_MS);
     }
@@ -9446,6 +9611,7 @@ const FloorPlanEditor = (() => {
         openPlan(draft.state, draft.saved);
         showWhole();
         hasUnsavedChanges = true;
+        showPlanStatus();
         window.__decoraitOnLayoutEditorShown?.({ name: draft.name });
         showToast('Your unsaved changes are back.', 'info', {
             actionLabel: 'Discard',
@@ -9462,8 +9628,8 @@ const FloorPlanEditor = (() => {
     async function clearAll() {
         if (window.showConfirmDialog) {
             const proceed = await window.showConfirmDialog(
-                floors.length > 1 ? `Clear ${currentFloor().name}? The other floors stay as they are. You can undo this.` : 'Clear the entire floor plan? You can undo this.',
-                floors.length > 1 ? 'Clear this floor' : 'Clear floor plan',
+                floors.length > 1 ? `Clear ${currentFloor().name}? The other floors stay as they are. You can undo this.` : 'This removes every wall, door and piece of furniture. You can undo it.',
+                floors.length > 1 ? 'Clear this floor?' : 'Clear the plan?',
                 'Clear',
                 'Cancel'
             );
@@ -9474,6 +9640,7 @@ const FloorPlanEditor = (() => {
         restoreFloor({ ...EMPTY_PLAN, ceiling }); // like the walls' thickness, it stays
         // What's drawn next is a new plan, not a new version of this one
         if (floors.length < 2) plan = unsaved();
+        showPlanStatus();
     }
     
     // ── Floors ──
@@ -9521,10 +9688,10 @@ const FloorPlanEditor = (() => {
         return name();
     }
 
-    function renameFloor(id) {
+    async function renameFloor(id) {
         const floor = floors.find(f => f.id === id);
-        const name = window.prompt('Floor name:', floor.name)?.trim().slice(0, 40);
-        if (!name || name === floor.name) return;
+        const name = await askText({ title: 'Name this floor', value: floor.name, max: 40 });
+        if (!name || name === floor.name || !floors.some(f => f.id === id)) return;
         resetInteraction();
         addToHistory();
         floors = floors.map(f => (f.id === id ? { ...f, name } : f));
@@ -9559,12 +9726,10 @@ const FloorPlanEditor = (() => {
     function renderFloors() {
         const button = document.getElementById('floors-btn'), many = floors.length > 1;
         button.classList.toggle('has-floors', many);
-        document.getElementById('ceiling-height-label').textContent = many ? `Ceiling Height, ${currentFloor().name}` : 'Ceiling Height';
+        document.getElementById('ceiling-height-label').textContent = many ? `Ceiling height, ${currentFloor().name}` : 'Ceiling height';
         document.getElementById('floors-current').textContent = many ? currentFloor().name : 'Floors';
         button.setAttribute('aria-label', many ? `Floors: ${currentFloor().name}` : 'Floors');
-        const clear = document.getElementById('layout-clear-btn');
-        clear.dataset.tooltip = many ? 'Clear this floor' : 'Clear layout';
-        clear.setAttribute('aria-label', many ? `Clear this floor, ${currentFloor().name} (walls, furniture, labels)` : 'Clear the entire floor plan (walls, furniture, labels)');
+        document.getElementById('layout-clear-text').textContent = many ? `Clear ${currentFloor().name}` : 'Clear the plan';
         const icon = (name) => `<i data-feather="${name}" aria-hidden="true"></i>`;
         const control = (action, id, label, content) => {
             const el = document.createElement('button');
@@ -9618,11 +9783,11 @@ const FloorPlanEditor = (() => {
     function initFloors() {
         const list = document.getElementById('floors-list');
         document.getElementById('floors-btn').addEventListener('click', () => setFloorsOpen(document.getElementById('floors-menu').hidden));
-        document.addEventListener('pointerdown', (e) => { if (!e.target.closest?.('#floors, .toast')) setFloorsOpen(false); });
-        list.addEventListener('click', (e) => {
+        document.addEventListener('pointerdown', (e) => { if (!e.target.closest?.('#floors, .toast, .modal')) setFloorsOpen(false); });
+        list.addEventListener('click', async (e) => {
             const { floorAction, floorId: id } = e.target.closest('button')?.dataset || {};
             if (!floorAction) return;
-            ({ show: showFloor, rename: renameFloor, delete: deleteFloor })[floorAction](id);
+            await ({ show: showFloor, rename: renameFloor, delete: deleteFloor })[floorAction](id);
             // The list was made again: stay on it
             (list.querySelector(`[data-floor-action="${floorAction}"][data-floor-id="${id}"]`) || list.querySelector('[aria-current]')).focus();
         });
@@ -10020,7 +10185,7 @@ const FloorPlanEditor = (() => {
             return;
         }
         markerNew = true;
-        setFurnitureSheetOpen(false); // a phone's, over the plan
+        setEditing(false); // a phone's, over the plan
         standAt({ ...to, turn: start.turn });
         showMarkerPlace(markerAt);
         // The button just went: on to what's next
@@ -10115,7 +10280,8 @@ const FloorPlanEditor = (() => {
         if (open !== panel.hidden) return;
         const turn = ++live3DTurn;
         panel.hidden = !open;
-        document.getElementById('plan-3d-btn').setAttribute('aria-pressed', String(open));
+        for (const id of ['plan-3d-btn', 'pill-3d-btn']) document.getElementById(id).setAttribute('aria-pressed', String(open));
+        document.getElementById('plan-only-btn').setAttribute('aria-pressed', String(!open));
         // The plan has less room now, or more
         requestAnimationFrame(() => fitToContent());
         if (!open) {
@@ -10166,10 +10332,9 @@ const FloorPlanEditor = (() => {
         promptRoomNameForFace(faceKey);
     }
 
-    function promptRoomNameForFace(faceKey) {
-        const current = roomNames[faceKey] || '';
-        const name = window.prompt('Room name:', current);
-        if (name === null) return;
+    async function promptRoomNameForFace(faceKey) {
+        const name = await askText({ title: 'Name this room', value: roomNames[faceKey] || '', placeholder: 'Such as Kitchen' });
+        if (name === null || !findEnclosedRoomFaces().some(r => r.key === faceKey)) return;
         addToHistory();
         const trimmed = name.trim();
         if (trimmed) roomNames[faceKey] = trimmed;
@@ -10296,6 +10461,8 @@ const FloorPlanEditor = (() => {
         own.addEventListener('change', () => { if (!picking) changeFinish({ wall: own.value }); picking = false; });
         document.getElementById('furnish-kind').replaceChildren(...ROOM_KINDS.map(k => new Option(k.name, k.id)));
         document.getElementById('furnish-btn').addEventListener('click', () => furnishChosenRoom());
+        document.getElementById('room-rename-btn').addEventListener('click', () => promptRoomNameForFace(chosenRoom));
+        document.getElementById('room-furniture-btn').addEventListener('click', () => (isPhoneLayout() ? setFurnitureSheetOpen(true) : browseFurniture()));
         document.getElementById('finish-everywhere').addEventListener('click', () => {
             const finish = roomFinishes[chosenRoom];
             addToHistory();
@@ -10332,18 +10499,21 @@ const FloorPlanEditor = (() => {
         // Not redrawn: a double click, to name the room, needs both clicks on the same shape
         roomsLayer.querySelector(`.room-fill[data-room-key="${CSS.escape(room.key)}"]`)?.classList.add('is-chosen');
         showFinishes();
-        document.getElementById('room-panel').scrollIntoView({ block: 'nearest' });
+        showPicked();
     }
 
     function closeRoomPanel() {
         chosenRoom = null;
         document.getElementById('room-panel')?.classList.add('hidden');
         roomsLayer?.querySelector('.is-chosen')?.classList.remove('is-chosen');
+        showPicked();
     }
 
     function showFinishes() {
         const finish = roomFinishes[chosenRoom], wall = paintOf(finish);
         document.getElementById('room-panel-name').textContent = roomNames[chosenRoom] || 'Room';
+        const face = roomFaces.find(r => r.key === chosenRoom);
+        document.getElementById('room-panel-area').textContent = face ? formatArea(face.areaPx / (scale * scale), unit) : '';
         document.getElementById('finish-floor-picked').textContent = floorOf(finish)?.name || 'Not picked';
         document.getElementById('finish-wall-picked').textContent = wall?.name || 'Not picked';
         document.getElementById('finish-everywhere').disabled = !finish;
@@ -10402,44 +10572,13 @@ const FloorPlanEditor = (() => {
         showScaleHandles();
     }
 
+    /** Feng Shui looks at one room: with more, the button says so. */
     function updateFengShuiButtonState() {
-        const btn = document.getElementById('feng-shui-btn');
-        if (!btn) return;
-        const multiRoomTooltip = 'Feng shui analysis only supports single-room layouts. Your plan has multiple enclosed rooms.';
-        const defaultHover = 'Feng Shui';
-        const defaultAria = 'Analyze layout with Feng Shui (energy and flow) — uses your drawn walls and furniture';
-        const roomCount = countEnclosedRooms();
-        if (roomCount > 1) {
-            btn.disabled = true;
-            btn.removeAttribute('data-tooltip');
-            btn.setAttribute('aria-label', defaultAria);
-            wrapFengShuiButtonForTooltip(multiRoomTooltip);
-        } else {
-            unwrapFengShuiButton();
-            btn.disabled = false;
-            btn.dataset.tooltip = defaultHover;
-            btn.setAttribute('aria-label', defaultAria);
+        const many = countEnclosedRooms() > 1;
+        for (const button of document.querySelectorAll('#feng-shui-btn, [data-press="feng-shui-btn"]')) {
+            button.disabled = many;
+            button.querySelector('span').innerHTML = many ? 'Feng Shui<small>One-room plans only</small>' : 'Feng Shui';
         }
-    }
-
-    function wrapFengShuiButtonForTooltip(tooltipText) {
-        const btn = document.getElementById('feng-shui-btn');
-        if (!btn || btn.closest('.feng-shui-btn-tooltip-wrap')) return;
-        btn.removeAttribute('data-tooltip');
-        const wrap = document.createElement('span');
-        wrap.className = 'feng-shui-btn-tooltip-wrap';
-        wrap.dataset.tooltip = tooltipText;
-        wrap.setAttribute('aria-label', tooltipText);
-        btn.parentNode.insertBefore(wrap, btn);
-        wrap.appendChild(btn);
-    }
-
-    function unwrapFengShuiButton() {
-        const wrap = document.querySelector('.feng-shui-btn-tooltip-wrap');
-        if (!wrap || !wrap.parentNode) return;
-        const btn = document.getElementById('feng-shui-btn');
-        if (btn) wrap.parentNode.insertBefore(btn, wrap);
-        wrap.remove();
     }
 
     function redrawFurniture() {
@@ -10567,19 +10706,13 @@ const FloorPlanEditor = (() => {
     }
     
     // Export
-    function toggleExportMenu() {
-        const menu = document.getElementById('export-menu');
-        if (menu) {
-            menu.classList.toggle('show');
-            // The paper that goes with the units, until another is chosen
-            const paper = document.getElementById('export-paper');
-            if (paper && !paper.dataset.chosen) paper.value = unit === 'm' ? 'a4' : 'letter';
-        }
+    /** The paper that goes with the units, until another is chosen. */
+    function showPaper() {
+        const paper = document.getElementById('export-paper');
+        if (!paper.dataset.chosen) paper.value = unit === 'm' ? 'a4' : 'letter';
     }
-    
-    function exportAs(format) {
-        document.getElementById('export-menu')?.classList.remove('show');
 
+    function exportAs(format) {
         if (format === 'svg') {
             exportSVG();
         } else if (format === 'png') {
@@ -12173,9 +12306,9 @@ const FloorPlanEditor = (() => {
             <div class="feng-shui-header">
                 <div class="feng-shui-title">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M16.2 7.8l-2 6.3-6.4 2.1 2-6.3z"/></svg>
-                    <span>Feng Shui Analysis</span>
+                    <span>Feng Shui</span>
                 </div>
-                <button class="feng-shui-close" id="feng-shui-close-btn">
+                <button type="button" class="feng-shui-close" id="feng-shui-close-btn" aria-label="Close">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
                 </button>
             </div>
@@ -12195,14 +12328,14 @@ const FloorPlanEditor = (() => {
         panel.classList.add('feng-shui-panel-wide');
 
         const body = panel.querySelector('.feng-shui-body');
-        const scoreColor = result.overallScore >= 7 ? canvas().snapOk : result.overallScore >= 4 ? canvas().snapWarn : canvas().snapError;
+        const scoreColor = result.overallScore >= 7 ? 'var(--color-status-success)' : result.overallScore >= 4 ? 'var(--color-status-warning)' : 'var(--color-status-error)';
 
         const currentItems = furniture.map(f => ({ id: f.id, typeId: f.typeId, name: f.name, width: f.width, height: f.height, x: f.x, y: f.y, rotation: f.rotation }));
         const currentThumb = renderLayoutThumbnail(currentItems, 280);
 
         const better = suggestLayout(), altItems = better?.items, altScore = better?.score;
         const altThumb = better && renderLayoutThumbnail(currentItems.map(f => altItems.find(i => i.id === f.id) || f), 280);
-        const altScoreColor = altScore != null && altScore >= 7 ? canvas().snapOk : altScore != null && altScore >= 4 ? canvas().snapWarn : canvas().snapError;
+        const altScoreColor = altScore != null && altScore >= 7 ? 'var(--color-status-success)' : altScore != null && altScore >= 4 ? 'var(--color-status-warning)' : 'var(--color-status-error)';
 
         let html = `
             <div class="feng-shui-score">
@@ -12218,12 +12351,12 @@ const FloorPlanEditor = (() => {
             html += `
                 <div class="fs-layouts">
                     <div class="fs-layout-card">
-                        <div class="fs-layout-label">Current Layout</div>
+                        <div class="fs-layout-label">Now</div>
                         <img class="fs-layout-img" src="${currentThumb}" alt="Current layout"/>
                         <div class="fs-layout-score" style="color:${scoreColor}">${result.overallScore}/10</div>
                     </div>
                     <div class="fs-layout-card fs-layout-alt">
-                        <div class="fs-layout-label">Suggested Layout</div>
+                        <div class="fs-layout-label">Suggested</div>
                         <img class="fs-layout-img" src="${altThumb}" alt="Suggested layout"/>
                         <div class="fs-layout-score" style="color:${altScoreColor}">${altScore}/10</div>
                     </div>
@@ -12237,11 +12370,11 @@ const FloorPlanEditor = (() => {
         if (result.suggestions && result.suggestions.length > 0) {
             html += `<div class="feng-shui-suggestions"><div class="fs-suggestions-title">Recommendations</div>`;
             result.suggestions.forEach((suggestion) => {
-                const priorityColor = suggestion.priority === 'high' ? canvas().snapError : suggestion.priority === 'medium' ? canvas().snapWarn : canvas().snapOk;
+                const priorityColor = suggestion.priority === 'high' ? 'var(--color-status-error)' : suggestion.priority === 'medium' ? 'var(--color-status-warning)' : 'var(--color-status-success)';
                 html += `
                     <div class="feng-shui-suggestion">
                         <div class="suggestion-header">
-                            <span class="suggestion-priority" style="background: ${priorityColor}">${suggestion.priority}</span>
+                            <span class="suggestion-priority" style="--priority: ${priorityColor}">${suggestion.priority}</span>
                             <span class="suggestion-name">${suggestion.furnitureName || 'Furniture'}</span>
                         </div>
                         <p class="suggestion-principle">${suggestion.principle}</p>
@@ -12438,12 +12571,13 @@ const FloorPlanEditor = (() => {
         if (savedPlan !== plan) return;
         if (!sameState(state, saveState())) { markChanged(); return; }
         hasUnsavedChanges = false;
+        showPlanStatus();
         dropDraft();
     }
 
     /** A plan was deleted from the account: if it's this one, saving makes a new one. */
     function forgetSaved(id) {
-        if (plan.id === id) Object.assign(plan, { id: null, rendersOf: newId('plan') });
+        if (plan.id === id) { Object.assign(plan, { id: null, rendersOf: newId('plan') }); showPlanStatus(); }
         removeRenders(planKeyOf(draftOwner(), id));
     }
 

@@ -9,6 +9,7 @@ import { boxGlb } from '../boxGlb.mjs';
 import { makePng, roomPhotoPng, resultPng } from './png.mjs';
 import { auditPage } from './a11yAudit.mjs';
 import { smallTargets } from './targets.mjs';
+import { press } from './editorControls.mjs';
 
 const RESULT_URL = 'https://replicate.delivery/test/result.png';
 const PREDICTION_URL = 'https://api.replicate.com/v1/predictions/pred_test_1';
@@ -1098,7 +1099,7 @@ test('the library opens with no tab ringed, keeps one size from tab to tab, and 
   expect(await size()).toBe(before);
 
   await page.evaluate(() => { window.showConfirmDialog('Delete it?', 'Delete room', 'Delete'); });
-  await expect(page.locator('#confirm-modal-confirm')).toHaveCSS('background-color', 'rgb(171, 51, 39)');
+  await expect(page.locator('#confirm-modal-confirm')).toHaveCSS('background-color', 'rgb(179, 55, 43)');
   await page.locator('#confirm-modal-cancel').click();
   await page.evaluate(() => { window.showConfirmDialog('Use it?', 'Use design', 'Use it'); });
   await expect(page.locator('#confirm-modal-confirm')).not.toHaveClass(/is-danger/);
@@ -3873,8 +3874,10 @@ test('on a touch screen, every control on the main screens is at least 44px', as
   await expect(page.locator('#woodworking-editor-screen')).toBeVisible();
   await check(page, 'woodworking', '#woodworking-editor-screen');
   await page.goto('/plan');
-  await expect(page.locator('#layout-options-toggle')).toBeVisible();
+  await expect(page.locator('#more-menu-btn')).toBeVisible();
   await check(page, 'floor plan', '#layout-editor-screen');
+  await page.locator('#more-menu-btn').tap();
+  await check(page, 'floor plan, More', '#layout-editor-screen');
   await context.close();
 
   const signedOut = await browser.newContext(phone);
@@ -3912,11 +3915,10 @@ test('the floor plan Options open on a phone, and tapping the plan closes them w
   await page.goto('/plan');
   const toggle = page.locator('#layout-options-toggle');
   const panel = page.locator('#layout-options-panel');
-  await expect(toggle).toBeVisible();
   await expect(panel).toBeHidden();
 
   await page.locator('.floor-tool[data-tool="wall"]').tap();
-  await toggle.tap();
+  await press(page, '#layout-options-toggle');
   await expect(panel).toBeVisible();
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   // Not clipped by the tool strip: the whole panel is on screen.
@@ -3929,7 +3931,7 @@ test('the floor plan Options open on a phone, and tapping the plan closes them w
   // (If it had, the next tap would finish a wall.)
   const svg = await page.locator('#layout-svg').boundingBox();
   const at = (fx, fy) => page.touchscreen.tap(svg.x + svg.width * fx, svg.y + svg.height * fy);
-  await at(0.5, 0.85);
+  await at(0.5, 0.05);
   await expect(panel).toBeHidden();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await page.waitForTimeout(250);
@@ -3940,11 +3942,11 @@ test('the floor plan Options open on a phone, and tapping the plan closes them w
   await expect(page.locator('#walls-layer > *').first()).toBeAttached();
 
   // Escape closes it too, back to the button.
-  await toggle.tap();
+  await press(page, '#layout-options-toggle');
   await expect(panel).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(panel).toBeHidden();
-  await expect(toggle).toBeFocused();
+  await expect(page.locator('#more-menu-btn')).toBeFocused();
   expect(seen.clientErrors).toEqual([]);
   await context.close();
 });

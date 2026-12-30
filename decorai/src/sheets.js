@@ -96,13 +96,16 @@ function onOpen(modal) {
   // Move focus into the sheet: a control marked data-initial-focus, else the first
   // meaningful control over the close button so keyboard users don't land on "dismiss".
   // Focus already placed inside by whoever opened it (the library) stays put.
-  requestAnimationFrame(() => {
-    if (modal.contains(document.activeElement)) return;
+  const moveFocusIn = (tries) => requestAnimationFrame(() => {
+    if (!isOpen(modal) || modal.contains(document.activeElement)) return;
     const items = [...modal.querySelectorAll(FOCUSABLE)].filter(el => el.offsetParent !== null);
     const preferred = items.find(el => el.matches('[data-initial-focus]'))
       || items.find(el => !el.matches('.close-modal-btn, [data-sheet-close]')) || items[0];
     preferred?.focus({ preventScroll: true });
+    // On its first frame a fading-in sheet still counts as hidden and takes no focus
+    if (tries && !modal.contains(document.activeElement)) moveFocusIn(tries - 1);
   });
+  moveFocusIn(5);
 
   if (isMobile()) attachDrag(modal);
 }
