@@ -24,9 +24,10 @@ const JPEG_QUALITY = 0.9;
 // The app's light palette (src/tokens.css). Canvas can't read CSS variables
 // from a detached element reliably, and a shared image should look the same
 // whatever theme produced it.
-const PAPER = '#fdfcfa'; // --warm-50
-const INK = '#201e1a';   // --warm-900
-const MUTED = '#6b6355'; // --warm-600
+const PAPER = '#ffffff'; // --neutral-50
+const INK = '#13201a';   // --neutral-900
+const MUTED = '#55635b'; // --neutral-600
+const SANS = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 
 export function loadImage(src) {
     return new Promise((resolve, reject) => {
@@ -66,7 +67,7 @@ export function drawPanel(ctx, img, x, y, w, h, label) {
 
     if (!label) return;
     ctx.save();
-    ctx.font = '600 22px Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.font = `600 22px ${SANS}`;
     ctx.textBaseline = 'middle';
     const textWidth = ctx.measureText(label).width;
     const pillW = textWidth + 32;
@@ -95,15 +96,6 @@ export async function buildShareImage({ before, after, host = '' }) {
         loadImage(after),
         before ? loadImage(before).catch(() => null) : Promise.resolve(null),
     ]);
-    // The display fonts are already loaded by the page; make sure they are
-    // ready before the canvas measures text with them.
-    try {
-        await Promise.all([
-            document.fonts.load('400 44px "Instrument Serif"'),
-            document.fonts.load('600 22px Inter'),
-        ]);
-    } catch (_) { /* fall back to system fonts */ }
-
     // Both panels take the original's proportions, so the pair lines up even
     // when the model returned a slightly different aspect ratio.
     const guide = beforeImg || afterImg;
@@ -135,18 +127,18 @@ export async function buildShareImage({ before, after, host = '' }) {
     const footerMid = PAD + panelsH + FOOTER / 2;
     ctx.textBaseline = 'middle';
     ctx.fillStyle = INK;
-    ctx.font = '400 44px "Instrument Serif", Georgia, "Times New Roman", serif';
+    ctx.font = `700 36px ${SANS}`;
     ctx.fillText('DecorAIt', PAD, footerMid);
     const markWidth = ctx.measureText('DecorAIt').width;
     ctx.fillStyle = MUTED;
-    ctx.font = '400 24px Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.font = `400 24px ${SANS}`;
     const tagline = beforeImg ? 'My room, reimagined' : 'Reimagine your space';
     if (PAD + markWidth + 22 + ctx.measureText(tagline).width < width - PAD - (host ? ctx.measureText(host).width + 32 : 0)) {
         ctx.fillText(tagline, PAD + markWidth + 22, footerMid + 3);
     }
     if (host) {
         ctx.textAlign = 'right';
-        ctx.font = '500 24px Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
+        ctx.font = `500 24px ${SANS}`;
         ctx.fillText(host, width - PAD, footerMid + 3);
         ctx.textAlign = 'left';
     }
@@ -174,10 +166,6 @@ export async function buildLinkPreviewImage({ before, after }) {
         loadImage(after),
         before ? loadImage(before).catch(() => null) : Promise.resolve(null),
     ]);
-    try {
-        await document.fonts.load('400 40px "Instrument Serif"');
-    } catch (_) { /* system serif */ }
-
     const canvas = document.createElement('canvas');
     canvas.width = OG_WIDTH;
     canvas.height = OG_HEIGHT;
@@ -201,11 +189,11 @@ export async function buildLinkPreviewImage({ before, after }) {
     const mid = OG_HEIGHT - OG_FOOTER / 2 + 2;
     ctx.textBaseline = 'middle';
     ctx.fillStyle = INK;
-    ctx.font = '400 40px "Instrument Serif", Georgia, "Times New Roman", serif';
+    ctx.font = `700 32px ${SANS}`;
     ctx.fillText('DecorAIt', side + 6, mid);
     const markWidth = ctx.measureText('DecorAIt').width;
     ctx.fillStyle = MUTED;
-    ctx.font = '400 22px Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
+    ctx.font = `400 22px ${SANS}`;
     ctx.fillText(beforeImg ? 'One room, before and after' : 'Reimagine your space', side + 6 + markWidth + 20, mid + 3);
 
     return new Promise((resolve, reject) => {

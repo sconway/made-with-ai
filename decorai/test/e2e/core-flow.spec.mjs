@@ -549,13 +549,13 @@ test('the account menu links to the privacy policy and terms, and closes when on
 test('the home page links to a privacy policy on this site, signed out', async ({ page }) => {
   await mockBackend(page, { anonEnabled: false });
   await page.goto('/');
-  const legal = page.locator('.home-legal');
+  const legal = page.locator('.home-foot');
   await expect(legal.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute('href', '/privacy/');
   await expect(legal.getByRole('link')).toHaveCount(1);
-  // At the foot of the page, and gone once a photo is open.
+  // At the foot of the page, above the buttons, and gone once a photo is open.
   const foot = await legal.evaluate((el) => {
     window.scrollTo(0, document.documentElement.scrollHeight);
-    return window.innerHeight - el.getBoundingClientRect().bottom;
+    return document.querySelector('.upload-actions').getBoundingClientRect().top - el.getBoundingClientRect().bottom;
   });
   expect(foot).toBeGreaterThanOrEqual(0);
   expect(foot).toBeLessThan(48);
@@ -1927,8 +1927,8 @@ test('on a phone, going back from the results starts at the top of the page, by 
   await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
   for (const back of ['button', 'browser']) {
     // Generate is pressed from far down the options, with the styles open.
-    const styleToggle = page.locator('#configure-style .configure-section-toggle');
-    if (!(await page.locator('#style-options').isVisible())) await styleToggle.click();
+    const more = page.locator('#style-more-btn');
+    if (await more.getAttribute('aria-expanded') !== 'true') await more.click();
     await expect(page.locator('#style-options')).toBeVisible();
     await page.evaluate(() => window.scrollTo({ top: document.documentElement.scrollHeight }));
     expect(await page.evaluate(() => window.scrollY), `scrolled down before ${back}`).toBeGreaterThan(300);
@@ -2040,32 +2040,6 @@ test('on a phone, the results\' Light menu opens over the results, and a tap on 
   // The relight starts.
   await expect.poll(() => seen.predictions.length).toBe(runs + 1);
   expect(seen.predictions.at(-1).input.prompt).toContain('Relight this room');
-  await context.close();
-});
-
-test('on a phone, opening Style, Colors or Items opens it downward from where it was tapped, with no jump', async ({ browser }) => {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, baseURL: test.info().project.use.baseURL });
-  const page = await context.newPage();
-  await signIn(page);
-  await mockBackend(page, { subscribed: true });
-  await page.goto('/');
-  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(2000, 1500) });
-  const toggle = (name) => page.locator(`.configure-section[data-section="${name}"] > .configure-section-toggle`);
-  await expect(toggle('style')).toBeVisible();
-  // Each opens the one tapped and closes the one above it (one at a time).
-  for (const name of ['style', 'palette', 'items', 'palette', 'style']) {
-    const t = toggle(name);
-    await t.scrollIntoViewIfNeeded();
-    const before = (await t.boundingBox()).y;
-    await t.tap();
-    await expect(page.locator(`.configure-section[data-section="${name}"]`)).toHaveClass(/is-open/);
-    await page.waitForTimeout(150);
-    // Where it was, give or take a pixel; if the page can't scroll that far
-    // up any more it may only move down, never up past the top of the screen.
-    const after = (await t.boundingBox()).y;
-    if (await page.evaluate(() => scrollY) > 0) expect(Math.abs(after - before)).toBeLessThan(2);
-    else expect(after).toBeLessThanOrEqual(before + 1);
-  }
   await context.close();
 });
 
@@ -3256,7 +3230,7 @@ test('Back never loses the designs: the options screen leads back to them, and t
     await expect(page.locator('#upload-container')).toBeVisible();
     const resume = page.locator('#upload-resume');
     await expect(resume).toBeVisible();
-    await expect(page.locator('#upload-resume-meta')).toHaveText('1 version');
+    await expect(page.locator('#upload-resume-meta')).toContainText('1 version');
     await resume.click();
     await expect(page.locator('#results-section')).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('#design-history-strip .design-history-thumb')).toHaveCount(2);
@@ -3604,16 +3578,17 @@ async function dragFiles(page, files, { drop = true } = {}) {
 test('home shows what you get before asking for anything, and a sample room starts without a photo', async ({ page }) => {
   const seen = await mockBackend(page);
   await page.goto('/');
-  await expect(page.locator('.upload-promise')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Redesign your room from one photo' })).toBeVisible();
+  await expect(page.locator('#upload-resume')).toBeHidden();
   // The before/after is real images, loaded, with alt text that says which is which.
   for (const id of ['#upload-proof-before', '#upload-proof-after']) {
     await expect(page.locator(id)).toHaveJSProperty('complete', true);
     expect(await page.locator(id).evaluate((img) => img.naturalWidth)).toBeGreaterThan(0);
   }
   await expect(page.locator('#upload-proof-after')).toHaveAttribute('alt', /after.*Japandi/i);
-  // Everything that matters fits a phone screen without scrolling.
+  // The buttons stay at the bottom of a phone screen, under the thumb.
   const actionsBox = await page.locator('.upload-actions').boundingBox();
-  expect(actionsBox.y + actionsBox.height).toBeLessThan(844);
+  expect(actionsBox.y + actionsBox.height).toBe(844);
 
   const samples = page.locator('.upload-sample');
   await expect(samples).toHaveCount(3);
@@ -3621,6 +3596,82 @@ test('home shows what you get before asking for anything, and a sample room star
   await expect(page.locator('#wizard-container')).toBeVisible();
   await expect(page.locator('#room-preview')).toHaveAttribute('src', /^data:image\/jpeg/);
   expect(seen.predictions, 'picking a sample generates nothing').toEqual([]);
+});
+
+test('the example room switches between before and after', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/');
+  const [before, after] = ['Before', 'Japandi'].map((name) => page.getByRole('button', { name, exact: true }));
+  await expect(after).toHaveAttribute('aria-pressed', 'true');
+  await before.click();
+  await expect(before).toHaveAttribute('aria-pressed', 'true');
+  await expect(after).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('#upload-proof-after')).toHaveCSS('opacity', '0');
+  await after.click();
+  await expect(page.locator('#upload-proof-after')).toHaveCSS('opacity', '1');
+});
+
+test('refreshed on another screen, home never flashes by on the way back in', async ({ page }) => {
+  await mockBackend(page);
+  await page.goto('/');
+  await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(1600, 1200) });
+  await expect(page.locator('#wizard-container')).toBeVisible();
+  await page.waitForTimeout(500);
+  await page.addInitScript(() => {
+    window.homeSeen = false;
+    const look = () => { window.homeSeen ||= !!document.querySelector('.home-title')?.checkVisibility({ visibilityProperty: true }); requestAnimationFrame(look); };
+    look();
+  });
+  await page.reload();
+  await expect(page.locator('#wizard-container')).toBeVisible();
+  expect(await page.evaluate(() => window.homeSeen)).toBe(false);
+});
+
+test('each choice opens in its own panel, says what was picked, and gives the focus back', async ({ browser }) => {
+  for (const options of [{ viewport: { width: 1280, height: 800 } }, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true }]) {
+    const context = await browser.newContext({ ...options, baseURL: test.info().project.use.baseURL });
+    const page = await context.newPage();
+    await mockBackend(page);
+    await page.goto('/');
+    await page.locator('.upload-sample').nth(1).click();
+    await expect(page.locator('#wizard-container')).toBeVisible();
+    const row = (id) => page.locator(`#configure-${id} .configure-section-toggle`);
+    for (const [id, pick, says] of [['palette', 'label[for="palette-navy-brass"]', 'Navy & brass'], ['items', 'label[for="item-sofa"]', '1 picked'], ['approach', 'label[for="keep-existing"]', 'Rearrange it']]) {
+      await row(id).click();
+      const panel = page.locator(`#configure-${id}-body`);
+      await expect(panel).toBeVisible();
+      await expect(panel.locator('.options-head')).toBeInViewport();
+      await expect(page.locator('#style-options')).toBeHidden();
+      await expect(page.locator('#generate-btn')).toBeInViewport();
+      await page.locator(pick).click();
+      if (id === 'items') await page.keyboard.press('Escape');
+      else await panel.getByRole('button', { name: 'Done' }).click();
+      await expect(panel).toBeHidden();
+      await expect(page.locator('#style-options')).toBeVisible();
+      await expect(row(id).locator('[data-section-value]')).toHaveText(says);
+      await expect(row(id)).toBeFocused();
+    }
+    // Rearranging adds nothing, so there are no items to pick.
+    await expect(row('items')).toBeHidden();
+    await context.close();
+  }
+});
+
+test('the photo is shown whole at any shape, with its buttons', async ({ browser }) => {
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 1024, height: 700 }, { width: 390, height: 844 }]) {
+    for (const [w, h] of [[1600, 1200], [1200, 1600], [2000, 900]]) {
+      const context = await browser.newContext({ viewport, baseURL: test.info().project.use.baseURL });
+      const page = await context.newPage();
+      await mockBackend(page);
+      await page.goto('/');
+      await page.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(w, h) });
+      const photo = page.locator('#room-preview');
+      await expect(photo).toBeInViewport({ ratio: 1 });
+      await expect.poll(async () => { const b = await photo.boundingBox(); return Math.abs(b.width / b.height - w / h); }).toBeLessThan(0.03);
+      for (const id of ['#change-image-btn', '#wizard-quick-edit-btn', '#wizard-feng-shui-btn']) await expect(page.locator(id)).toBeInViewport({ ratio: 1 });
+      await context.close();
+    }
+  }
 });
 
 /** Hold back the server's first answer (who's signed in). @returns {() => void} let it answer */
@@ -3655,7 +3706,7 @@ test('while the server is still answering: a photo can be chosen, dropped or sam
     for (const type of ['dragenter', 'dragover', 'drop']) document.getElementById('upload-section').dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer }));
   }, photo.buffer.toString('base64'));
   await expect(generate).toBeVisible();
-  await expect(generate).toHaveText(/Generate Design/);
+  await expect(generate).toHaveText(/Generate design/);
   await page.locator('#configure-back-btn').click();
 
   // A picked one. A style can be chosen, and only the last thing pressed runs.
@@ -3766,7 +3817,7 @@ test('when the camera cannot open, home says why and offers the way round it', a
   await page.addInitScript(stubCamera, ['NotFoundError', ['audioinput']]);
   await mockBackend(page);
   await page.goto('/');
-  await expect(page.locator('.upload-promise')).toBeVisible();
+  await expect(page.locator('.upload-actions')).toBeVisible();
   await expect(page.locator('#camera-btn')).toBeHidden();
   await context.close();
 
@@ -3836,7 +3887,7 @@ test('on a touch screen, every control on the main screens is at least 44px', as
   expect(problems).toEqual([]);
 });
 
-test('on a touch screen, Change image is on the photo without hovering', async ({ browser }) => {
+test('on a touch screen, Change photo is there without hovering, and opens the picker', async ({ browser }) => {
   const context = await browser.newContext(phone);
   const page = await context.newPage();
   await mockBackend(page);
@@ -3845,7 +3896,7 @@ test('on a touch screen, Change image is on the photo without hovering', async (
   await expect(page.locator('#wizard-container')).toBeVisible();
   const change = page.locator('#change-image-btn');
   await expect(change).toBeVisible();
-  expect(await change.evaluate((el) => Number(getComputedStyle(el.closest('.image-overlay')).opacity))).toBe(1);
+  await expect(change).toBeInViewport({ ratio: 1 });
   // It does what it says: the file picker opens.
   const chooser = page.waitForEvent('filechooser');
   await change.tap();
@@ -3930,17 +3981,17 @@ test('a landscape phone gets the plan most of the screen, and a shorter header',
   const p2 = await home.newPage();
   await mockBackend(p2);
   await p2.goto('/');
-  await expect(p2.locator('.upload-promise')).toBeVisible();
+  await expect(p2.locator('.upload-actions')).toBeVisible();
   const header = await p2.locator('header').first().boundingBox();
   expect(header.height).toBeLessThan(70);
   const small = [];
   for (const p of await smallTargets(p2)) small.push(`home: ${p}`);
   await p2.locator('#room-upload').setInputFiles({ name: 'room.png', mimeType: 'image/png', buffer: roomPhotoPng(1600, 1200) });
   await expect(p2.locator('#wizard-container')).toBeVisible();
-  // The photo sits beside the options, not as a strip above them.
+  // The photo sits beside the options, not above them.
   const photo = await p2.locator('.configure-photo').boundingBox();
   const options = await p2.locator('.configure-options').boundingBox();
-  expect(options.x).toBeGreaterThan(photo.x + photo.width - 1);
+  expect(photo.x).toBeGreaterThan(options.x + options.width - 1);
   expect(photo.height).toBeGreaterThan(150);
   for (const p of await smallTargets(p2)) small.push(`configure: ${p}`);
   await p2.locator('#generate-btn').tap();
@@ -3960,10 +4011,11 @@ test('opening the home page shows home, with the last design offered, not reopen
 
   // Typing the address, or following a link to the site: home, not the result.
   await page.goto('/');
-  await expect(page.locator('.upload-promise')).toBeVisible();
   const resume = page.locator('#upload-resume');
   await expect(resume).toBeVisible();
-  await expect(resume).toContainText('1 version');
+  await expect(resume).toContainText('Continue your last design');
+  await expect(page.locator('#upload-resume-meta')).toHaveText(/^[A-Z].*, 1 version$/);
+  await expect(page.locator('#upload-resume-thumb')).toHaveAttribute('src', /^data:image/);
   await page.waitForTimeout(300);
   await expect(page).toHaveURL(/\/$/);
   await expect(page.locator('#results-section')).toBeHidden();
@@ -4027,6 +4079,21 @@ async function resultsWithVersions(page, count, backend = {}) {
   await page.locator('#refinement-input').fill('');
   return thumbs;
 }
+
+test('Back from the results starts at the top of the options, and Feedback covers none of the photo\'s buttons', async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 700 });
+  await resultsWithVersions(page, 1);
+  await page.locator('#back-to-options-btn').click();
+  await expect(page.locator('#return-to-results')).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => scrollY)).toBe(0);
+
+  // A tall photo is the one that brings its buttons down to Feedback.
+  await page.locator('#room-upload').setInputFiles({ name: 'tall.png', mimeType: 'image/png', buffer: roomPhotoPng(900, 1500) });
+  await expect(page.locator('.is-tall').first()).toBeAttached();
+  const feedback = await page.locator('.feedback-fab').boundingBox();
+  const buttons = await page.locator('.wizard-upload-actions').boundingBox();
+  expect(buttons.y + buttons.height).toBeLessThanOrEqual(feedback.y);
+});
 
 test('results scroll as one page: versions fold behind "+N more", the refine box never scrolls empty', async ({ browser }) => {
   test.setTimeout(120_000);
@@ -4148,7 +4215,7 @@ test('desktop results are as tall as their content: no blank space below, and no
 
   // Shorter than the panel: the page scrolls by the panel's overflow and no
   // more. (The grid used to add a blank 1fr row as tall as 380px.)
-  await page.setViewportSize({ width: 1440, height: 700 });
+  await page.setViewportSize({ width: 1440, height: 640 });
   await expect.poll(() => page.evaluate(() => document.scrollingElement.scrollHeight)).toBeLessThan(900);
   const panelBottom = await page.evaluate(() => {
     const b = document.querySelector('#results-section .results-actions').getBoundingClientRect();
@@ -4161,12 +4228,13 @@ test('desktop results are as tall as their content: no blank space below, and no
   // Scrolled, the title and photo don't move at all: only the panel beside
   // them scrolls. (The photo used to scroll up 108px before sticking.)
   const left = () => page.evaluate(() => ['.results-header', '.results-display']
-    .map((s) => Math.round(document.querySelector(`#results-section ${s}`).getBoundingClientRect().top)));
+    .map((s) => document.querySelector(`#results-section ${s}`).getBoundingClientRect().top));
   await page.evaluate(() => window.scrollTo(0, 0));
   const before = await left();
   await page.evaluate(() => window.scrollTo(0, document.scrollingElement.scrollHeight));
   expect(await page.evaluate(() => scrollY), 'the page did scroll').toBeGreaterThan(0);
-  expect(await left(), 'the title and photo stay where they were').toEqual(before);
+  // (Within the part of a pixel that the page's own scroll is rounded by.)
+  (await left()).forEach((top, i) => expect(Math.abs(top - before[i]), 'the title and photo stay where they were').toBeLessThan(1));
   const overlap = await page.evaluate(() => document.querySelector('header').getBoundingClientRect().bottom - document.querySelector('#results-section .results-display').getBoundingClientRect().top);
   expect(overlap, 'the header covers none of the photo').toBeLessThanOrEqual(0);
 
@@ -4422,12 +4490,15 @@ async function toConfigure(page) {
   await expect(page.locator('#wizard-container')).toBeVisible();
 }
 
-/** Open a configure section if it's a collapsed row (narrow screens). */
+/** Open a choice's panel; the styles are there whenever no panel is. */
 async function openSection(page, id) {
-  const toggle = page.locator(`#configure-${id} .configure-section-toggle`);
-  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
-  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const open = page.locator('.configure-section.is-open');
+  if (await open.count()) await open.getByRole('button', { name: 'Done' }).click();
+  if (id !== 'style') await page.locator(`#configure-${id} .configure-section-toggle`).click();
 }
+
+/** The name on the chosen style's tile. */
+const chosenStyle = (page) => page.locator('#style-options .style-option:has(input:checked) .style-name');
 
 /** Generate from the configure screen; the request the model was sent. */
 async function generateFromConfigure(page, seen) {
@@ -4460,7 +4531,7 @@ test('34 styles: the popular eight first, all of them under headings, and a chos
   await expect(page.locator('#style-options .style-group-title')).toHaveText(['Modern & minimal', 'Natural & cozy', 'Classic & elegant', 'Bold & eclectic', 'From a photo']);
   await expect(more).toHaveAttribute('aria-expanded', 'true');
   await page.locator('label[for="style-dark-academia"]').click();
-  await expect(page.locator('#configure-style [data-section-value]')).toHaveText('Dark Academia');
+  await expect(chosenStyle(page)).toHaveText('Dark Academia');
 
   // Back to the short list: the chosen style is still there, and chosen.
   await more.click();
@@ -4557,7 +4628,7 @@ test('match a photo: the photo becomes a style, goes to the model second, and An
   // A file that isn't a photo says so, and nothing changes.
   await page.locator('#reference-photo-input').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hi') });
   await expect(page.locator('#reference-photo-problem')).toHaveText(/isn’t a photo/);
-  await expect(page.locator('#configure-style [data-section-value]')).not.toHaveText('Your photo');
+  await expect(chosenStyle(page)).not.toHaveText('Your photo');
 
   // A big photo is made small and chosen as the style.
   await page.locator('#reference-photo-input').setInputFiles({ name: 'liked.png', mimeType: 'image/png', buffer: roomPhotoPng(3000, 2000) });
@@ -4569,7 +4640,7 @@ test('match a photo: the photo becomes a style, goes to the model second, and An
   expect(tileSrc).toMatch(/^data:image\/jpeg;base64,/);
   const size = await page.evaluate((src) => new Promise((ok) => { const i = new Image(); i.onload = () => ok([i.naturalWidth, i.naturalHeight]); i.src = src; }), tileSrc);
   expect(size, 'brought down to 1024 on the long side').toEqual([1024, 683]);
-  await expect(page.locator('#configure-style [data-section-value]')).toHaveText('Your photo');
+  await expect(chosenStyle(page)).toHaveText('Your photo');
   await openSection(page, 'palette');
   await expect(page.locator('label[for="palette-style"] .style-name')).toHaveText('From your photo');
   await expect(page.locator('#configure-palette [data-section-value]')).toHaveText('From your photo');
@@ -4577,7 +4648,7 @@ test('match a photo: the photo becomes a style, goes to the model second, and An
   // Picking another style and back keeps the photo.
   await openSection(page, 'style');
   await page.locator('label[for="style-japandi"]').click();
-  await expect(page.locator('#configure-style [data-section-value]')).toHaveText('Japandi');
+  await expect(chosenStyle(page)).toHaveText('Japandi');
   await page.locator('label[for="style-from-photo"]').click();
   await expect(chosen).toBeChecked();
 

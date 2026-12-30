@@ -6,8 +6,8 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#fdfcfa",
-  "theme_color": "#fdfcfa",
+  "background_color": "#eff3f0",
+  "theme_color": "#eff3f0",
   "categories": ["lifestyle", "productivity", "photo"],
   "icons": [
     {

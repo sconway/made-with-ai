@@ -4757,7 +4757,8 @@ test('a size taken from the doors can be made exact, and then isn’t questioned
   await page.keyboard.press('Enter');
   await page.locator('.toast').getByRole('button', { name: 'Find walls' }).click();
   await expect(page.locator('#walls-bar-count')).toHaveText('5 walls, 4 doors, 1 window');
-  await expect(page.locator('#walls-bar-size')).toContainText('30\' × 15\'');
+  // To the inch the mouse allows: a click lands on a whole pixel.
+  await expect(page.locator('#walls-bar-size')).toContainText(/(30'|29' 11") × 15'/);
   await expect(page.locator('#walls-bar-guess')).toBeHidden();
   expect(seen.errors).toEqual([]);
 });

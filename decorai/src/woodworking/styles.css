@@ -89,7 +89,7 @@ body.woodworking-active .modal { z-index: 10000; }
 #woodworking-editor-screen .ww-btn--ghost:hover { background: var(--color-bg-secondary); color: var(--color-text-primary); }
 #woodworking-editor-screen .ww-btn--ghost[aria-pressed="true"] {
     background: var(--color-accent-primary-subtle);
-    border-color: var(--indigo-200);
+    border-color: var(--green-200);
     color: var(--color-accent-primary-hover);
 }
 #woodworking-editor-screen .ww-selected-actions {
@@ -159,7 +159,7 @@ body.woodworking-active .modal { z-index: 10000; }
 #woodworking-editor-screen .ww-library-cat:hover { background: var(--color-bg-secondary); color: var(--color-text-primary); }
 #woodworking-editor-screen .ww-library-cat[aria-selected="true"] {
     background: var(--color-accent-primary-subtle);
-    border-color: var(--indigo-200);
+    border-color: var(--green-200);
     color: var(--color-accent-primary-hover);
 }
 #woodworking-editor-screen .ww-library-grid {
@@ -317,7 +317,7 @@ body.woodworking-active .modal { z-index: 10000; }
     padding: 8px 10px;
     border-radius: 6px;
     background: var(--color-accent-primary-subtle);
-    border: 1px solid var(--indigo-200);
+    border: 1px solid var(--green-200);
     color: var(--color-accent-primary-hover);
     font-size: 14px;
     font-weight: 600;
@@ -362,7 +362,7 @@ body.woodworking-active .modal { z-index: 10000; }
 #woodworking-editor-screen .ww-selected-fields input:focus {
     outline: none;
     border-color: var(--color-accent-primary);
-    box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.15);
+    box-shadow: 0 0 0 2px rgba(20, 88, 63, 0.15);
 }
 #woodworking-editor-screen .ww-selected-actions {
     margin-top: 10px;
@@ -455,7 +455,7 @@ body.woodworking-active .modal { z-index: 10000; }
 #woodworking-editor-screen .ww-modal-backdrop {
     position: absolute;
     inset: 0;
-    background: rgba(32, 30, 26, 0.5);
+    background: rgba(19, 32, 26, 0.5);
     backdrop-filter: blur(6px);
 }
 #woodworking-editor-screen .ww-modal-panel {
@@ -466,7 +466,7 @@ body.woodworking-active .modal { z-index: 10000; }
     padding: 1.5rem 1.75rem 1.75rem;
     border-radius: var(--border-radius-xl);
     background: var(--color-bg-primary);
-    box-shadow: 0 32px 80px -16px rgba(32, 30, 26, 0.42), 0 0 0 1px rgba(32, 30, 26, 0.06);
+    box-shadow: 0 32px 80px -16px rgba(19, 32, 26, 0.42), 0 0 0 1px rgba(19, 32, 26, 0.06);
 }
 #woodworking-editor-screen .ww-modal-header {
     display: flex;
@@ -496,7 +496,7 @@ body.woodworking-active .modal { z-index: 10000; }
     color: var(--color-text-secondary);
     cursor: pointer;
 }
-#woodworking-editor-screen .ww-modal-close:hover { background: var(--warm-200); color: var(--color-text-primary); }
+#woodworking-editor-screen .ww-modal-close:hover { background: var(--neutral-200); color: var(--color-text-primary); }
 #woodworking-editor-screen .ww-modal-close:focus-visible {
     outline: var(--focus-ring-width) solid var(--focus-ring-color);
     outline-offset: var(--focus-ring-offset);

@@ -17,14 +17,13 @@ const JPEG_QUALITY = 0.88;
 
 // The app's light palette (src/tokens.css), fixed so a sheet looks the same
 // whatever theme made it.
-const PAPER = '#fdfcfa';
-const INK = '#201e1a';
-const MUTED = '#6b6355';
-const RULE = '#e6e1d8';
-const LINK = '#4338ca';
+const PAPER = '#ffffff';
+const INK = '#13201a';
+const MUTED = '#55635b';
+const RULE = '#dfe6e1';
+const LINK = '#14583f';
 
-const SANS = 'Inter, system-ui, -apple-system, "Segoe UI", sans-serif';
-const SERIF = '"Instrument Serif", Georgia, "Times New Roman", serif';
+const SANS = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
 
 /** Shorten text to fit, with an ellipsis. */
 function fit(ctx, text, maxWidth) {
@@ -59,9 +58,6 @@ export async function drawDesignSheet({ content, after, before, styleImage, site
         before ? loadImage(before).catch(() => null) : null,
         styleImage ? loadImage(styleImage).catch(() => null) : null,
     ]);
-    try {
-        await Promise.all([document.fonts.load(`400 72px "Instrument Serif"`), document.fonts.load('600 24px Inter')]);
-    } catch (_) { /* system fonts */ }
 
     const canvas = document.createElement('canvas');
     canvas.width = SHEET_WIDTH;
@@ -76,7 +72,7 @@ export async function drawDesignSheet({ content, after, before, styleImage, site
     // Header: wordmark, then what this is and when.
     ctx.textBaseline = 'alphabetic';
     ctx.fillStyle = INK;
-    ctx.font = `400 76px ${SERIF}`;
+    ctx.font = `700 64px ${SANS}`;
     ctx.fillText('DecorAIt', M, 160);
     ctx.textAlign = 'right';
     ctx.fillStyle = MUTED;
@@ -104,7 +100,7 @@ export async function drawDesignSheet({ content, after, before, styleImage, site
     // Style.
     label(ctx, 'Style', colA.x, labelY);
     ctx.fillStyle = INK;
-    ctx.font = `400 58px ${SERIF}`;
+    ctx.font = `700 48px ${SANS}`;
     ctx.fillText(fit(ctx, content.styleName || 'Your own changes', colA.w), colA.x, labelY + 72);
     if (styleImg) drawPanel(ctx, styleImg, colA.x, labelY + 110, colA.w, Math.round(colA.w * 2 / 3), null);
 

@@ -835,7 +835,7 @@ const WoodworkingEditor = (() => {
             const sel = selectedBoardIds.has(b.id);
             const mat = b.mesh.material;
             if (mat?.emissive) {
-                mat.emissive.setHex(sel ? 0x4f46e5 : 0x000000);
+                mat.emissive.setHex(sel ? 0x1f8a63 : 0x000000);
                 mat.emissiveIntensity = sel ? 0.35 : 0;
             }
         }

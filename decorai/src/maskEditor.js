@@ -689,7 +689,7 @@ export class MaskEditor {
         } else {
             const fitted = this._fittedMask();
             if (fitted) this.ctx.drawImage(this._tinted(fitted), k.left, k.top, k.width, k.height);
-            else this._paintStrokes(this.ctx, k.left, k.top, k.width, k.height, 'rgba(99, 102, 241, 0.45)');
+            else this._paintStrokes(this.ctx, k.left, k.top, k.width, k.height, 'rgba(22, 160, 110, 0.5)');
             // A crisp line around what's selected, drawn at the screen's own
             // pixels, so the edge reads exactly (not while a stroke is being drawn).
             if (!this._current) {
@@ -757,7 +757,7 @@ export class MaskEditor {
         if (this._tint?.mask === mask) return this._tint.canvas;
         const canvas = makeCanvas(mask.width, mask.height);
         const cx = canvas.getContext('2d');
-        cx.fillStyle = 'rgba(99, 102, 241, 0.45)';
+        cx.fillStyle = 'rgba(22, 160, 110, 0.5)';
         cx.fillRect(0, 0, canvas.width, canvas.height);
         cx.globalCompositeOperation = 'destination-in';
         cx.drawImage(mask, 0, 0);

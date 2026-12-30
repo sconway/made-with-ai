@@ -199,9 +199,9 @@ const FloorPlanEditor = (() => {
         window: '#87ceeb',
         windowFrame: '#4a90a4',
         garage: '#607d8b',
-        selection: '#4f46e5',
-        selectionAlt: '#6366f1',
-        selectionSoft: '#e0e7ff',
+        selection: '#14583f',
+        selectionAlt: '#2a7a59',
+        selectionSoft: '#d6e5dc',
         snapOk: '#22c55e',
         snapWarn: '#f59e0b',
         snapError: '#ef4444',
@@ -7556,8 +7556,8 @@ const FloorPlanEditor = (() => {
         outline.setAttribute('y', bbox.y - pad);
         outline.setAttribute('width', bbox.width + pad * 2);
         outline.setAttribute('height', bbox.height + pad * 2);
-        outline.setAttribute('fill', 'rgba(79, 70, 229, 0.03)');
-        outline.setAttribute('stroke', 'var(--primary-color, #4f46e5)');
+        outline.setAttribute('fill', 'rgba(20, 88, 63, 0.03)');
+        outline.setAttribute('stroke', 'var(--primary-color, #14583f)');
         outline.setAttribute('stroke-width', 1 / zoom);
         outline.setAttribute('stroke-dasharray', `${4 / zoom}`);
         outline.classList.add('scale-handle-group', 'scale-bbox');
@@ -7575,7 +7575,7 @@ const FloorPlanEditor = (() => {
                 handle.setAttribute('width', handleSize);
                 handle.setAttribute('height', handleSize);
                 handle.setAttribute('fill', 'white');
-                handle.setAttribute('stroke', 'var(--primary-color, #4f46e5)');
+                handle.setAttribute('stroke', 'var(--primary-color, #14583f)');
                 handle.setAttribute('stroke-width', 1.5 / zoom);
                 handle.setAttribute('rx', 2);
                 handle.classList.add('scale-handle-group', 'scale-handle');
@@ -7622,14 +7622,14 @@ const FloorPlanEditor = (() => {
         line.setAttribute('y1', cy);
         line.setAttribute('x2', cx);
         line.setAttribute('y2', rotHandleY);
-        line.setAttribute('stroke', 'var(--primary-color, #4f46e5)');
+        line.setAttribute('stroke', 'var(--primary-color, #14583f)');
         line.setAttribute('stroke-width', 1.5 / zoom);
         rotGroup.appendChild(line);
         const circle = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
         circle.setAttribute('cx', cx);
         circle.setAttribute('cy', rotHandleY);
         circle.setAttribute('r', 8);
-        circle.setAttribute('fill', 'var(--primary-color, #4f46e5)');
+        circle.setAttribute('fill', 'var(--primary-color, #14583f)');
         circle.setAttribute('stroke', canvas().paper);
         circle.setAttribute('stroke-width', 1.5 / zoom);
         rotGroup.appendChild(circle);

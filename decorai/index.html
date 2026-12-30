@@ -7,21 +7,33 @@
     <title>DecorAIt - AI-Powered Interior Design</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <!-- Inter (UI) · Instrument Serif (display — matches decoraityourspace.com) · JetBrains Mono (numerics) -->
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <!-- Text is the device's own font. JetBrains Mono is for measurements in the editors. -->
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
     <!-- Token layer must load before styles.css -->
     <link rel="stylesheet" href="/src/tokens.css">
     <link rel="stylesheet" href="/src/styles.css">
+    <link rel="stylesheet" href="/src/shell.css">
+    <link rel="stylesheet" href="/src/home.css">
+    <link rel="stylesheet" href="/src/options.css">
+    <!-- Opened on another screen: home stays out of sight until that one is up
+         (main.js, finishStarting). The timer is for a server that never answers. -->
+    <script>
+        (function (html) {
+            if (!/^\/(design|result|plan|build)\b/.test(location.pathname)) return;
+            html.classList.add('home-wait');
+            setTimeout(function () { html.classList.remove('home-wait'); }, 4000);
+        })(document.documentElement);
+    </script>
     <link rel="icon" href="/favicon.png" />
 
-    <!-- Installable app. theme_color matches the app's paper background so the
+    <!-- Installable app. theme_color matches the app's page background so the
          status bar blends into the header rather than banding against it. -->
     <link rel="manifest" href="/manifest.webmanifest">
     <!-- Single value on purpose. The dark palette is defined but intentionally
          not applied (see the note above the disabled prefers-color-scheme block
          in src/tokens.css), so a dark theme-color would put a dark status bar
          above a light app. Add the dark variant when dark mode actually ships. -->
-    <meta name="theme-color" content="#fdfcfa">
+    <meta name="theme-color" content="#eff3f0">
     <meta name="description" content="Upload a photo of your room and see it redesigned. Draw a floor plan, check what fits, and plan the build.">
     <!-- iOS ignores the manifest for these, so they have to be stated twice. -->
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -37,21 +49,17 @@
         <div class="header-inner">
             <a href="/" class="logo" id="logo-home-link" aria-label="DecorAIt home">
                 <h1>DecorAIt</h1>
-                <span class="tagline">Reimagine <em>Your Space</em></span>
             </a>
             <!-- Workspace switcher: Redesign is home; the editors are tools you
                  graduate into, not peer buttons competing with the core product. -->
             <nav class="workspace-switcher" aria-label="Workspaces">
                 <button type="button" id="workspace-redesign-btn" class="workspace-tab is-active" data-workspace="redesign" aria-current="page" title="Redesign a room from a photo">
-                    <i data-feather="image"></i>
                     <span>Redesign</span>
                 </button>
                 <button type="button" id="layout-editor-btn" class="workspace-tab" data-workspace="plan" title="Draw walls, add furniture, and export your floor plan" disabled aria-busy="true">
-                    <i data-feather="layout"></i>
                     <span>Floor Plan</span>
                 </button>
                 <button type="button" id="woodworking-editor-btn" class="workspace-tab" data-workspace="build" title="Design furniture out of boards and get a cut list" disabled aria-busy="true">
-                    <i data-feather="box"></i>
                     <span>Woodworking</span>
                 </button>
             </nav>
@@ -60,8 +68,7 @@
                      in; new people are asked to create an account when they
                      press Generate, and the form links between the two. -->
                 <div id="auth-buttons" class="auth-buttons">
-                    <button id="login-btn" class="secondary-btn" type="button" disabled aria-busy="true">
-                        <i data-feather="log-in"></i>
+                    <button id="login-btn" class="header-link" type="button" disabled aria-busy="true">
                         <span>Sign in</span>
                     </button>
                 </div>
@@ -121,86 +128,79 @@
     <div class="app-container">
         <main>
             <section class="upload-section" id="upload-section">
-                <!-- Upload drop zone (shown before an image is selected) -->
-                <!-- Home (TASKS.md C1): the upload buttons first, then proof of
-                     what they lead to — a real before/after — and sample rooms
-                     for anyone without a photo to hand. The whole page takes a
-                     dropped photo while this is showing (main.js, initPhotoDrop). -->
+                <!-- Home: a start screen, not a pitch (the marketing site does
+                     that). The whole page takes a dropped photo (main.js,
+                     initPhotoDrop). Styles: src/home.css. -->
                 <div class="upload-container" id="upload-container">
-                    <div class="upload-content">
-                        <div class="upload-intro">
-                            <h2>Redesign your room <em>from one photo</em></h2>
-                            <p class="upload-promise">Pick a style and see your own room in it, furnished and finished, before you buy a thing.</p>
-
-                            <!-- The container owns the spacing (gap), so the stack
-                                 stays evenly spaced no matter how many actions are
-                                 present. -->
-                            <div class="upload-actions">
-                                <label for="room-upload" class="upload-btn">
-                                    <i data-feather="upload" aria-hidden="true"></i>
-                                    <span>Upload a photo</span>
-                                </label>
-                                <input type="file" id="room-upload" accept="image/*" hidden>
-                                <!-- The phone's own camera app: no permission needed
-                                     from this site. Used when the in-page camera can't open. -->
-                                <input type="file" id="room-capture" accept="image/*" capture="environment" hidden>
-                                <button type="button" id="camera-btn" class="camera-btn">
-                                    <i data-feather="camera" aria-hidden="true"></i>
-                                    <span>Take a photo</span>
-                                </button>
-                                <!-- Shown only when the user actually has saved designs;
-                                     revealed by refreshUseSavedAvailability(). -->
-                                <button type="button" id="use-saved-btn" class="camera-btn use-saved-btn hidden">
-                                    <i data-feather="image" aria-hidden="true"></i>
-                                    <span>Saved design</span>
-                                </button>
-                            </div>
-                            <p class="upload-drop-hint">or drop a photo anywhere on this page</p>
-
-                            <!-- Shown when this device has a design in progress
-                                 (main.js, offerResume). -->
-                            <button type="button" id="upload-resume" class="upload-resume" hidden>
-                                <img id="upload-resume-thumb" src="" alt="" width="64" height="48">
-                                <span class="upload-resume-text">
-                                    <span class="upload-resume-title">Continue your last design</span>
-                                    <span class="upload-resume-meta" id="upload-resume-meta"></span>
-                                </span>
-                                <i data-feather="arrow-right" aria-hidden="true"></i>
+                    <div class="home-start">
+                        <h2 class="home-title">Redesign your room from one photo</h2>
+                        <div class="upload-actions">
+                            <input type="file" id="room-upload" class="visually-hidden" accept="image/*">
+                            <label for="room-upload" class="home-btn home-btn--main upload-btn">
+                                <svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3.5"/><circle cx="8.6" cy="9.4" r="1.6"/><path d="M4 17.5l4.8-4.6 3.4 3 3.6-3.9 4.6 4.6"/></svg>
+                                <span class="home-btn-wide">Upload a photo</span>
+                                <span class="home-btn-narrow">Choose photo</span>
+                            </label>
+                            <!-- The phone's own camera app: no permission needed
+                                 from this site. Used when the in-page camera can't open. -->
+                            <input type="file" id="room-capture" accept="image/*" capture="environment" hidden>
+                            <button type="button" id="camera-btn" class="home-btn">
+                                <svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 7.5h3l1.5-2.5h6l1.5 2.5h3A1.5 1.5 0 0 1 21 9v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V9a1.5 1.5 0 0 1 1.5-1.5z"/><circle cx="12" cy="13" r="3.6"/></svg>
+                                <span>Take a photo</span>
                             </button>
+                        </div>
+                        <p class="upload-drop-hint">or drop a photo anywhere on this page</p>
 
-                            <!-- A file that isn't a photo, or a camera that won't open. -->
-                            <div id="upload-problem" class="upload-problem" role="alert" hidden>
-                                <i data-feather="alert-circle" aria-hidden="true"></i>
-                                <div class="upload-problem-body">
-                                    <p class="upload-problem-title" id="upload-problem-title"></p>
-                                    <p class="upload-problem-text" id="upload-problem-text"></p>
-                                    <button type="button" class="upload-problem-action" id="upload-problem-action"></button>
-                                </div>
-                                <button type="button" class="upload-problem-close" id="upload-problem-close" aria-label="Dismiss">
-                                    <i data-feather="x" aria-hidden="true"></i>
-                                </button>
+                        <!-- A file that isn't a photo, or a camera that won't open. -->
+                        <div id="upload-problem" class="upload-problem" role="alert" hidden>
+                            <i data-feather="alert-circle" aria-hidden="true"></i>
+                            <div class="upload-problem-body">
+                                <p class="upload-problem-title" id="upload-problem-title"></p>
+                                <p class="upload-problem-text" id="upload-problem-text"></p>
+                                <button type="button" class="upload-problem-action" id="upload-problem-action"></button>
                             </div>
+                            <button type="button" class="upload-problem-close" id="upload-problem-close" aria-label="Dismiss">
+                                <i data-feather="x" aria-hidden="true"></i>
+                            </button>
                         </div>
 
-                        <figure class="upload-proof" aria-label="Example: an empty apartment, before and after a Japandi redesign">
-                            <div class="upload-proof-pair">
-                                <div class="upload-proof-frame">
-                                    <img id="upload-proof-before" src="/samples/apartment-before.jpg" alt="Example before: an empty apartment with a grey accent wall and floor-to-ceiling windows" width="640" height="360" decoding="async">
-                                    <span class="upload-proof-tag" aria-hidden="true"><span class="upload-proof-kicker">Before</span></span>
-                                </div>
-                                <div class="upload-proof-frame">
-                                    <img id="upload-proof-after" src="/samples/apartment-japandi-after.jpg" alt="Example after: the same apartment furnished in Japandi style, with a linen sofa, oak shelves and plants" width="960" height="640" decoding="async">
-                                    <span class="upload-proof-tag upload-proof-tag--after" aria-hidden="true"><span class="upload-proof-kicker">After</span><span class="upload-proof-style">Japandi</span></span>
-                                </div>
-                            </div>
-                        </figure>
+                        <!-- Shown when this device has a design in progress (main.js, offerResume). -->
+                        <button type="button" id="upload-resume" class="home-row home-row--card" hidden>
+                            <img id="upload-resume-thumb" src="" alt="" width="76" height="54">
+                            <span class="home-row-text">
+                                <span class="home-row-name">Continue your last design</span>
+                                <span class="home-row-meta" id="upload-resume-meta"></span>
+                            </span>
+                            <svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg>
+                        </button>
+                    </div>
 
-                        <div class="upload-samples">
-                            <p class="upload-samples-label" id="upload-samples-label">No photo? Start with one of ours</p>
-                            <div class="upload-samples-list" id="upload-samples-list" role="group" aria-labelledby="upload-samples-label">
-                                <!-- Filled from SAMPLE_ROOMS (src/uploadStates.js). -->
-                            </div>
+                    <!-- An example room, before and after (src/homeExample.js). -->
+                    <figure class="home-example" id="home-example">
+                        <img id="upload-proof-before" src="/samples/home-before.jpg" alt="Example before: an empty apartment with a gray accent wall and floor-to-ceiling windows" width="1600" height="1067" decoding="async">
+                        <img id="upload-proof-after" src="/samples/home-after.jpg" alt="Example after: the same apartment furnished in Japandi style, with a linen sofa, oak shelves and plants" width="1600" height="1067" decoding="async">
+                        <div class="segments home-example-switch" role="group" aria-label="Example room">
+                            <button type="button" class="segment" data-example="before" aria-pressed="false">Before</button>
+                            <button type="button" class="segment is-active" data-example="after" aria-pressed="true">Japandi</button>
                         </div>
+                    </figure>
+
+                    <div class="upload-samples">
+                        <div class="upload-samples-head">
+                            <h3 class="upload-samples-label" id="upload-samples-label">No photo? Start with one of ours</h3>
+                            <!-- Shown only when the user actually has saved designs;
+                                 revealed by refreshUseSavedAvailability(). -->
+                            <button type="button" id="use-saved-btn" class="home-link use-saved-btn hidden">Saved designs</button>
+                        </div>
+                        <div class="upload-samples-list" id="upload-samples-list" role="group" aria-labelledby="upload-samples-label">
+                            <!-- Filled from SAMPLE_ROOMS (src/uploadStates.js). -->
+                        </div>
+                        <!-- Google's brand check needs the policy here, signed out.
+                             The terms are in the sign-in window. -->
+                        <p class="home-foot">
+                            <button type="button" id="home-feedback-btn">Feedback</button>
+                            <a href="/privacy/" target="_blank" rel="noopener">Privacy Policy</a>
+                        </p>
                     </div>
 
                     <!-- Drag-over: says where the photo will go, or that it won't. -->
@@ -232,30 +232,10 @@
 
                     <div class="configure-layout">
 
-                        <!-- Photo — the anchor for every choice below it -->
+                        <!-- The photo, whole, with what can be done to it. -->
                         <div class="configure-photo">
-                            <!-- Back from the results: the versions are still here
-                                 (main.js, renderReturnToResults). -->
-                            <button type="button" id="return-to-results" class="return-to-results" hidden>
-                                <img id="return-to-results-thumb" src="" alt="" width="56" height="42">
-                                <span class="return-to-results-text">
-                                    <span class="return-to-results-title">Back to your designs</span>
-                                    <span class="return-to-results-meta" id="return-to-results-meta"></span>
-                                </span>
-                                <i data-feather="arrow-right" aria-hidden="true"></i>
-                            </button>
                             <div class="image-preview-wrapper">
                                 <img id="room-preview" src="" alt="Your room">
-                                <div class="image-overlay">
-                                    <button id="change-image-btn" class="change-image-overlay-btn">
-                                        <i data-feather="refresh-cw"></i>
-                                        <span>Change Image</span>
-                                    </button>
-                                    <button type="button" id="use-saved-overlay-btn" class="change-image-overlay-btn use-saved-btn hidden">
-                                        <i data-feather="image"></i>
-                                        <span>Use a saved design</span>
-                                    </button>
-                                </div>
                                 <!-- Quick edit on a phone: how far the photo is zoomed; a tap goes back to all of it. -->
                                 <button type="button" class="qe-zoom" aria-label="Zoom out to the whole photo" hidden>
                                     <i data-feather="minimize-2" aria-hidden="true"></i>
@@ -267,15 +247,11 @@
                                 <i data-feather="edit-3"></i>
                                 <span>Tap or brush over anything to remove, change or paint it.</span>
                             </p>
-                            <div class="wizard-upload-actions">
-                                <button type="button" id="wizard-feng-shui-btn" class="secondary-btn feng-shui-action-btn">
-                                    <i data-feather="compass"></i>
-                                    <span>Feng Shui Analysis</span>
-                                </button>
-                                <button type="button" id="wizard-quick-edit-btn" class="secondary-btn quick-edit-action-btn" aria-pressed="false" aria-controls="quick-edit-panel">
-                                    <i data-feather="droplet"></i>
-                                    <span>Quick Edit</span>
-                                </button>
+                            <div class="segments wizard-upload-actions" role="group" aria-label="Your photo">
+                                <button type="button" id="change-image-btn" class="segment">Change photo</button>
+                                <button type="button" id="use-saved-overlay-btn" class="segment use-saved-btn hidden" aria-label="Use a saved design">Saved</button>
+                                <button type="button" id="wizard-quick-edit-btn" class="segment" aria-pressed="false" aria-controls="quick-edit-panel"><span>Quick Edit</span></button>
+                                <button type="button" id="wizard-feng-shui-btn" class="segment"><span>Feng Shui</span></button>
                             </div>
                         </div>
 
@@ -315,33 +291,48 @@
                                 </div>
                             </section>
 
-                            <section class="configure-section" id="configure-style" data-section="style">
-                                <button type="button" class="configure-section-toggle" aria-expanded="true" aria-controls="configure-style-body">
-                                    <span class="configure-section-title">Style</span>
-                                    <span class="configure-section-value" data-section-value></span>
-                                    <i data-feather="chevron-down" class="configure-section-chevron" aria-hidden="true"></i>
-                                </button>
-                                <div class="configure-section-body" id="configure-style-body">
-                                    <p class="selection-hint">Pick the look you're after, or match a photo of a room you like.</p>
-                                    <div id="style-options" role="radiogroup" aria-label="Style">
-                                        <!-- Populated by JavaScript (src/styleCatalog.js; "Your photo": src/referenceStyle.js) -->
-                                    </div>
-                                    <input type="file" id="reference-photo-input" accept="image/*" hidden>
-                                    <p class="reference-photo-problem" id="reference-photo-problem" role="alert" hidden></p>
-                                    <button type="button" class="style-more-btn" id="style-more-btn" aria-expanded="false" aria-controls="style-options"></button>
+                            <!-- Back from the results: the versions are still here
+                                 (main.js, renderReturnToResults). -->
+                            <button type="button" id="return-to-results" class="return-to-results" hidden>
+                                <img id="return-to-results-thumb" src="" alt="" width="56" height="42">
+                                <span class="return-to-results-text">
+                                    <span class="return-to-results-title">Back to your designs</span>
+                                    <span class="return-to-results-meta" id="return-to-results-meta"></span>
+                                </span>
+                                <i data-feather="arrow-right" aria-hidden="true"></i>
+                            </button>
+                            <section class="configure-style" id="configure-style" aria-labelledby="configure-title">
+                                <div class="options-head">
+                                    <button type="button" id="configure-back-btn" class="options-back" aria-label="Back"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg></button>
+                                    <h2 class="options-title" id="configure-title">Pick a style</h2>
+                                    <button type="button" class="header-link style-more-btn" id="style-more-btn" aria-expanded="false" aria-controls="style-options"></button>
                                 </div>
+                                <div id="style-options" role="radiogroup" aria-label="Style">
+                                    <!-- Populated by JavaScript (src/styleCatalog.js; "Your photo": src/referenceStyle.js) -->
+                                </div>
+                                <input type="file" id="reference-photo-input" accept="image/*" hidden>
+                                <p class="reference-photo-problem" id="reference-photo-problem" role="alert" hidden></p>
                             </section>
 
+                            <!-- One row per choice, showing what's chosen. A row opens
+                                 its own panel in this column (main.js, openConfigureSection). -->
+                            <div class="options-list">
                             <!-- Colors (src/palettes.js): for the furniture,
                                  fabrics and decor. "From the style" adds nothing. -->
                             <section class="configure-section" id="configure-palette" data-section="palette">
-                                <button type="button" class="configure-section-toggle" aria-expanded="true" aria-controls="configure-palette-body">
+                                <button type="button" class="configure-section-toggle" aria-expanded="false" aria-controls="configure-palette-body">
                                     <span class="configure-section-title">Colors</span>
+                                    <span class="style-swatches" id="configure-palette-swatch" aria-hidden="true" hidden></span>
                                     <span class="configure-section-value" data-section-value></span>
-                                    <i data-feather="chevron-down" class="configure-section-chevron" aria-hidden="true"></i>
+                                    <svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg>
                                 </button>
                                 <div class="configure-section-body" id="configure-palette-body">
-                                    <p class="selection-hint">Optional — used for furniture, fabrics and decor. Walls and floors stay as they are.</p>
+                                    <div class="options-head">
+                                        <button type="button" class="options-back" data-close-section aria-label="Back to all options"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg></button>
+                                        <h2 class="options-title" id="configure-palette-heading">Colors</h2>
+                                        <button type="button" class="header-link" data-close-section>Done</button>
+                                    </div>
+                                    <p class="selection-hint">For furniture, fabrics and decor. Walls and floors stay as they are.</p>
                                     <div class="style-options-grid palette-options-grid" id="palette-options-grid" role="radiogroup" aria-label="Colors">
                                         <!-- Populated by JavaScript -->
                                     </div>
@@ -370,46 +361,42 @@
                             <!-- Shown only for furnished rooms: an empty room has
                                  exactly one possible intent, so asking is noise. -->
                             <section class="configure-section hidden" id="configure-approach" data-section="approach">
-                                <button type="button" class="configure-section-toggle" aria-expanded="true" aria-controls="configure-approach-body">
-                                    <span class="configure-section-title">What should we do?</span>
+                                <button type="button" class="configure-section-toggle" aria-expanded="false" aria-controls="configure-approach-body">
+                                    <span class="configure-section-title">Furniture</span>
                                     <span class="configure-section-value" data-section-value></span>
-                                    <i data-feather="chevron-down" class="configure-section-chevron" aria-hidden="true"></i>
+                                    <svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg>
                                 </button>
                                 <div class="configure-section-body" id="configure-approach-body">
+                                    <div class="options-head">
+                                        <button type="button" class="options-back" data-close-section aria-label="Back to all options"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg></button>
+                                        <h2 class="options-title" id="configure-approach-heading">Furniture</h2>
+                                        <button type="button" class="header-link" data-close-section>Done</button>
+                                    </div>
                                 <div class="furnished-options-grid">
                                     <div class="furnished-option">
                                         <input type="radio" id="keep-existing" name="furnished-option" value="keep-existing">
                                         <label for="keep-existing">
-                                            <div class="option-icon">
-                                                <i data-feather="move"></i>
-                                            </div>
                                             <div class="option-text">
                                                 <h4>Rearrange what's there</h4>
-                                                <p>Move your current furniture around — nothing added or removed</p>
+                                                <p>Move your furniture around. Nothing is added or removed.</p>
                                             </div>
                                         </label>
                                     </div>
                                     <div class="furnished-option">
                                         <input type="radio" id="add-new" name="furnished-option" value="add-new">
                                         <label for="add-new">
-                                            <div class="option-icon">
-                                                <i data-feather="plus"></i>
-                                            </div>
                                             <div class="option-text">
                                                 <h4>Add to what's there</h4>
-                                                <p>Keep your furniture and add new pieces to fill the space out</p>
+                                                <p>Keep your furniture and add new pieces.</p>
                                             </div>
                                         </label>
                                     </div>
                                     <div class="furnished-option">
                                         <input type="radio" id="start-fresh" name="furnished-option" value="start-fresh">
                                         <label for="start-fresh">
-                                            <div class="option-icon">
-                                                <i data-feather="refresh-cw"></i>
-                                            </div>
                                             <div class="option-text">
                                                 <h4>Start over</h4>
-                                                <p>Clear the room out and furnish it with completely new pieces</p>
+                                                <p>Clear the room and furnish it from scratch.</p>
                                             </div>
                                         </label>
                                     </div>
@@ -419,13 +406,18 @@
 
                             <!-- Longest list, most optional — last -->
                             <section class="configure-section" id="configure-items" data-section="items">
-                                <button type="button" class="configure-section-toggle" aria-expanded="true" aria-controls="configure-items-body">
-                                    <span class="configure-section-title" id="items-selection-title">Items</span>
+                                <button type="button" class="configure-section-toggle" aria-expanded="false" aria-controls="configure-items-body">
+                                    <span class="configure-section-title">Items</span>
                                     <span class="configure-section-value" data-section-value></span>
-                                    <i data-feather="chevron-down" class="configure-section-chevron" aria-hidden="true"></i>
+                                    <svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg>
                                 </button>
                                 <div class="configure-section-body" id="configure-items-body">
-                                    <p class="selection-hint" id="items-selection-hint">Optional — pick anything you'd like included, or leave it to us.</p>
+                                    <div class="options-head">
+                                        <button type="button" class="options-back" data-close-section aria-label="Back to all options"><svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg></button>
+                                        <h2 class="options-title" id="configure-items-heading">Items</h2>
+                                        <button type="button" class="header-link" data-close-section>Done</button>
+                                    </div>
+                                    <p class="selection-hint" id="items-selection-hint">Pick anything you want included, or leave it to us.</p>
                                     <div class="items-grid" id="items-grid">
                                         <!-- Populated by JavaScript -->
                                     </div>
@@ -438,29 +430,23 @@
 
                             <div class="model-pref-row">
                                 <label class="model-pref-toggle">
-                                    <input type="checkbox" id="default-model-toggle">
-                                    <span class="model-pref-track"><span class="model-pref-thumb"></span></span>
+                                    <input type="checkbox" id="default-model-toggle" role="switch">
                                     <span class="model-pref-text">
-                                        <span class="model-pref-label">Use premium model</span>
-                                        <span class="model-pref-hint">Higher fidelity. Each generation counts against your monthly limit.</span>
+                                        <span class="model-pref-label">Premium model</span>
+                                        <span class="model-pref-hint">Higher fidelity, uses your monthly limit</span>
                                     </span>
+                                    <span class="model-pref-track"><span class="model-pref-thumb"></span></span>
                                 </label>
                             </div>
+                            </div><!-- /.options-list -->
 
+                            <!-- Never scrolls away. -->
+                            <div class="configure-actionbar">
+                                <button id="generate-btn" class="home-btn home-btn--main configure-generate-btn" type="button">
+                                    <span>Generate design</span>
+                                </button>
+                            </div>
                         </div>
-                    </div>
-
-                    <!-- Sticky primary action. On mobile this sits above the safe
-                         area and never scrolls away. -->
-                    <div class="configure-actionbar">
-                        <button type="button" id="configure-back-btn" class="secondary-btn">
-                            <i data-feather="arrow-left"></i>
-                            <span>Back</span>
-                        </button>
-                        <button id="generate-btn" class="primary-btn configure-generate-btn">
-                            <i data-feather="zap"></i>
-                            <span>Generate Design</span>
-                        </button>
                     </div>
                 </div><!-- /.wizard-container -->
             </section>
@@ -481,7 +467,7 @@
                 <div class="results-header">
                     <div class="results-header-text">
                         <div class="results-title">
-                            <h2>Your <em>design</em></h2>
+                            <h2>Your design</h2>
                             <!-- Shown only when the versions on screen couldn't be
                                  kept on the account after Save (renderSaveStatus). -->
                             <div class="save-status" id="save-status" hidden>
@@ -667,10 +653,6 @@
                 </section>
                 <div class="shop-look-backdrop" id="shop-look-backdrop" hidden></div>
             </section>
-
-            <!-- The bottom of the home page only. Google's brand check needs this
-                 there, signed out. The terms are in the sign-in window. -->
-            <p class="home-legal"><a href="/privacy/" target="_blank" rel="noopener">Privacy Policy</a></p>
         </main>
 
     </div>

@@ -1,5 +1,5 @@
 /* A plan drawn by planDrawing.js */
-.p-room { fill: #f4f3fb; }
+.p-room { fill: #eff5f1; }
 .p-wall { fill: none; stroke: #4a4438; stroke-linejoin: round; stroke-linecap: square; }
 .p-solid { fill: #4a4438; }
 .p-gap { fill: #fff; stroke: #4a4438; stroke-width: 1.5; }
@@ -11,7 +11,7 @@
 .p-arrow { fill: none; stroke: #4a4438; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .p-way-back { fill: #fff; }
 .p-way { fill: #4a4438; font-weight: 600; }
-.p-name { font-weight: 600; fill: #201e1a; }
-.p-text { fill: #6b6355; }
+.p-name { font-weight: 600; fill: #13201a; }
+.p-text { fill: #55635b; }
 .p-drawing text { text-anchor: middle; paint-order: stroke; stroke: #fff; stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
-.p-length { stroke: #6b6355; stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }
+.p-length { stroke: #55635b; stroke-width: 1; vector-effect: non-scaling-stroke; pointer-events: none; }

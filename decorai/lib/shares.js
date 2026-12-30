@@ -80,28 +80,28 @@ export function escapeHtml(value) {
 const PAGE_STYLE = `
   :root { color-scheme: light; }
   * { box-sizing: border-box; }
-  body { margin: 0; background: #fdfcfa; color: #201e1a; font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-font-smoothing: antialiased; }
+  body { margin: 0; background: #eff3f0; color: #13201a; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
   main { max-width: 640px; margin: 0 auto; padding: 28px 20px 56px; }
   header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 20px; }
-  .brand { font-family: "Instrument Serif", Georgia, serif; font-size: 30px; line-height: 1; color: #201e1a; text-decoration: none; }
-  .tag { font-size: 14px; color: #6b6355; }
-  h1 { font-family: "Instrument Serif", Georgia, serif; font-weight: 400; font-size: 34px; line-height: 1.12; margin: 0 0 8px; letter-spacing: -0.01em; }
-  p { font-size: 16px; line-height: 1.5; color: #4f4940; margin: 0 0 22px; }
-  .card { display: block; width: 100%; height: auto; border-radius: 16px; border: 1px solid #e8e3da; background: #f4f1ea; }
-  .cta { display: block; margin: 24px 0 10px; padding: 16px 20px; border-radius: 12px; background: #4f46e5; color: #fff; text-align: center; text-decoration: none; font-weight: 600; font-size: 17px; }
-  .cta:hover { background: #4338ca; }
-  .cta:focus-visible { outline: 3px solid #a5b4fc; outline-offset: 2px; }
-  .small { font-size: 13px; color: #6b6355; text-align: center; margin: 0; }
+  .brand { font-size: 19px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; color: #13201a; text-decoration: none; }
+  .tag { font-size: 14px; color: #55635b; }
+  h1 { font-weight: 700; font-size: 30px; line-height: 1.12; margin: 0 0 8px; letter-spacing: -0.03em; }
+  p { font-size: 16px; line-height: 1.5; color: #3b4942; margin: 0 0 22px; }
+  .card { display: block; width: 100%; height: auto; border-radius: 16px; border: 1px solid #dfe6e1; background: #dee5e0; }
+  .cta { display: block; margin: 24px 0 10px; padding: 16px 20px; border-radius: 12px; background: #14583f; color: #fff; text-align: center; text-decoration: none; font-weight: 600; font-size: 17px; }
+  .cta:hover { background: #0f4632; }
+  .cta:focus-visible { outline: 3px solid #6bab8b; outline-offset: 2px; }
+  .small { font-size: 13px; color: #55635b; text-align: center; margin: 0; }
   .gone { text-align: center; padding-top: 12vh; }
   .report { margin-top: 36px; text-align: center; font-size: 13px; }
-  .report a { color: #6b6355; }
+  .report a { color: #55635b; }
   form { margin: 0; }
   fieldset { border: 0; padding: 0; margin: 0 0 8px; }
   legend { font-weight: 600; margin-bottom: 10px; }
-  label.reason { display: flex; align-items: center; gap: 10px; padding: 12px 14px; margin-bottom: 8px; border: 1px solid #e8e3da; border-radius: 10px; background: #fff; font-size: 16px; cursor: pointer; }
-  label.reason input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: #4f46e5; }
+  label.reason { display: flex; align-items: center; gap: 10px; padding: 12px 14px; margin-bottom: 8px; border: 1px solid #dfe6e1; border-radius: 10px; background: #fff; font-size: 16px; cursor: pointer; }
+  label.reason input { flex: none; width: 18px; height: 18px; margin: 0; accent-color: #14583f; }
   button.cta { width: 100%; border: 0; cursor: pointer; font-family: inherit; }
-  .back { display: block; text-align: center; color: #6b6355; font-size: 15px; }
+  .back { display: block; text-align: center; color: #55635b; font-size: 15px; }
 `;
 
 function pageShell({ title, head = '', body }) {
@@ -113,9 +113,6 @@ function pageShell({ title, head = '', body }) {
 <title>${escapeHtml(title)}</title>
 <meta name="robots" content="noindex">
 ${head}
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Instrument+Serif&display=swap" rel="stylesheet">
 <link rel="icon" href="/favicon.png">
 <style>${PAGE_STYLE}</style>
 </head>

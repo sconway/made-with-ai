@@ -13,6 +13,7 @@ import {
 } from './router.js';
 import { initSheets, trapFocus } from './sheets.js';
 import { initWaitState, waitStateMarkup } from './waitState.js';
+import { initHomeExample, lastRoomSummary } from './homeExample.js';
 import { initCompare, enhanceCompare, onCompareEnhanced, setCompareLabels } from './compare.js';
 import { showToast } from './toast.js';
 import { placeholderMarkup, watchImage } from './placeholders.js';
@@ -2020,14 +2021,11 @@ function showItemsSelectionError() {
     if (!itemsSelectionError) return;
     itemsSelectionError.classList.remove('hidden');
 
-    // On mobile the Items section is a collapsed row, so revealing an error
-    // inside it would be invisible — pressing Generate would appear to do
-    // nothing at all. Open the section and scroll the error into view.
+    // The error is in the Items panel: open it, or pressing Generate would
+    // appear to do nothing at all.
     const section = document.getElementById('configure-items');
     if (section) {
-        if (typeof setConfigureSectionOpen === 'function') {
-            setConfigureSectionOpen(section, true);
-        }
+        openConfigureSection(section);
         requestAnimationFrame(() => {
             itemsSelectionError.scrollIntoView({ behavior: 'smooth', block: 'center' });
         });
@@ -2122,7 +2120,6 @@ let currentFengShuiRequest = null;
 // Confirm dialog state
 let confirmResolve = null;
 // Wizard step (1–4). Step 0 = upload screen (no image yet).
-let currentWizardStep = 0;
 
 // API is now handled server-side - no client keys needed
 
@@ -2172,15 +2169,6 @@ const designDescriptions = {
 
 // Custom inline SVG icons for items that don't have a good Feather equivalent.
 // Each is a 24x24 stroke-based icon (matches Feather's visual weight).
-const customItemSvgs = {
-    sofa: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14v-3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v3"/><path d="M17 14v-3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v3"/><path d="M3 14h18v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/><path d="M7 14v-3a2 2 0 0 1 2-2h6a2 2 0 0 1 2 2v3"/><path d="M5 19v2"/><path d="M19 19v2"/></svg>`,
-    chairs: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v10"/><path d="M17 4v10"/><path d="M5 14h14"/><path d="M7 18l-1 3"/><path d="M17 18l1 3"/><path d="M7 14v4h10v-4"/></svg>`,
-    bed: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18V8"/><path d="M21 18v-5a3 3 0 0 0-3-3H9v6"/><path d="M3 14h18"/><path d="M3 18h18"/><rect x="5" y="10" width="3" height="3" rx="1"/></svg>`,
-    rug: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M6 6v-2"/><path d="M18 6v-2"/><path d="M6 20v-2"/><path d="M18 20v-2"/></svg>`,
-    plants: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22v-9"/><path d="M12 13c0-3 2-6 5-6-1 3-2 6-5 6z"/><path d="M12 13c0-3-2-6-5-6 1 3 2 6 5 6z"/><path d="M12 9c0-2 1-4 3-4-0 2-1 4-3 4z"/><path d="M7 22h10l-1-5H8z"/></svg>`,
-    pillows: `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 7c0-1 1-2 2-2h10c1 0 2 1 2 2v10c0 1-1 2-2 2H7c-1 0-2-1-2-2z"/><path d="M7 5l-1-1"/><path d="M17 5l1-1"/><path d="M7 19l-1 1"/><path d="M17 19l1 1"/></svg>`
-};
-
 
 // Interior design styles (src/styleCatalog.js): the grid on the configure
 // screen, and what each one tells the model.
@@ -5414,8 +5402,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (roomUpload) roomUpload.addEventListener('change', handleImageUpload);
     if (roomCapture) roomCapture.addEventListener('change', handleImageUpload);
     if (cameraBtn) cameraBtn.addEventListener('click', openCamera);
+    initHomeExample();
+    document.getElementById('home-feedback-btn')?.addEventListener('click', () => document.getElementById('feedback-fab')?.click());
     initUploadProblem();
     initSampleRooms();
+    initConfigureSections();
     hideCameraWithoutOne();
 
     // "Use a saved design" — offered wherever an image can be chosen: the
@@ -5712,6 +5703,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     initializeAppUI();
     takeEarlyPhoto();
+    // Their last room needs no server: show it now, unless the visit is about
+    // to go straight back into it.
+    if (!shouldRestoreOnLoad(LANDING_URL.route, LANDING_URL)) offerResume();
 
     await signInKnown;
     finishStarting();
@@ -5791,7 +5785,7 @@ function trackOnScreenKeyboard() {
 /** The control pressed while starting: { el, label, text }. */
 let heldControl = null;
 
-const NEEDS_SIGN_IN_KNOWN = '#generate-btn, #wizard-quick-edit-btn, #wizard-feng-shui-btn, .model-pref-toggle';
+const NEEDS_SIGN_IN_KNOWN = '#upload-resume, #generate-btn, #wizard-quick-edit-btn, #wizard-feng-shui-btn, .model-pref-toggle';
 
 function holdControl(e) {
     const el = e.target.closest?.(NEEDS_SIGN_IN_KNOWN);
@@ -5800,7 +5794,7 @@ function holdControl(e) {
     e.stopImmediatePropagation();
     if (heldControl?.el === el) return;
     dropHeldControl(); // the last one pressed is the one they want
-    const label = el.matches('button') ? el.querySelector('span') : null;
+    const label = el.matches('button') ? el.querySelector('.home-row-name') || el.querySelector('span') : null;
     heldControl = { el, label, text: label?.textContent };
     if (label) label.textContent = 'Getting ready…';
     el.setAttribute('aria-busy', 'true');
@@ -5828,7 +5822,10 @@ function finishStarting() {
     if (wizardContainer && !wizardContainer.classList.contains('hidden')) syncUrl('design');
     startRouter(applyRoute);
     openAuthFromUrl();
-    restoreRedesignSession().finally(markSessionRestored);
+    restoreRedesignSession().finally(() => {
+        markSessionRestored();
+        document.documentElement.classList.remove('home-wait');
+    });
     document.removeEventListener('click', holdControl, true);
     const held = dropHeldControl();
     if (held?.offsetParent) held.click();
@@ -6112,6 +6109,7 @@ const wizardProgress = document.getElementById('wizard-progress');
 function showWizard() {
     if (uploadContainer) uploadContainer.classList.add('hidden');
     if (wizardContainer) wizardContainer.classList.remove('hidden');
+    closeConfigureSection();
     applyConfigureDefaults();
     updateConfigureSections();
     scrollPageToTop();
@@ -6155,32 +6153,19 @@ function applyConfigureDefaults() {
     }
 }
 
-/** Breakpoint at which configure sections collapse into disclosure rows. */
-const CONFIGURE_COLLAPSE_QUERY = '(max-width: 899px)';
-
-function configureIsCollapsible() {
-    return window.matchMedia(CONFIGURE_COLLAPSE_QUERY).matches;
-}
-
 /**
- * Human-readable summary of each section's current selection, shown on the
- * collapsed row. Defaults are pre-applied, so these are never empty — the
- * point is that you can see every choice already made without opening
- * anything, and without scrolling to discover the options exist.
+ * What's chosen in each section, shown on its row. Defaults are applied
+ * already, so there is always something to say.
  */
 function configureSectionSummary(section) {
     switch (section) {
-        case 'style': {
-            const style = currentStyleObj();
-            return style ? style.name : 'Any';
-        }
         case 'palette': {
             const palette = currentPalette();
             return !palette && isReferenceStyle(currentStyleObj()) ? 'From your photo' : paletteSummary(palette);
         }
         case 'approach':
             return {
-                'keep-existing': 'Rearrange',
+                'keep-existing': 'Rearrange it',
                 'add-new': 'Add to it',
                 'start-fresh': 'Start over',
             }[furnishedOption] || 'Not set';
@@ -6193,71 +6178,77 @@ function configureSectionSummary(section) {
                     ? 'None'
                     : "Designer's choice";
             }
-            return n === 1 ? '1 item' : `${n} items`;
+            return `${n} picked`;
         }
         default:
             return '';
     }
 }
 
-/** Refresh the summary text on every collapsed row. */
+/** Refresh what every row says is chosen. */
 function updateConfigureSummaries() {
-    document.querySelectorAll('.configure-section[data-section]').forEach(sectionEl => {
+    document.querySelectorAll('.configure-section').forEach(sectionEl => {
         const valueEl = sectionEl.querySelector('[data-section-value]');
         if (valueEl) valueEl.textContent = configureSectionSummary(sectionEl.dataset.section);
     });
+    // The colors themselves, once some were picked.
+    const swatch = document.getElementById('configure-palette-swatch');
+    const colors = currentPalette()?.colors || [];
+    if (!swatch) return;
+    swatch.hidden = !colors.length;
+    swatch.replaceChildren(...swatchStrip(colors.map((c) => c.hex)).childNodes);
 }
 
-/** Open one section; on mobile this closes the others (single-open accordion). */
-function setConfigureSectionOpen(sectionEl, open, { exclusive = true } = {}) {
+/** How far the page was scrolled when a row was opened. */
+let configureScrollY = 0;
+
+/** Open a row's own panel, in place of the styles and the other rows. */
+function openConfigureSection(sectionEl) {
+    const options = sectionEl.closest('.configure-options');
+    if (!options || sectionEl.classList.contains('is-open')) return;
+    closeConfigureSection();
+    configureScrollY = window.scrollY;
+    options.classList.add('has-open-section');
+    sectionEl.classList.add('is-open');
+    sectionEl.querySelector('.configure-section-toggle')?.setAttribute('aria-expanded', 'true');
+    const head = sectionEl.querySelector('.options-head');
+    head?.scrollIntoView({ block: 'nearest' });
+    head?.querySelector('.options-back')?.focus({ preventScroll: true });
+}
+
+/** Back to the styles and every row. */
+function closeConfigureSection({ refocus = false } = {}) {
+    const sectionEl = document.querySelector('.configure-section.is-open');
+    if (!sectionEl) return;
     const toggle = sectionEl.querySelector('.configure-section-toggle');
-    const body = sectionEl.querySelector('.configure-section-body');
-    if (!toggle || !body) return;
-
-    if (open && exclusive && configureIsCollapsible()) {
-        document.querySelectorAll('.configure-section[data-section]').forEach(other => {
-            if (other === sectionEl) return;
-            other.classList.remove('is-open');
-            other.querySelector('.configure-section-toggle')?.setAttribute('aria-expanded', 'false');
-        });
-    }
-
-    sectionEl.classList.toggle('is-open', open);
-    toggle.setAttribute('aria-expanded', String(open));
+    sectionEl.classList.remove('is-open');
+    sectionEl.closest('.configure-options')?.classList.remove('has-open-section');
+    toggle?.setAttribute('aria-expanded', 'false');
+    if (!refocus) return;
+    window.scrollTo({ top: configureScrollY, behavior: 'instant' });
+    toggle?.focus({ preventScroll: true });
 }
 
-/** Wire the disclosure rows. Desktop keeps everything expanded. */
-function initConfigureDisclosure() {
-    document.querySelectorAll('.configure-section[data-section]').forEach(sectionEl => {
-        const toggle = sectionEl.querySelector('.configure-section-toggle');
-        if (!toggle || toggle.dataset.bound === 'true') return;
-        toggle.dataset.bound = 'true';
-        toggle.addEventListener('click', () => {
-            const isOpen = sectionEl.classList.contains('is-open');
-            // The row tapped stays where it is on screen and its section opens
-            // downward. Without this, closing the open section above it (one
-            // open at a time on phones) shortens the page and the row jumps up,
-            // leaving you at the bottom of what just opened.
-            const before = toggle.getBoundingClientRect().top;
-            setConfigureSectionOpen(sectionEl, !isOpen);
-            const moved = toggle.getBoundingClientRect().top - before;
-            if (Math.abs(moved) >= 1) window.scrollBy({ top: moved, behavior: 'instant' });
+/** Wire the rows, and the ways back out of their panels (once). */
+function initConfigureSections() {
+    document.querySelectorAll('.configure-section').forEach(sectionEl => {
+        sectionEl.querySelector('.configure-section-toggle')?.addEventListener('click', () => openConfigureSection(sectionEl));
+        sectionEl.addEventListener('click', (e) => {
+            if (e.target.closest('[data-close-section]')) closeConfigureSection({ refocus: true });
+        });
+        sectionEl.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape' || !sectionEl.classList.contains('is-open')) return;
+            e.stopPropagation();
+            closeConfigureSection({ refocus: true });
         });
     });
-
-    applyConfigureDisclosureMode();
-    window.matchMedia(CONFIGURE_COLLAPSE_QUERY)
-        .addEventListener('change', applyConfigureDisclosureMode);
-}
-
-/**
- * Collapsed rows on mobile; everything open on desktop, where there's room to
- * show it all at once and collapsing would only add clicks.
- */
-function applyConfigureDisclosureMode() {
-    const collapsible = configureIsCollapsible();
-    document.querySelectorAll('.configure-section[data-section]').forEach(sectionEl => {
-        setConfigureSectionOpen(sectionEl, !collapsible, { exclusive: false });
+    // The photo is shown whole at any shape: its frame is sized by it.
+    roomPreview?.addEventListener('load', () => {
+        const ratio = roomPreview.naturalWidth / roomPreview.naturalHeight;
+        if (!(ratio > 0)) return;
+        const column = roomPreview.closest('.configure-photo');
+        column?.style.setProperty('--photo-ratio', ratio.toFixed(4));
+        column?.classList.toggle('is-tall', ratio < 1.15);
     });
 }
 
@@ -6289,28 +6280,8 @@ function updateConfigureSections() {
 
     populateDesignStyles();
     hideItemsSelectionError();
-    initConfigureDisclosure();
     updateConfigureSummaries();
     feather.replace();
-}
-
-/**
- * Kept for compatibility with older callers. The configure view is a single
- * surface now, so "going to a step" means scrolling to that section.
- */
-function goToWizardStep(step) {
-    currentWizardStep = step;
-    const sectionId = {
-        1: 'configure-room-type',
-        2: 'configure-approach',
-        3: 'configure-items',
-        4: 'configure-style',
-    }[step];
-    if (!sectionId) return;
-    const el = document.getElementById(sectionId);
-    if (el && !el.classList.contains('hidden')) {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }
 }
 
 /** Kept for compatibility — section visibility is now derived, not sequenced. */
@@ -6345,7 +6316,7 @@ function resetWizardState() {
     currentRoomType = null;
     furnishedOption = null;
     selectedRoomItems.clear();
-    currentWizardStep = 0;
+    closeConfigureSection();
 
     // Clear the hidden room-type state and the approach choice
     document.querySelectorAll('input[name="room-type"]').forEach(r => { r.checked = false; });
@@ -6363,11 +6334,14 @@ function goBackToUpload() {
     // offers them back ("Continue your last design"). Nothing goes to the account.
     const kept = hasOwnVersions();
     const written = kept ? persistRedesignSession({ final: true }) : null;
+    const room = kept ? roomInHand() : null;
     // The next photo starts on the redesign options.
     dropHeldControl();
     exitQuickEdit();
     hideWizard();
     resetImageUpload({ keepSession: kept });
+    if (room) showResumeOffer(room);
+    else hideResumeOffer();
     written?.then(() => offerResume());
 }
 
@@ -6714,7 +6688,10 @@ function showUploadProblem(problem) {
     action.hidden = !problem.action;
     // Re-announce even when the same problem happens twice in a row.
     box.hidden = true;
-    requestAnimationFrame(() => { box.hidden = false; });
+    requestAnimationFrame(() => {
+        box.hidden = false;
+        box.scrollIntoView({ block: 'nearest' });
+    });
 }
 
 function hideUploadProblem() {
@@ -6777,32 +6754,35 @@ function initPhotoDrop() {
     window.addEventListener('blur', clear);
 }
 
-/** The sample rooms under the before/after: tap one to start with it. */
+const ROW_CHEVRON = '<svg class="home-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg>';
+
+/** The sample rooms on the home page: tap one to start with it. */
 function initSampleRooms() {
     const list = document.getElementById('upload-samples-list');
     if (!list) return;
     list.replaceChildren(...SAMPLE_ROOMS.map((room) => {
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'upload-sample';
+        btn.className = 'home-row upload-sample';
         btn.dataset.sample = room.id;
         const img = document.createElement('img');
         img.src = room.src;
         img.alt = '';
         img.loading = 'lazy';
         img.decoding = 'async';
-        const caption = document.createElement('span');
-        caption.className = 'upload-sample-caption';
-        caption.setAttribute('aria-hidden', 'true');
-        const kind = document.createElement('span');
-        kind.className = 'upload-sample-kind';
-        kind.textContent = room.kind;
+        const text = document.createElement('span');
+        text.className = 'home-row-text';
+        text.setAttribute('aria-hidden', 'true');
         const name = document.createElement('span');
-        name.className = 'upload-sample-name';
+        name.className = 'home-row-name';
         name.textContent = room.name;
-        caption.append(kind, name);
+        const kind = document.createElement('span');
+        kind.className = 'home-row-meta';
+        kind.textContent = room.kind;
+        text.append(name, kind);
         btn.setAttribute('aria-label', `Try the sample ${room.label.toLowerCase()}: ${room.alt}`);
-        btn.append(img, caption);
+        btn.append(img, text);
+        btn.insertAdjacentHTML('beforeend', ROW_CHEVRON);
         btn.addEventListener('click', () => useSampleRoom(room, btn));
         return btn;
     }));
@@ -7046,9 +7026,6 @@ function populateRoomItems() {
         itemElement.innerHTML = `
             <input type="checkbox" id="item-${item.id}" class="item-checkbox" ${selectedRoomItems.has(item.id) ? 'checked' : ''}>
             <label for="item-${item.id}" class="item-label">
-                <div class="item-icon">
-                    ${customItemSvgs[item.icon] || `<i data-feather="${item.icon}"></i>`}
-                </div>
                 <span class="item-name">${item.name}</span>
             </label>
         `;
@@ -7192,7 +7169,7 @@ function populateDesignStyles() {
     }
 
     if (moreBtn) {
-        moreBtn.textContent = allStylesShown ? 'Fewer styles' : `All ${interiorDesignStyles.length} styles`;
+        moreBtn.innerHTML = allStylesShown ? 'Fewer<span class="visually-hidden"> styles</span>' : `All ${interiorDesignStyles.length}<span class="visually-hidden"> styles</span>`;
         moreBtn.setAttribute('aria-expanded', String(allStylesShown));
     }
     renderPaletteOptions();
@@ -7436,16 +7413,12 @@ function updateItemsSelectionUI(context) {
     const hint = document.getElementById('items-selection-hint');
     if (!hint) return;
 
-    // The section title stays short and stable ("Items") because it doubles as
-    // a collapsed disclosure row label on mobile — a question-length heading
-    // wraps and pushes the current-value summary off the row. The context now
-    // lives in the hint, which only shows when the section is open.
     if (context === 'empty') {
-        hint.textContent = 'Optional — pick anything you\'d like included in the design.';
+        hint.textContent = 'Pick anything you want included, or leave it to us.';
     } else if (context === 'add-new') {
-        hint.textContent = 'Optional — pick new items to add to your existing furniture.';
+        hint.textContent = 'Pick anything you want added, or leave it to us.';
     } else if (context === 'start-fresh') {
-        hint.textContent = 'Optional — pick items to replace your existing furniture.';
+        hint.textContent = 'Pick what goes in the emptied room. Leave it empty and it stays empty.';
     }
 }
 
@@ -9713,8 +9686,9 @@ async function restoreRedesignSession({ force = false } = {}) {
     }
     const saved = await loadRedesignSession();
     // The visitor may have added a photo while the store was being read.
-    if (!saved || currentUploadedImage) return;
+    if (currentUploadedImage) return;
     hideResumeOffer();
+    if (!saved) return;
 
     const checks = await Promise.all((saved.versions || []).map(v => imageStillLoads(v?.imageUrl)));
     const versions = (saved.versions || []).filter((_, i) => checks[i]);
@@ -9767,36 +9741,64 @@ async function restoreRedesignSession({ force = false } = {}) {
     scheduleRoomSync();
 }
 
+/** The room on screen, in the shape a stored session has. */
+function roomInHand() {
+    return {
+        original: currentUploadedImage,
+        versions: designHistory.filter((h) => !h.isOriginal).map((h) => ({ imageUrl: h.imageUrl, meta: h.meta })),
+    };
+}
+
 /**
- * The home page with a session stored: "Continue your last design", with a
- * thumbnail of the latest version (or the photo, if nothing was generated).
+ * The home page with a design in progress: "Continue your last design", with
+ * a thumbnail of the latest version (or the photo, if nothing was generated).
  */
 async function offerResume() {
+    // Still open behind the home page (the browser's Back): no need to read it.
+    if (currentUploadedImage) {
+        if (isHomeVisible()) showResumeOffer(roomInHand());
+        return;
+    }
+    const saved = await loadRedesignSession();
+    // The visitor may have added a photo while the store was being read.
+    if (currentUploadedImage || !isHomeVisible()) return;
+    if (!saved) {
+        hideResumeOffer();
+        return;
+    }
+    // A version kept as a link, not a copy, may have expired since.
+    const versions = saved.versions || [];
+    const kept = versions.filter((v) => v?.imageUrl?.startsWith('data:'));
+    showResumeOffer({ original: saved.original, versions: kept });
+    if (kept.length === versions.length) return;
+    const loads = await Promise.all(versions.map((v) => imageStillLoads(v?.imageUrl)));
+    if (currentUploadedImage || !isHomeVisible()) return;
+    showResumeOffer({ original: saved.original, versions: versions.filter((_, i) => loads[i]) });
+}
+
+function showResumeOffer({ original, versions }) {
     const btn = document.getElementById('upload-resume');
     if (!btn) return;
-    const saved = await loadRedesignSession();
-    if (!saved || !isHomeVisible()) return;
-    const latest = saved.versions?.[saved.versions.length - 1]?.imageUrl;
-    const thumb = document.getElementById('upload-resume-thumb');
-    if (thumb) thumb.src = latest && latest.startsWith('data:') ? latest : saved.original;
-    const count = saved.versions?.length || 0;
-    const meta = document.getElementById('upload-resume-meta');
-    if (meta) meta.textContent = count ? `${count} ${count === 1 ? 'version' : 'versions'}` : 'Not redesigned yet';
+    // A repaint or a small edit has no style of its own: it keeps the last one's.
+    const styled = versions.findLast((v) => styleForMetadata(v.meta?.metadata));
+    document.getElementById('upload-resume-thumb').src = versions.at(-1)?.imageUrl || original;
+    document.getElementById('upload-resume-meta').textContent = lastRoomSummary(styleForMetadata(styled?.meta?.metadata)?.name, versions.length);
     btn.hidden = false;
-    if (!btn.dataset.wired) {
-        btn.dataset.wired = 'true';
-        btn.addEventListener('click', () => {
-            track('session_resumed', { versions: count });
-            // Still on screen behind the home page (the browser's Back): show it again.
-            if (currentUploadedImage) {
-                hideResumeOffer();
-                if (hasOwnVersions()) returnToResults();
-                else showWizard();
-                return;
-            }
-            restoreRedesignSession({ force: true });
-        });
-    }
+    btn.dataset.versions = String(versions.length);
+    if (btn.dataset.wired) return;
+    btn.dataset.wired = 'true';
+    btn.addEventListener('click', async () => {
+        track('session_resumed', { versions: Number(btn.dataset.versions) });
+        // Still on screen behind the home page (the browser's Back): show it again.
+        if (currentUploadedImage) {
+            if (hasOwnVersions()) returnToResults();
+            else showWizard();
+            return;
+        }
+        // Just left it: it may still be on its way into the store.
+        await sessionPersistChain;
+        restoreRedesignSession({ force: true });
+    });
 }
 
 function hideResumeOffer() {
@@ -11548,15 +11550,9 @@ function goBackToPreview() {
     if (wizardContainer) wizardContainer.classList.remove('hidden');
     if (wizardProgress) wizardProgress.classList.remove('hidden');
     syncUrl('design');
-    if (RESULTS_SCREEN.matches) {
-        // A phone's results were a screen of their own over the page, which
-        // stayed scrolled where Generate was pressed: start back at the top,
-        // with the photo, rather than down at the style list.
-        currentWizardStep = 4;
-        window.scrollTo({ top: 0 });
-    } else {
-        goToWizardStep(4);
-    }
+    // The page may still be scrolled from the results, or from where Generate
+    // was pressed: start back at the top, with the photo and "Back to your designs".
+    window.scrollTo({ top: 0 });
 
     // Clear refinement text so it doesn't bleed into the next generation
     if (refinementInput) refinementInput.value = '';

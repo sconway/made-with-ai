@@ -697,14 +697,18 @@ library. "Components" are CSS class conventions.
 | `src/compare.js`, `src/waitState.js`, `src/sheets.js` | Compare divider, generation wait state, mobile sheets |
 | `src/prompts.js` | Every prompt, shared by the web app and `lib/jobSpec.js` |
 | `src/tokens.css` | The design token layer — load it before `styles.css` |
+| `src/shell.css` | The frame every screen shares: page color, top bar, segmented buttons. Loads after `styles.css` |
+| `src/home.css`, `src/homeExample.js` | The home screen: the before/after example, sample rooms, and the last room for returning visitors |
+| `src/options.css` | The photo options screen: the photo, the style grid, and the rows that open a panel |
 | `src/styles.css` | Everything else |
 | `server.js` | Express: auth, Stripe, quotas, and the AI proxies |
 | `sql/` | Supabase migrations — run these, they are not optional |
 
-**Design system.** The visual direction is *Warm Precision*: warm paper
-neutrals and an editorial serif, executed with the state completeness and
-spacing discipline of a software tool. Tokens live in `src/tokens.css` and the
-full rationale is in [.design/decorait-overhaul/](.design/decorait-overhaul/).
+**Design system.** The look is *Evergreen*: a cool, pale green-gray page, white
+grouped lists, one deep green for actions, and the system font throughout, so it
+feels like an app rather than a web page. Tokens live in `src/tokens.css`. (The
+notes in [.design/decorait-overhaul/](.design/decorait-overhaul/) describe the
+earlier indigo-and-serif look; its reasoning on states and spacing still holds.)
 Three things to know before editing CSS:
 
 - There is a **backwards-compatibility alias layer** near the bottom of
@@ -712,7 +716,7 @@ Three things to know before editing CSS:
   and hundreds of rules in `styles.css` consume it. Don't drop it.
 - **Dark mode is defined but deliberately not shipped** — the
   `prefers-color-scheme` block is commented out, with the reason stated inline.
-- The **editor canvases are neutral, not warm**, on purpose: a drawing is read
+- The **editor canvases are neutral, not tinted**, on purpose: a drawing is read
   for accuracy. Canvas colors are `--canvas-*` tokens, resolved from JS via
   `buildCanvasPalette()` because SVG presentation attributes can't take
   `var()`. The furniture catalogue's material colors are content, not theme,
